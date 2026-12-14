@@ -1,0 +1,11 @@
+/* ==========================================================================
+   プレビューと配信表示で共通のコメント配色
+   ========================================================================== */
+:root {
+  --comment-line: #96e7c5;
+  --comment-accent: #96e7c5;
+  --comment-label: #bbefda;
+  --avatar-background: #96e7c5;
+  --comment-banner-background: rgb(14 20 27 / 72%);
+  --comment-text-shadow: 0 1px 2px rgb(0 0 0 / 55%);
+}

@@ -1,0 +1,20 @@
+/* ==========================================================================
+   1件コメントの位置・幅と、画面比率に合わせたプレビュー
+   ========================================================================== */
+.single-comment { --single-scale: 1; position: absolute; left: 5%; bottom: 6%; width: 90%; max-width: none; grid-template-columns: calc(56px * var(--single-scale)) minmax(0, 1fr); column-gap: calc(20px * var(--single-scale)); row-gap: calc(10px * var(--single-scale)); padding: calc(24px * var(--single-scale)) calc(32px * var(--single-scale)); border-left-width: calc(6px * var(--single-scale)); border-radius: calc(12px * var(--single-scale)); }
+.single-comment[hidden] { display: none; }
+.single-avatar { --avatar-size: calc(56px * var(--single-scale)); }
+.single-name { font-size: calc(22px * var(--single-scale)); line-height: 1.35; margin: 0; }
+.single-text { line-height: 1.5; margin: 0; max-height: var(--single-text-max-height, 50vh); overflow: hidden; }
+
+/* プレビュー内だけの編集ハンドル（配信画面には表示しない）
+   ========================================================================== */
+.preview-card { cursor: move; touch-action: none; user-select: none; outline: 1px dashed var(--comment-accent); outline-offset: 2px; }
+.preview-card.is-layout-dragging { outline-style: solid; }
+.layout-handle { position: absolute; top: 50%; transform: translateY(-50%); width: 16px; height: 30px; padding: 0; border: 1px solid #14251e; border-radius: 4px; background: var(--comment-accent); cursor: ew-resize; }
+.layout-handle:hover { background: var(--comment-accent); }
+.layout-handle-left { left: -8px; }
+.layout-handle-right { right: -8px; }
+.preview-layout-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.preview-layout-tools button { flex: 1; font-size: 12px; }
+.layout-help { font-size: 11px; }

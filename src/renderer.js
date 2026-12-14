@@ -1,0 +1,359 @@
+const api = window.liveComments;
+const $ = id => document.getElementById(id);
+let current;
+let listSignature = '';
+let keyOperation = false;
+let effectOperation = false;
+let streamDirty = false;
+let layoutDemo = false;
+let colorDirty = false;
+let colorOperation = false;
+let draftLayout = null;
+let layoutFrame;
+let layoutVersion = 0;
+let newCommentTimer;
+const animatedComments = new Set();
+const streamPreview = window.chatStreamView.create($('preview-stream'));
+const previewTransition = window.commentTransition.create({ element: $('preview-card'), onContent(selected) {
+  $('preview-empty').hidden = Boolean(selected || current?.chatStream?.comments?.length);
+  $('preview-name').textContent = selected?.author || '';
+  window.commentAvatar.render($('preview-avatar'), selected);
+  $('preview-text').textContent = selected?.text || '';
+  applyPreviewLayout();
+} });
+
+function applyPreviewLayout() {
+  if (!current) return;
+  const displayWidth = current.displays.find(d => d.id === current.displayId)?.width || 1920;
+  window.commentLayoutView.apply($('preview-card'), draftLayout || current.commentLayout, $('preview-stage').clientWidth / displayWidth, current.fontSize);
+}
+
+function previewComment() {
+  return current.selected || (layoutDemo ? { id: 'layout-demo', author: '表示位置の確認', text: 'コメントは、この位置と幅で表示されます。左右のハンドルで幅を調整できます。' } : null);
+}
+
+function updateLayoutDraft(layout) {
+  layoutVersion++;
+  draftLayout = layout;
+  $('layout-status').textContent = '調整中';
+  applyPreviewLayout();
+  if (layoutFrame) return;
+  layoutFrame = requestAnimationFrame(() => {
+    layoutFrame = null;
+    api.setCommentLayout(draftLayout, false).then(result => { if (!result.ok) notice(result.error); }).catch(notice);
+  });
+}
+
+async function commitLayout(layout) {
+  if (layoutFrame) cancelAnimationFrame(layoutFrame);
+  layoutFrame = null;
+  const version = layoutVersion;
+  $('layout-status').textContent = '保存中…';
+  try {
+    const result = await api.setCommentLayout(layout);
+    if (!result.ok) throw new Error(result.error);
+    if (version === layoutVersion) {
+      draftLayout = null;
+      $('layout-status').textContent = '保存しました';
+    }
+    render(current);
+  } catch (error) { $('layout-status').textContent = '保存できませんでした'; throw error; }
+}
+
+const layoutEditor = window.commentLayoutView.createEditor({ element: $('preview-card'), stage: $('preview-stage'), onInput: updateLayoutDraft, onCommit: layout => perform(() => commitLayout(layout)) });
+
+function renderStreamPreview() {
+  if (!current) return;
+  const displayWidth = current.displays.find(d => d.id === current.displayId)?.width || 1920;
+  streamPreview.update(current.chatStream, $('preview-stage').clientWidth / displayWidth);
+  applyPreviewLayout();
+}
+new ResizeObserver(renderStreamPreview).observe($('preview-stage'));
+
+function notice(error) {
+  $('notice').textContent = error.message || String(error);
+  $('notice').hidden = false;
+}
+
+function perform(action) {
+  $('notice').hidden = true;
+  return Promise.resolve().then(action).catch(notice);
+}
+
+function renderList() {
+  clearTimeout(newCommentTimer);
+  const now = Date.now();
+  const isNew = comment => Number.isFinite(comment.receivedAt) && now - comment.receivedAt < 10000;
+  const expires = current.comments.filter(isNew).map(c => c.receivedAt + 10000);
+  if (expires.length) newCommentTimer = setTimeout(renderList, Math.max(1, Math.min(...expires) - now));
+  const retainedIds = new Set(current.comments.map(c => c.id));
+  for (const id of animatedComments) if (!retainedIds.has(id)) animatedComments.delete(id);
+  const query = $('search').value.trim().toLocaleLowerCase();
+  const shown = current.comments.filter(c => `${c.author} ${c.text}`.toLocaleLowerCase().includes(query));
+  const signature = JSON.stringify([shown.map(c => [c, isNew(c)]), current.selected?.id]);
+  if (signature === listSignature) return;
+  listSignature = signature;
+  const oldScroll = $('comments').scrollTop;
+  const nearBottom = $('comments').scrollHeight - oldScroll - $('comments').clientHeight < 60;
+  const focusedId = document.activeElement?.closest('[data-comment-id]')?.dataset.commentId;
+  const focusedModerationId = document.activeElement?.dataset.moderationId;
+  const fragment = document.createDocumentFragment();
+  for (const comment of shown) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'comment-item';
+    item.classList.toggle('is-new', isNew(comment));
+    if (isNew(comment) && !animatedComments.has(comment.id)) {
+      item.classList.add('is-arriving');
+      animatedComments.add(comment.id);
+    }
+    item.dataset.commentId = comment.id;
+    item.setAttribute('aria-pressed', String(current.selected?.id === comment.id));
+    item.disabled = Boolean(comment.blocked);
+    const meta = document.createElement('span');
+    meta.className = 'comment-meta';
+    const name = document.createElement('strong');
+    name.textContent = comment.author;
+    const source = document.createElement('span');
+    source.className = 'source';
+    source.textContent = { youtube: 'YouTube', demo: 'サンプル', manual: '手入力' }[comment.source];
+    const time = document.createElement('time');
+    time.textContent = new Date(comment.timestamp).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+    meta.append(name, source, time);
+    if (isNew(comment)) {
+      const badge = document.createElement('span');
+      badge.className = 'new-badge';
+      badge.textContent = '新着';
+      meta.insertBefore(badge, time);
+    }
+    const text = document.createElement('span');
+    text.className = 'comment-body';
+    text.textContent = comment.text;
+    item.title = comment.blocked ? '配信には出しません' : current.selected?.id === comment.id ? 'もう一度クリックして消す' : 'クリックして今すぐ表示';
+    const avatar = document.createElement('span');
+    avatar.className = 'avatar';
+    window.commentAvatar.render(avatar, comment);
+    item.append(avatar, meta, text);
+    item.addEventListener('click', () => perform(() => api.select(comment.id)));
+    const row = document.createElement('div');
+    row.className = 'comment-row';
+    row.classList.toggle('is-blocked', Boolean(comment.blocked));
+    const moderation = document.createElement('div');
+    moderation.className = 'comment-moderation';
+    const status = document.createElement('span');
+    status.className = 'queue-status';
+    status.dataset.queueStatus = comment.id;
+    const label = document.createElement('label');
+    label.className = 'switch-label';
+    const allowed = document.createElement('input');
+    allowed.type = 'checkbox';
+    allowed.dataset.moderationId = comment.id;
+    allowed.setAttribute('role', 'switch');
+    allowed.setAttribute('aria-label', `${comment.author}のコメントを配信に出す`);
+    allowed.checked = !comment.blocked;
+    allowed.addEventListener('change', () => perform(() => api.setBlocked(comment.id, !allowed.checked)));
+    label.append(allowed, '配信に出す');
+    moderation.append(status, label);
+    row.append(item, moderation);
+    fragment.append(row);
+  }
+  $('comments').replaceChildren(fragment);
+  if (focusedId) Array.from($('comments').querySelectorAll('[data-comment-id]')).find(el => el.dataset.commentId === focusedId)?.focus({ preventScroll: true });
+  if (focusedModerationId) Array.from($('comments').querySelectorAll('[data-moderation-id]')).find(el => el.dataset.moderationId === focusedModerationId)?.focus({ preventScroll: true });
+  $('comments').scrollTop = nearBottom ? $('comments').scrollHeight : oldScroll;
+  $('empty').hidden = shown.length > 0;
+  $('empty').textContent = query ? '一致するコメントがありません。' : '「サンプルを追加」で、コメント表示を試せます。';
+  updateCountdowns();
+}
+
+function updateCountdowns() {
+  if (!current) return;
+  const byId = new Map(current.comments.map(c => [c.id, c]));
+  for (const element of $('comments').querySelectorAll('[data-queue-status]')) {
+    const comment = byId.get(element.dataset.queueStatus);
+    if (!comment) continue;
+    const seconds = Math.max(0, Math.ceil((comment.readyAt - Date.now()) / 1000));
+    element.textContent = comment.displayStatus === 'pending'
+      ? seconds ? `あと${seconds}秒で表示` : '表示待ち'
+      : { blocked: '非表示', showing: '表示中', displayed: '表示済み', manual: '手動で表示' }[comment.displayStatus] || '';
+  }
+}
+
+function render(state) {
+  current = state;
+  if (!colorDirty && !colorOperation) {
+    $('accent-color').value = state.accentColor || window.colorTheme.defaultColor;
+    $('color-value').textContent = $('accent-color').value;
+    window.colorTheme.apply($('accent-color').value);
+  }
+  renderStreamPreview();
+  const stream = state.chatStream;
+  if (stream) {
+    for (const [id, value] of [['stream-enabled', stream.enabled], ['stream-count', stream.count], ['stream-position', stream.position], ['stream-font', stream.fontSize]]) {
+      if (streamDirty || document.activeElement === $(id) || $('save-stream').disabled) continue;
+      if (id === 'stream-enabled') $(id).checked = value;
+      else $(id).value = value;
+    }
+    $('stream-status').textContent = stream.enabled ? `${stream.comments.length}件表示中` : '非表示';
+  }
+  $('count').textContent = state.comments.length;
+  layoutEditor.setLayout(draftLayout || state.commentLayout);
+  previewTransition.update(previewComment(), state.comments.filter(c => c.blocked).map(c => c.id), state.entranceEffect);
+  applyPreviewLayout();
+  $('edit-layout').setAttribute('aria-pressed', String(layoutDemo));
+  $('edit-layout').textContent = layoutDemo ? '調整用サンプルを閉じる' : '位置・幅を調整';
+  if (!effectOperation) $('entrance-effect').value = state.entranceEffect || 'none';
+  $('hide').disabled = !state.selected && !state.autoDisplay?.enabled && !state.chatStream?.enabled;
+  $('auto-display').checked = Boolean(state.autoDisplay?.enabled);
+  const delaySeconds = (state.autoDisplay?.delayMs ?? 10000) / 1000;
+  if (document.activeElement !== $('review-seconds')) $('review-seconds').value = delaySeconds;
+  $('delay-status').textContent = `現在 ${delaySeconds}秒`;
+  $('auto-help').textContent = state.autoDisplay?.enabled && state.autoDisplay?.manualHold
+    ? '手動で選んだコメントを固定表示中です。自動表示をオフ→オンにすると、自動切り替えを再開します。'
+    : state.autoDisplay?.enabled
+      ? `取り込みから${delaySeconds}秒後に、1件ずつ10秒間表示します。出したくないコメントは「配信に出す」をオフにしてください。`
+      : '自動表示は停止中です。コメントを選ぶと手動で表示できます。オンにすると、それ以降の新着から自動表示します。';
+  const visible = Boolean(state.selected || state.chatStream?.comments?.length);
+  $('visible-status').textContent = visible ? '表示中' : layoutDemo ? '調整用サンプル' : '非表示';
+  $('visible-status').classList.toggle('active', visible);
+  $('font-size').value = state.fontSize;
+  $('font-value').textContent = `${state.fontSize} px`;
+  const signature = JSON.stringify(state.displays);
+  if ($('display').dataset.signature !== signature) {
+    $('display').replaceChildren(...state.displays.map(d => new Option(d.label, d.id)));
+    $('display').dataset.signature = signature;
+  }
+  $('display').value = state.displayId;
+  const { phase, message } = state.connection;
+  const busy = ['connecting', 'connected'].includes(phase);
+  $('connection-status').textContent = { idle: '未接続', connecting: '接続中…', connected: '接続中', error: '接続エラー' }[phase];
+  $('connection-status').classList.toggle('active', phase === 'connected');
+  $('connect').disabled = busy || keyOperation;
+  $('disconnect').disabled = !busy;
+  $('video-url').disabled = busy;
+  $('api-key').disabled = busy || keyOperation;
+  $('api-key').required = !state.hasSavedKey;
+  $('api-key').placeholder = state.hasSavedKey ? '保存済みのキーを使用（変更するときだけ入力）' : 'APIキーを入力';
+  $('key-status').textContent = state.hasSavedKey ? '保存済み' : '未保存';
+  $('key-help').textContent = state.hasSavedKey
+    ? '保存したAPIキーを使います。配信URLを入力して接続してください。'
+    : '一度保存すれば、次回からは配信URLだけで接続できます。接続時にも自動で保存します。';
+  $('save-key').disabled = busy || keyOperation || !$('api-key').value.trim();
+  $('delete-key').disabled = busy || keyOperation || !state.hasSavedKey;
+  $('connection-message').textContent = message;
+  $('connection-message').classList.toggle('error', phase === 'error');
+  renderList();
+}
+
+$('accent-color').addEventListener('input', () => {
+  colorDirty = true;
+  $('color-value').textContent = $('accent-color').value;
+  window.colorTheme.apply($('accent-color').value);
+  $('color-status').textContent = 'プレビュー中。保存すると配信画面にも反映されます。';
+});
+async function saveColor(color) {
+  colorOperation = true;
+  $('save-color').disabled = $('reset-color').disabled = $('accent-color').disabled = true;
+  try {
+    const result = await api.setAccentColor(color);
+    if (!result.ok) throw new Error(result.error);
+    colorDirty = false;
+    $('color-status').textContent = '保存しました';
+  } catch (error) { $('color-status').textContent = '保存できませんでした。もう一度お試しください。'; throw error; }
+  finally {
+    colorOperation = false;
+    $('save-color').disabled = $('reset-color').disabled = $('accent-color').disabled = false;
+    render(current);
+  }
+}
+$('color-form').addEventListener('submit', event => { event.preventDefault(); perform(() => saveColor($('accent-color').value)); });
+$('reset-color').addEventListener('click', () => perform(() => saveColor(window.colorTheme.defaultColor)));
+
+$('demo').addEventListener('click', () => perform(() => api.demo()));
+$('hide').addEventListener('click', () => perform(() => api.hide()));
+$('edit-layout').addEventListener('click', () => { layoutDemo = !layoutDemo; render(current); });
+$('reset-layout').addEventListener('click', () => perform(async () => {
+  layoutDemo = true;
+  const layout = { ...window.commentLayoutView.defaults };
+  updateLayoutDraft(layout);
+  layoutEditor.setLayout(layout);
+  await commitLayout(layout);
+}));
+$('auto-display').addEventListener('change', () => perform(() => api.setAutoDisplay($('auto-display').checked)));
+$('stream-form').addEventListener('submit', event => {
+  event.preventDefault();
+  perform(async () => {
+    const settings = { enabled: $('stream-enabled').checked, count: $('stream-count').valueAsNumber, position: $('stream-position').value, fontSize: $('stream-font').valueAsNumber };
+    $('save-stream').disabled = true;
+    try {
+      const result = await api.setChatStream(settings);
+      if (!result.ok) throw new Error(result.error);
+      streamDirty = false;
+    } finally { $('save-stream').disabled = false; render(current); }
+  });
+});
+$('stream-form').addEventListener('input', () => { streamDirty = true; });
+$('stream-form').addEventListener('change', () => { streamDirty = true; });
+$('entrance-effect').addEventListener('change', () => perform(async () => {
+  const effect = $('entrance-effect').value;
+  effectOperation = true;
+  $('entrance-effect').disabled = true;
+  try {
+    const result = await api.setEntranceEffect(effect);
+    if (!result.ok) throw new Error(result.error);
+  } finally {
+    effectOperation = false;
+    $('entrance-effect').disabled = false;
+    render(current);
+  }
+}));
+$('delay-form').addEventListener('submit', event => {
+  event.preventDefault();
+  perform(async () => {
+    const seconds = $('review-seconds').valueAsNumber;
+    $('save-delay').disabled = true;
+    try {
+      const result = await api.setReviewSeconds(seconds);
+      if (!result.ok) throw new Error(result.error);
+    } finally { $('save-delay').disabled = false; }
+  });
+});
+$('search').addEventListener('input', () => current && renderList());
+$('display').addEventListener('change', () => perform(() => api.setDisplay(Number($('display').value))));
+$('font-size').addEventListener('input', () => perform(() => api.setFontSize(Number($('font-size').value))));
+$('manual-form').addEventListener('submit', event => {
+  event.preventDefault();
+  perform(async () => { await api.add({ author: $('author').value, text: $('text').value }); $('text').value = ''; });
+});
+$('youtube-form').addEventListener('submit', event => {
+  event.preventDefault();
+  perform(async () => {
+    const options = { url: $('video-url').value, key: $('api-key').value };
+    keyOperation = true;
+    $('api-key').value = '';
+    render(current);
+    try {
+      const result = await api.connect(options);
+      if (!result.ok) notice(result.error);
+    } finally { keyOperation = false; render(current); }
+  });
+});
+$('api-key').addEventListener('input', () => render(current));
+async function changeKey(action) {
+  keyOperation = true;
+  render(current);
+  try {
+    const result = await action();
+    if (!result.ok) throw new Error(result.error);
+    $('api-key').value = '';
+  } finally { keyOperation = false; render(current); }
+}
+$('save-key').addEventListener('click', () => perform(() => changeKey(() => api.saveKey($('api-key').value))));
+$('delete-key').addEventListener('click', () => perform(() => changeKey(() => api.deleteKey())));
+$('disconnect').addEventListener('click', () => perform(() => api.disconnect()));
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') perform(() => api.hide());
+});
+api.onState(render);
+setInterval(updateCountdowns, 1000);
+perform(async () => render(await api.getState()));

@@ -1,0 +1,16 @@
+{
+  "name": "vk-live-comments",
+  "version": "0.1.0",
+  "private": true,
+  "description": "配信用コメントをMac画面に重ねて表示する個人用アプリ",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "test:smoke": "node test/smoke.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "playwright": "^1.58.0"
+  }
+}

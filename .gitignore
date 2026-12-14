@@ -1,0 +1,10 @@
+node_modules/
+artifacts/
+.DS_Store
+.env
+.env.*
+
+# ローカルの認証情報・設定・ログ
+*.enc
+preferences.json
+*.log

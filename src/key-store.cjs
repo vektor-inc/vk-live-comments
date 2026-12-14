@@ -1,0 +1,71 @@
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+
+class KeyStore {
+  constructor(file, encryption) {
+    this.file = file;
+    this.encryption = encryption;
+    this.hasSavedKey = fs.existsSync(file);
+    this.pending = Promise.resolve();
+  }
+
+  run(action) {
+    const result = this.pending.then(action);
+    this.pending = result.catch(() => {});
+    return result;
+  }
+
+  async requireEncryption() {
+    if (process.platform !== 'darwin' || !await this.encryption.isAsyncEncryptionAvailable()) {
+      throw new Error('Macの安全な保存機能を利用できません。キーチェーンのアクセスを許可して、もう一度保存してください。');
+    }
+  }
+
+  async write(key) {
+    if (typeof key !== 'string' || !key.trim() || key.length > 512) throw new Error('APIキーを入力してください。');
+    await this.requireEncryption();
+    const encrypted = await this.encryption.encryptStringAsync(key.trim());
+    if (!Buffer.isBuffer(encrypted) || !encrypted.length) throw new Error('APIキーを暗号化できませんでした。');
+    await fsp.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
+    const temporary = `${this.file}.${randomUUID()}.tmp`;
+    try {
+      await fsp.writeFile(temporary, encrypted, { mode: 0o600, flag: 'wx' });
+      await fsp.rename(temporary, this.file);
+      this.hasSavedKey = true;
+    } finally {
+      await fsp.rm(temporary, { force: true });
+    }
+  }
+
+  save(key) {
+    return this.run(async () => {
+      try { await this.write(key); }
+      catch { throw new Error('APIキーを保存できませんでした。キーチェーンへのアクセスとMacの空き容量を確認してください。'); }
+    });
+  }
+
+  load() {
+    return this.run(async () => {
+      try {
+        await this.requireEncryption();
+        const decrypted = await this.encryption.decryptStringAsync(await fsp.readFile(this.file));
+        if (typeof decrypted.result !== 'string' || !decrypted.result.trim()) throw new Error();
+        if (decrypted.shouldReEncrypt) await this.write(decrypted.result);
+        return decrypted.result;
+      } catch {
+        throw new Error('保存したAPIキーを読み込めません。キーチェーンのアクセスを許可するか、APIキーを入力し直して保存してください。');
+      }
+    });
+  }
+
+  remove() {
+    return this.run(async () => {
+      try { await fsp.rm(this.file, { force: true }); this.hasSavedKey = false; }
+      catch { throw new Error('APIキーを削除できませんでした。もう一度お試しください。'); }
+    });
+  }
+}
+
+module.exports = { KeyStore };

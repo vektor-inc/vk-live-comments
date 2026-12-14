@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://*.ggpht.com https://ggpht.com https://*.googleusercontent.com https://googleusercontent.com; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <title>コメント表示</title>
+  <link rel="stylesheet" href="overlay.css">
+  <link rel="stylesheet" href="comment-theme.css">
+  <link rel="stylesheet" href="avatar.css">
+  <link rel="stylesheet" href="chat-stream.css">
+  <link rel="stylesheet" href="comment-layout.css">
+  <script src="color-theme.js" defer></script>
+  <script src="avatar.js" defer></script>
+  <script src="comment-transition.js" defer></script>
+  <script src="chat-stream-view.js" defer></script>
+  <script src="comment-layout-view.js" defer></script>
+  <script src="overlay.js" defer></script>
+</head>
+<body><section id="chat-stream" class="chat-stream" aria-label="チャットストリーム" hidden></section><section id="card" class="overlay-card single-comment" hidden><span id="avatar" class="avatar overlay-avatar single-avatar" aria-hidden="true"></span><p id="name" class="overlay-name single-name"></p><p id="message" class="overlay-text single-text"></p></section></body>
+</html>

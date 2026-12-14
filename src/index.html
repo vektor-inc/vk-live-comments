@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://*.ggpht.com https://ggpht.com https://*.googleusercontent.com https://googleusercontent.com; connect-src 'none'; object-src 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VK Live Comments</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="comment-theme.css">
+  <link rel="stylesheet" href="avatar.css">
+  <link rel="stylesheet" href="chat-stream.css">
+  <link rel="stylesheet" href="comment-layout.css">
+  <script src="color-theme.js" defer></script>
+  <script src="avatar.js" defer></script>
+  <script src="comment-transition.js" defer></script>
+  <script src="chat-stream-view.js" defer></script>
+  <script src="comment-layout-view.js" defer></script>
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">LC</span><div><h1>Live Comments</h1><span class="muted">配信の会話を、画面へ。</span></div></div>
+    <span class="prototype">PROTOTYPE</span>
+  </header>
+  <main class="workspace">
+    <section class="inbox" aria-labelledby="inbox-title">
+      <div class="section-heading"><div><p class="eyebrow">COMMENT INBOX</p><h2 id="inbox-title">コメント <span id="count" class="count">0</span></h2></div><button id="demo" class="secondary">サンプルを追加</button></div>
+      <div class="inbox-tools"><label class="search-label" for="search">コメントを検索</label><input type="search" id="search" placeholder="名前・コメントで絞り込み"><span class="muted order-label">古い順</span></div>
+      <section class="auto-settings" aria-label="コメントの自動表示設定"><label class="switch-label"><input id="auto-display" type="checkbox" role="switch" checked>新着コメントを自動表示</label><p class="help" id="auto-help">取り込みから10秒後に、1件ずつ10秒間表示します。出したくないコメントは「配信に出す」をオフにしてください。</p></section>
+      <div class="comment-list" id="comments" aria-label="コメント一覧"></div>
+      <p id="empty" class="empty">「サンプルを追加」で、コメント表示を試せます。</p>
+      <form id="manual-form" class="manual-form">
+        <h3>手入力でコメントを追加</h3>
+        <label for="author">表示名</label><input id="author" maxlength="60" placeholder="配信者">
+        <label for="text">コメント</label><textarea id="text" rows="2" maxlength="500" required placeholder="画面に表示したいメッセージ"></textarea>
+        <button type="submit" class="secondary">一覧に追加</button>
+      </form>
+    </section>
+    <aside class="controls">
+      <section class="preview-section" aria-labelledby="preview-title">
+        <div class="section-heading"><div><p class="eyebrow">ON SCREEN</p><h2 id="preview-title">表示プレビュー</h2></div><span id="visible-status" class="status">非表示</span></div>
+        <div id="preview-stage" class="preview-stage"><section id="preview-stream" class="chat-stream" aria-label="チャットストリームのプレビュー" hidden></section><span class="stage-caption">プレビュー用のダミー映像</span><div id="preview-card" class="comment-card preview-card single-comment" hidden><span id="preview-avatar" class="avatar preview-avatar single-avatar" aria-hidden="true"></span><span id="preview-name" class="card-name single-name"></span><p id="preview-text" class="card-text single-text"></p></div><p id="preview-empty" class="preview-empty">コメントを選ぶと、ここに表示されます</p></div>
+        <div class="preview-layout-tools"><button id="edit-layout" type="button" class="secondary" aria-pressed="false">位置・幅を調整</button><button id="reset-layout" type="button" class="secondary">位置・幅をリセット</button></div><p class="help layout-help">コメントをドラッグして移動。左右のハンドルで幅を調整できます。離すと自動保存します。 <span id="layout-status" role="status"></span></p>
+        <button id="hide" class="hide-button" disabled>画面から消す <kbd>⌘ ⇧ ⌫</kbd></button>
+        <div class="display-settings"><label for="display">コメントの表示先</label><select id="display"></select><label for="font-size">コメントの文字サイズ <output id="font-value">32 px</output></label><input id="font-size" type="range" min="24" max="48" step="2" value="32"></div>
+        <form id="color-form" class="color-settings"><label for="accent-color">基本色</label><div class="color-controls"><input id="accent-color" type="color" value="#96e7c5"><output id="color-value" for="accent-color">#96e7c5</output><button id="save-color" type="submit" class="secondary">色を保存</button><button id="reset-color" type="button" class="secondary">初期色に戻す</button></div><p class="help">名前・ライン・管理画面のアクセントに反映します。<span id="color-status" role="status">保存すると配信画面にも反映されます。</span></p></form>
+        <form id="delay-form" class="delay-form"><label for="review-seconds">自動表示までの待ち時間</label><div class="delay-control"><input id="review-seconds" type="number" min="0" max="300" step="1" value="10" required><span>秒</span><button id="save-delay" type="submit" class="secondary">保存</button><span id="delay-status" class="muted" role="status">現在 10秒</span></div><p class="help">0秒はすぐに表示。変更は待機中のコメントにも適用されます。</p></form>
+        <div class="effect-settings"><label for="entrance-effect">コメント表示時のエフェクト</label><select id="entrance-effect"><option value="none">なし</option><option value="fade">フェードイン</option><option value="slide-up">下からスライドアップ</option><option value="slide-left">左からスライドイン</option></select><p class="help">次のコメントから反映され、自動で保存されます。</p></div>
+        <p class="help">Zoomでは、表示先の画面全体を共有してください。管理画面は共有しないモニターへ移動できます。</p>
+      </section>
+      <section class="stream-settings" aria-labelledby="stream-title">
+        <div class="section-heading"><div><p class="eyebrow">CHAT STREAM</p><h2 id="stream-title">チャットストリーム</h2></div><span id="stream-status" class="status">非表示</span></div>
+        <form id="stream-form">
+          <label class="switch-label"><input id="stream-enabled" type="checkbox" role="switch">新着コメントを並べて表示</label>
+          <div class="stream-fields">
+            <div><label for="stream-count">表示する件数</label><input id="stream-count" type="number" min="1" max="10" step="1" value="5" required></div>
+            <div><label for="stream-font">文字サイズ（px）</label><input id="stream-font" type="number" min="12" max="48" step="1" value="24" required></div>
+            <div class="stream-position-field"><label for="stream-position">表示位置</label><select id="stream-position"><option value="top-left">左上</option><option value="bottom-left">左下</option><option value="top-right">右上</option><option value="bottom-right">右下</option></select></div>
+          </div>
+          <p class="help">確認用の待ち時間を経た最新のコメントが、上から古い順に並びます。「配信に出す」がオフのコメントは表示しません。</p>
+          <button id="save-stream" class="secondary stream-save" type="submit">ストリーム設定を保存</button>
+        </form>
+      </section>
+      <section class="connection-section" aria-labelledby="connection-title">
+        <div class="section-heading"><div><p class="eyebrow">COMMENT SOURCE</p><h2 id="connection-title">YouTube Live</h2></div><span id="connection-status" class="status">未接続</span></div>
+        <form id="youtube-form">
+          <label for="video-url">配信URL</label><input type="text" id="video-url" required placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
+          <label for="api-key">YouTube Data API キー <span id="key-status" class="muted">未保存</span></label><input type="password" id="api-key" required placeholder="APIキーを入力" autocomplete="off" spellcheck="false">
+          <p class="help" id="key-help">一度保存すれば、次回からは配信URLだけで接続できます。接続時にも自動で保存します。</p>
+          <div class="key-actions"><button type="button" id="save-key" class="secondary" disabled>APIキーを保存</button><button type="button" id="delete-key" class="secondary" disabled>保存したキーを削除</button></div>
+          <div class="connection-actions"><button type="submit" id="connect" class="primary">YouTubeに接続</button><button type="button" id="disconnect" class="secondary" disabled>切断</button></div>
+        </form>
+        <p class="connection-message" id="connection-message" role="status">公開中のライブ配信からコメントを取得します。</p>
+      </section>
+      <p class="footer-note">手動で選んだコメントは固定表示。「画面から消す」で自動表示も停止します。X連携は今後対応予定です。</p>
+    </aside>
+  </main>
+  <p id="notice" class="notice" role="alert" hidden></p>
+</body>
+</html>

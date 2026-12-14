@@ -1,0 +1,14 @@
+/* ==========================================================================
+   配信用の透明ウィンドウ
+   ========================================================================== */
+:root { font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', sans-serif; color: #fff; }
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+body { display: flex; align-items: flex-end; justify-content: center; padding: 4vh 5vw 6vh; }
+.overlay-card { display: grid; grid-template-columns: 56px minmax(0, 1fr); column-gap: 20px; row-gap: 10px; width: 100%; max-width: 1200px; border-left: 6px solid var(--comment-line); border-radius: 12px; background: var(--comment-banner-background); padding: 24px 32px; box-shadow: 0 8px 28px rgb(0 0 0 / 24%); text-shadow: var(--comment-text-shadow); }
+.overlay-avatar { --avatar-size: 56px; grid-row: 1 / 3; }
+.overlay-name, .overlay-text { grid-column: 2; }
+.overlay-card[hidden] { display: none; }
+.overlay-card { position: relative; z-index: 2; }
+.overlay-name { color: var(--comment-label); font-size: 22px; font-weight: 700; line-height: 1.35; margin: 0; overflow-wrap: anywhere; }
+.overlay-text { font-size: 32px; font-weight: 600; line-height: 1.5; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: hidden; }
