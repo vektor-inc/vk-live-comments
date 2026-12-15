@@ -16,8 +16,14 @@ const { defaultColor, validColor } = require('./color-theme.js');
 function loadPreferences(file) {
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { accentColor: validColor(value.accentColor) ? value.accentColor.toLowerCase() : defaultColor, reviewSeconds: validDelay(value.reviewSeconds) ? value.reviewSeconds : 10, entranceEffect: effects.includes(value.entranceEffect) ? value.entranceEffect : 'none', chatStream: validStream(value.chatStream) ? value.chatStream : { ...defaultStream }, commentLayout: validLayout(value.commentLayout) ? value.commentLayout : { ...defaultLayout } };
-  } catch { return { accentColor: defaultColor, reviewSeconds: 10, entranceEffect: 'none', chatStream: { ...defaultStream }, commentLayout: { ...defaultLayout } }; }
+    return { outputMode: value.outputMode === 'obs' ? 'obs' : 'desktop', accentColor: validColor(value.accentColor) ? value.accentColor.toLowerCase() : defaultColor, reviewSeconds: validDelay(value.reviewSeconds) ? value.reviewSeconds : 10, entranceEffect: effects.includes(value.entranceEffect) ? value.entranceEffect : 'none', chatStream: validStream(value.chatStream) ? value.chatStream : { ...defaultStream }, commentLayout: validLayout(value.commentLayout) ? value.commentLayout : { ...defaultLayout } };
+  } catch { return { outputMode: 'desktop', accentColor: defaultColor, reviewSeconds: 10, entranceEffect: 'none', chatStream: { ...defaultStream }, commentLayout: { ...defaultLayout } }; }
+}
+
+function loadOutputMode(file) { return loadPreferences(file).outputMode; }
+async function saveOutputMode(file, mode) {
+  if (!['desktop', 'obs'].includes(mode)) throw new Error('表示方法を選び直してください。');
+  await savePreferences(file, { outputMode: mode });
 }
 
 function loadColor(file) { return loadPreferences(file).accentColor; }
@@ -70,4 +76,4 @@ async function saveLayout(file, layout) {
   await savePreferences(file, { commentLayout: { left, bottom, width } });
 }
 
-module.exports = { loadColor, saveColor, validDelay, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout };
+module.exports = { loadOutputMode, saveOutputMode, loadColor, saveColor, validDelay, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout };

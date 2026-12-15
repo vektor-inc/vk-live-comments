@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('liveComments', {
   setReviewSeconds: seconds => ipcRenderer.invoke('review-seconds', seconds),
   setEntranceEffect: effect => ipcRenderer.invoke('entrance-effect', effect),
   setChatStream: settings => ipcRenderer.invoke('chat-stream-settings', settings),
+  setOutputMode: mode => ipcRenderer.invoke('output-mode', mode),
   setAccentColor: color => ipcRenderer.invoke('accent-color', color),
   setCommentLayout: (layout, persist = true) => ipcRenderer.invoke('comment-layout', layout, persist),
   setBlocked: (id, blocked) => ipcRenderer.invoke('block-comment', id, blocked),

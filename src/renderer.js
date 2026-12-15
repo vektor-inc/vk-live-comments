@@ -7,6 +7,7 @@ let effectOperation = false;
 let streamDirty = false;
 let layoutDemo = false;
 let colorDirty = false;
+let outputOperation = false;
 let colorOperation = false;
 let draftLayout = null;
 let layoutFrame;
@@ -181,6 +182,10 @@ function updateCountdowns() {
 
 function render(state) {
   current = state;
+  if (!outputOperation) $('output-mode').value = state.outputMode || 'desktop';
+  $('output-help').textContent = state.outputMode === 'obs'
+    ? 'OBSで「macOS画面キャプチャ」→「ウィンドウキャプチャ」を選び、「VK Live Comments - コメント出力」を指定してください。出力ウィンドウは最小化せず、OBSではコメントのソースを映像ソースより上に配置してください。'
+    : '選択した画面にコメントを重ねて表示します。Zoomでは画面全体を共有してください。';
   if (!colorDirty && !colorOperation) {
     $('accent-color').value = state.accentColor || window.colorTheme.defaultColor;
     $('color-value').textContent = $('accent-color').value;
@@ -244,6 +249,15 @@ function render(state) {
   $('connection-message').classList.toggle('error', phase === 'error');
   renderList();
 }
+
+$('output-mode').addEventListener('change', () => perform(async () => {
+  outputOperation = true;
+  $('output-mode').disabled = true;
+  try {
+    const result = await api.setOutputMode($('output-mode').value);
+    if (!result.ok) throw new Error(result.error);
+  } finally { outputOperation = false; $('output-mode').disabled = false; render(current); }
+}));
 
 $('accent-color').addEventListener('input', () => {
   colorDirty = true;

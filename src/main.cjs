@@ -3,7 +3,7 @@ const path = require('node:path');
 const { YouTubeChat, videoIdFrom } = require('./youtube.cjs');
 const { KeyStore } = require('./key-store.cjs');
 const { CommentPlayback } = require('./comment-playback.cjs');
-const { loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout } = require('./preferences.cjs');
+const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout } = require('./preferences.cjs');
 const { validLayout } = require('./comment-layout.cjs');
 const { selectStreamComments } = require('./chat-stream.cjs');
 
@@ -15,6 +15,7 @@ if (hiddenTest) {
 }
 const keyStore = new KeyStore(path.join(app.getPath('userData'), 'youtube-api-key.enc'), safeStorage);
 const preferencesFile = path.join(app.getPath('userData'), 'preferences.json');
+let outputMode = loadOutputMode(preferencesFile);
 let accentColor = loadColor(preferencesFile);
 let entranceEffect = loadEffect(preferencesFile);
 let commentLayout = loadLayout(preferencesFile);
@@ -41,7 +42,7 @@ function streamState() {
 }
 
 function state() {
-  return { comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {
@@ -87,12 +88,20 @@ function secureWindow(win) {
   win.webContents.on('will-navigate', event => event.preventDefault());
 }
 
+function applyOutputMode() {
+  const obs = outputMode === 'obs';
+  overlay.setAlwaysOnTop(!obs, 'screen-saver');
+  overlay.setFocusable(obs);
+  overlay.setVisibleOnAllWorkspaces(!obs, { visibleOnFullScreen: !obs });
+  overlay.setIgnoreMouseEvents(true);
+}
+
 async function createWindows() {
   displayId = screen.getPrimaryDisplay().id;
-  overlay = new BrowserWindow({ ...screen.getPrimaryDisplay().bounds, frame: false, transparent: true, hasShadow: false, resizable: false, movable: false, focusable: false, skipTaskbar: true, show: false, webPreferences });
-  overlay.setIgnoreMouseEvents(true);
-  overlay.setAlwaysOnTop(true, 'screen-saver');
-  overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  overlay = new BrowserWindow({ ...screen.getPrimaryDisplay().bounds, title: 'VK Live Comments - コメント出力', frame: true, titleBarStyle: 'hidden', roundedCorners: false, transparent: true, hasShadow: false, resizable: false, movable: false, focusable: false, skipTaskbar: true, show: false, webPreferences: { ...webPreferences, backgroundThrottling: false } });
+  if (process.platform === 'darwin') overlay.setWindowButtonVisibility(false);
+  overlay.on('page-title-updated', event => event.preventDefault());
+  applyOutputMode();
   secureWindow(overlay);
   await overlay.loadFile(path.join(__dirname, 'overlay.html'));
   if (!hiddenTest) overlay.showInactive();
@@ -119,6 +128,15 @@ function handle(channel, action) {
 }
 
 handle('get-state', state);
+handle('output-mode', async mode => {
+  try {
+    await saveOutputMode(preferencesFile, mode);
+    outputMode = mode;
+    applyOutputMode();
+    publish();
+    return { ok: true };
+  } catch (error) { return { ok: false, error: error.message }; }
+});
 handle('comment-layout', async (layout, persist = true) => {
   try {
     if (!validLayout(layout)) throw new Error('コメントが画面内に収まる位置と幅に調整してください。');

@@ -119,6 +119,7 @@ h3 { font-size: 14px; line-height: 1.4; }
 kbd { font: 11px/1.2 inherit; color: var(--muted); }
 .display-settings { margin-top: var(--m); }
 .display-settings select { margin-bottom: var(--s); }
+.display-settings .help { margin: 0 0 var(--m); }
 .display-settings output { float: right; font-size: 12px; color: var(--muted); font-weight: 400; }
 input[type='range'] { accent-color: var(--accent); padding: 0; height: 24px; cursor: pointer; }
 
