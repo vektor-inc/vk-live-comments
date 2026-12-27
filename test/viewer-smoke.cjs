@@ -119,12 +119,12 @@ async function createBroadcaster(port) {
     await shot(page, 'phone-no-video-light');
 
     // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
-    const sockets = [];
+    const sharedSockets = [];
     const shared = await open(`${url}?fbclid=Shared123&utm_source=sns`, {}, async target => {
-      target.on('websocket', socket => sockets.push(socket.url()));
+      target.on('websocket', socket => sharedSockets.push(socket.url()));
     });
     await pill(shared, '受信中');
-    assert.deepEqual(sockets, [`${origin.replace('http:', 'ws:')}/ws/rooms/${room.roomId}`]);
+    assert.deepEqual(sharedSockets, [`${origin.replace('http:', 'ws:')}/ws/rooms/${room.roomId}`]);
     await shared.context().close();
 
     // 映像の指定と変更
