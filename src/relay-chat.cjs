@@ -43,17 +43,19 @@ function relayComments({ videoId, items }) {
 
 /**
  * @param {Object} message chatRemove。
- * @return {{videoId: string, ids: string[], authors: Object[], all: boolean}} 消す対象。all は、その動画の中継分すべて。
+ * @return {?Object} 消す対象。動画 ID が無効な通知は null。
+ *                   { videoId, ids, authors, all }（all は、その動画の中継分すべて）か、{ scope: 'room' }（部屋で受け取った全部）。
  */
-function relayRemovals({ videoId, ids, authors, all }) {
-  const known = validVideo(videoId);
+function relayRemovals({ scope, videoId, ids, authors, all }) {
+  if (scope === 'room') return { scope };
+  if (!validVideo(videoId)) return null;
   return {
-    videoId: known ? videoId : '',
+    videoId,
     ids: Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && MESSAGE_ID.test(id)) : [],
-    authors: known && Array.isArray(authors)
+    authors: Array.isArray(authors)
       ? authors.filter(a => typeof a?.by === 'string' && AUTHOR_KEY.test(a.by) && Number.isFinite(a.before)).map(({ by, before }) => ({ by, before }))
       : [],
-    all: known && all === true,
+    all: all === true,
   };
 }
 

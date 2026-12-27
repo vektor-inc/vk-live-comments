@@ -57,7 +57,7 @@ class RelayClient {
    * @param {Function} [options.onStatus] 状態が変わったときに呼ぶ。
    * @param {Function} [options.onReactions] 種類ごとの回数を受け取る。
    * @param {Function} [options.onChat] 追加するコメントを受け取る。
-   * @param {Function} [options.onChatRemove] 消すコメントと投稿者（{ videoId, ids, authors, all }）を受け取る。
+   * @param {Function} [options.onChatRemove] 消すコメントと投稿者（{ videoId, ids, authors, all } か { scope: 'room', roomId }）を受け取る。
    * @param {Function} [options.onRoomLost] 戻れなくなった部屋の ID を受け取る。
    * @param {Function} [options.checkOnline] 回線の監視に今の状態を確かめさせ、つながっていれば true を返す。
    *   変化があれば、戻る前に suspend('offline') か resume('offline') が呼ばれる。
@@ -391,7 +391,10 @@ class RelayClient {
       // どの部屋で受け取ったかを覚えて、部屋へ戻れなくなった場合に外せるようにする
       const comments = relayComments(message).map(c => ({ ...c, relayRoomId: this.enteredRoomId }));
       if (comments.length) this.onChat(comments);
-    } else if (message.type === 'chatRemove') this.onChatRemove(relayRemovals(message));
+    } else if (message.type === 'chatRemove') {
+      const change = relayRemovals(message);
+      if (change) this.onChatRemove(change.scope ? { ...change, roomId: this.enteredRoomId } : change);
+    }
     else if (message.type === 'chatStatus') {
       if (!CHAT_STATUSES.includes(message.status)) return;
       this.chatStatus = message.status;

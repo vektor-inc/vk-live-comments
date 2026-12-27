@@ -6,8 +6,8 @@ const MAX_BANNED = 200;
 const RECENT_REMOVED = 100;
 
 const youtubeId = id => `youtube:${id}`;
-// 追放は、動画と投稿者の組で持つ
-const banKey = (videoId, author) => `${videoId}\n${author}`;
+// 削除と追放は、動画と組で持つ
+const inVideo = (videoId, value) => `${videoId}\n${value}`;
 
 class CommentList {
   /**
@@ -19,17 +19,17 @@ class CommentList {
     Object.assign(this, { playback, now });
     this.comments = [];
     this.order = 0;
-    // 削除と追放の記録。取得元を切り替えても、後から出さない
-    this.removed = new Set();
+    // 削除と追放の記録。取得元を切り替えても、後から出さない。removed の値はコメントの ID
+    this.removed = new Map();
     this.banned = new Map();
   }
 
   get removedIds() {
-    return [...this.removed].slice(-RECENT_REMOVED);
+    return [...this.removed.values()].slice(-RECENT_REMOVED);
   }
 
   isRemoved({ id, videoId, authorKey, timestamp }) {
-    return this.removed.has(id) || Date.parse(timestamp) <= this.banned.get(banKey(videoId, authorKey));
+    return this.removed.has(inVideo(videoId, id)) || Date.parse(timestamp) <= this.banned.get(inVideo(videoId, authorKey));
   }
 
   add(comment) {
@@ -47,27 +47,28 @@ class CommentList {
    * 削除されたコメントと、追放された投稿者のコメントを消す。
    *
    * @param {Object} change
-   * @param {string} [change.videoId]   追放した動画の ID。
+   * @param {string} change.videoId     削除と追放をした動画の ID。無い場合は何もしない。
    * @param {string[]} [change.ids]     YouTube のメッセージ ID。
    * @param {Object[]} [change.authors] 投稿者の { by, before }。before より後の投稿は残す。
    */
   remove({ videoId, ids = [], authors = [] }) {
-    for (const id of ids) this.removed.add(youtubeId(id));
+    if (!videoId) return;
+    for (const id of ids) this.removed.set(inVideo(videoId, youtubeId(id)), youtubeId(id));
     for (const { by, before } of authors) {
-      if (!videoId || !by) continue;
-      const key = banKey(videoId, by);
+      if (!by) continue;
+      const key = inVideo(videoId, by);
       this.banned.set(key, Math.max(before, this.banned.get(key) ?? 0));
     }
     // 追放で消すコメントも、消した ID として覚える。画面が即座に消せるように、直近の削除にする
+    const shown = this.playback.selected;
     const gone = this.drop(c => this.isRemoved(c));
-    for (const id of gone) this.removed.add(id);
+    for (const id of gone) this.removed.set(inVideo(videoId, id), id);
     // 表示中だったコメントは、画面が即座に消せるように、直近の削除に入れ直す
-    const shown = this.playback.selected?.id;
-    if (gone.has(shown) && !this.removedIds.includes(shown)) {
-      this.removed.delete(shown);
-      this.removed.add(shown);
+    if (gone.has(shown?.id) && !this.removedIds.includes(shown.id)) {
+      this.removed.delete(inVideo(videoId, shown.id));
+      this.removed.set(inVideo(videoId, shown.id), shown.id);
     }
-    while (this.removed.size > MAX_REMOVED) this.removed.delete(this.removed.values().next().value);
+    while (this.removed.size > MAX_REMOVED) this.removed.delete(this.removed.keys().next().value);
     while (this.banned.size > MAX_BANNED) this.banned.delete(this.banned.keys().next().value);
     if (gone.size) this.playback.remove(gone);
   }

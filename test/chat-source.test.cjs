@@ -33,7 +33,7 @@ test('削除されたコメントは、一覧・表示中・自動表示の待�
   const stream = () => selectStreamComments(list.comments, { enabled: true, count: 10 }, 0, AT).map(c => c.id);
 
   // 表示中と、待機中を消す
-  list.remove({ ids: ['a', 'b'] });
+  list.remove({ videoId: VIDEO, ids: ['a', 'b'] });
   assert.deepEqual(ids(list), ['c']);
   assert.equal(playback.selected.id, 'youtube:c');
   assert.equal(playback.comments.has('youtube:b'), false);
@@ -46,14 +46,14 @@ test('削除されたコメントは、一覧・表示中・自動表示の待�
   // 手動で固定表示中のコメントも消える
   playback.setEnabled(false);
   playback.select('youtube:c');
-  list.remove({ ids: ['c'] });
+  list.remove({ videoId: VIDEO, ids: ['c'] });
   assert.equal(playback.selected, null);
   assert.deepEqual(ids(list), []);
 });
 
 test('届く前に削除を知ったコメントは、後から届いても出さない', () => {
   const { list } = createList();
-  list.remove({ ids: ['late'] });
+  list.remove({ videoId: VIDEO, ids: ['late'] });
   list.add(comment('late'));
   assert.deepEqual(ids(list), []);
 });
@@ -150,6 +150,30 @@ test('確かめられなくなった中継分は一覧と表示から外し、�
   assert.deepEqual(ids(list).sort(), ['direct', 'relay']);
 });
 
+test('個別の削除は、指定した動画のコメントだけに適用する', () => {
+  const OTHER = 'zyxwvutsrqp';
+  const { list } = createList();
+  list.add(comment('same', { videoId: OTHER }));
+  list.remove({ videoId: VIDEO, ids: ['same', 'later'] });
+  assert.deepEqual(ids(list), ['same']);
+  list.add(comment('later', { videoId: OTHER }));
+  list.add(comment('later'));
+  assert.deepEqual(ids(list), ['same', 'later']);
+  assert.equal(list.comments[1].videoId, OTHER);
+  list.remove({ videoId: OTHER, ids: ['later'] });
+  assert.deepEqual(ids(list), ['same']);
+});
+
+test('動画 ID が無効な削除の通知は、アプリへ渡さない', () => {
+  const t = createRelay();
+  t.socket.deliver({ type: 'authenticated', chat: true });
+  enterRoom(t.socket);
+  for (const videoId of [undefined, '', 'short']) t.socket.deliver({ type: 'chatRemove', videoId, ids: ['a'], authors: [], all: true });
+  assert.deepEqual(t.removed, []);
+  t.socket.deliver({ type: 'chatRemove', scope: 'room' });
+  assert.deepEqual(t.removed, [{ scope: 'room', roomId: ROOM }]);
+});
+
 test('直接取得と中継で同じ ID になり、二重に出ない', async () => {
   const { list } = createList();
   const chat = new YouTubeChat({
@@ -206,12 +230,12 @@ test('中継から届いた値は、型・長さ・アイコンの取得先を�
     assert.equal(avatarUrl(url), serverAvatarUrl(url), url);
   }
   assert.deepEqual(relayRemovals({ videoId: VIDEO, ids: ['a', 1, 'b c'], authors: [{ by: 'k', before: 1 }, { by: 'k' }, null] }), { videoId: VIDEO, ids: ['a'], authors: [{ by: 'k', before: 1 }], all: false });
-  assert.deepEqual(relayRemovals({}), { videoId: '', ids: [], authors: [], all: false });
   // 動画が分からないコメントと追放は使わない
   for (const videoId of [undefined, 'short', 1]) {
     assert.deepEqual(relayComments({ videoId, items: [item] }), []);
-    assert.deepEqual(relayRemovals({ videoId, authors: [{ by: 'k', before: 1 }], all: true }), { videoId: '', ids: [], authors: [], all: false });
+    assert.equal(relayRemovals({ videoId, ids: ['a'], authors: [{ by: 'k', before: 1 }], all: true }), null);
   }
+  assert.deepEqual(relayRemovals({ scope: 'room' }), { scope: 'room' });
 });
 
 test('投稿者の目印は中継サーバーと同じで、チャンネル ID を含まない', () => {

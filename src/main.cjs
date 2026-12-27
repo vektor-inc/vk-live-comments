@@ -110,7 +110,8 @@ const relay = new RelayClient({
   onReactions: showReactions,
   onChat: comments => comments.forEach(addComment),
   onChatRemove: change => {
-    if (change.all) discardRelayComments(c => c.videoId === change.videoId);
+    if (change.scope) discardRelayComments(c => c.relayRoomId === change.roomId);
+    else if (change.all) discardRelayComments(c => c.videoId === change.videoId);
     else removeComments(change);
   },
   onRoomLost: roomId => discardRelayComments(c => c.relayRoomId === roomId),
