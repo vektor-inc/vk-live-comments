@@ -71,3 +71,31 @@ test('利用上限エラーでは取得を止め、APIキーをエラーへ出�
   assert.equal(chat.key, null);
   assert.doesNotMatch(chat.status.message, /SECRET/);
 });
+
+test('ヘッダーで送れない文字を含むAPIキーは、要求を送らずにキーの確認を案内する', async () => {
+  let statusChanges = 0;
+  const chat = new YouTubeChat({ onComment() {}, onStatus() { statusChanges++; }, fetchImpl: () => assert.fail('要求の送信') });
+  // ゼロ幅スペース、全角文字、途中の改行
+  for (const key of ['dummy\u200b-api-key', 'dummy-ａｐｉ-key', 'dummy-api\nkey']) {
+    await assert.rejects(chat.connect({ url: 'abcdefghijk', key }), { message: 'APIキーを確認してください。' });
+  }
+  // 空のキーの場合と同じく、接続の状態は変えない
+  assert.equal(statusChanges, 0);
+  assert.equal(chat.status.phase, 'idle');
+});
+
+test('前後に空白や改行があるAPIキーは、除いて送る', async () => {
+  const sent = [];
+  const chat = new YouTubeChat({
+    onComment() {}, onStatus() {}, schedule: () => 1, cancel() {},
+    fetchImpl: async (url, options) => {
+      sent.push(options.headers['x-goog-api-key']);
+      return { ok: true, json: async () => url.pathname.endsWith('/videos')
+        ? { items: [{ liveStreamingDetails: { activeLiveChatId: 'chat' } }] }
+        : { items: [] } };
+    },
+  });
+  await chat.connect({ url: 'abcdefghijk', key: ' \u3000dummy-api-key\r\n' });
+  assert.deepEqual(sent, ['dummy-api-key', 'dummy-api-key']);
+  chat.disconnect();
+});

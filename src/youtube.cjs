@@ -68,6 +68,8 @@ class YouTubeChat {
   async connect({ url, key }) {
     const videoId = videoIdFrom(url);
     if (typeof key !== 'string' || !key.trim()) throw new Error('APIキーを入力してください。');
+    // ヘッダーで送れない文字があると fetch が送信前に失敗し、ネットワークの案内になるため、先に確かめる
+    if (!/^[\x21-\x7e]+$/.test(key.trim())) throw new Error('APIキーを確認してください。');
     this.disconnect();
     const generation = this.generation;
     this.abort = new AbortController();
