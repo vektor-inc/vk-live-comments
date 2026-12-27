@@ -122,7 +122,7 @@ async function createBroadcaster(port) {
     const regions = await page.locator('[role="status"], [role="alert"], [aria-live]').evaluateAll(list => list.map(el => ({
       id: el.id, mixed: el.querySelectorAll('button, [role="status"], [role="alert"], [aria-live]').length,
     })));
-    assert.deepEqual(regions, ['band-text', 'band-announce', 'line-text', 'line-announce'].map(id => ({ id, mixed: 0 })));
+    assert.deepEqual(regions, ['band-text', 'band-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
     assert.equal(await page.locator('#retry').evaluate(el => el.closest('[role="status"], [role="alert"], [aria-live]')), null);
 
     // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
@@ -325,6 +325,8 @@ async function createBroadcaster(port) {
     for (const target of [url, `${origin}/r/${MISSING_ROOM}`]) {
       const missing = await open(target);
       await missing.locator('#unavailable').waitFor();
+      // 読み上げ先は、使えない URL の画面で隠れる欄の外に置く
+      assert.equal(await missing.locator('.app > #page-announce').count(), 1);
       for (const selector of ['#video', '.chat', '.comment', '.reactions', '#retry']) assert.equal(await missing.locator(selector).isHidden(), true, selector);
       assert.equal(await missing.getByRole('heading', { name: 'この URL は現在使えません' }).count(), 1);
       await shot(missing, 'phone-unavailable');

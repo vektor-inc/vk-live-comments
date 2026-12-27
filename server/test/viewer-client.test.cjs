@@ -1061,3 +1061,16 @@ test('最初の接続がそのまま成功した場合は読み上げず、切�
     assert.deepEqual(p.announced, Array(count).fill('接続しました。'));
   }
 });
+
+test('接続できない状態の後で使えない URL と分かった場合は、案内を1回だけ読み上げる', () => {
+  const p = createPage();
+  dropAndWait(p);
+  p.last().drop(4404);
+  assert.deepEqual(p.announced, ['この URL は現在使えません。URL が正しいか、配信者の案内を確認してください。']);
+});
+
+test('最初の接続で使えない URL と分かった場合は、読み上げない', () => {
+  const p = createPage();
+  p.last().drop(4404);
+  assert.deepEqual(p.announced, []);
+});

@@ -2,6 +2,7 @@
 (() => {
   const RECONNECTED = '接続しました。';
   const SENDABLE = 'また送れます。';
+  const UNAVAILABLE = 'この URL は現在使えません。URL が正しいか、配信者の案内を確認してください。';
   const clock = {
     now: () => performance.now(),
     wallNow: () => Date.now(),
@@ -29,6 +30,8 @@
       // スリープや回線の切断は通知より先に起きるため、伝える直前に確かめる
       if (reconnected && connection.checkConnection()) view.announce('band-announce', RECONNECTED);
       render();
+      // 使えない URL の案内は読み上げの対象ではないため、接続できない状態の後に差し替わった場合はここで伝える
+      if (state.phase === 'unavailable' && troubled) view.announce('page-announce', UNAVAILABLE);
     },
   });
   const sender = new window.ReactionSender({
