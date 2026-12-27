@@ -73,7 +73,6 @@ class RelayClient {
     this.sleeping = false;
     this.offline = false;
     this.sleeps = 0;
-    this.interruptions = 0;
     this.settleConnect = null;
     this.timers = {};
     this.resetRecord();
@@ -254,7 +253,6 @@ class RelayClient {
   suspend(reason) {
     this[reason] = true;
     if (reason === 'sleeping') this.sleeps++;
-    this.interruptions++;
     this.manualSocket = null;
   }
 
@@ -269,13 +267,11 @@ class RelayClient {
     if (this.key && !this.manualSocket) this.lost({ immediately: true });
   }
 
-  // 中断を挟まずに60秒続いたことを確かめてから、再試行の記録を消す
-  watchStability() {
-    const interruptions = this.interruptions;
-    this.setTimer('stable', STABLE_MS, () => {
-      if (interruptions !== this.interruptions || this.offline) this.watchStability();
-      else this.resetRecord();
-    });
+  // 認証から60秒以後に中継サーバーから届いた時点で、再試行の記録を消す。時間の経過だけでは無言の通信断と区別できない。
+  // 中断を挟んだ接続は、解消した時に作り直すため、中断の最中かどうかだけを確かめる
+  confirmStability() {
+    if (this.sleeping || this.offline || this.clock.now() < this.stableAt) return;
+    this.resetRecord();
   }
 
   send(message) {
@@ -333,6 +329,7 @@ class RelayClient {
       return;
     }
     if (!this.authenticated) return;
+    this.confirmStability();
 
     // 表示のオン／オフの通知は、保存してある設定が正なので使わない
     if (message.type === 'room') this.enterRoom(message);
@@ -365,7 +362,7 @@ class RelayClient {
     this.finishConnect(true);
     this.clearTimer('attempt');
     this.clearTimer('limit');
-    this.watchStability();
+    this.stableAt = this.clock.now() + STABLE_MS;
     this.scheduleProbe();
     // 部屋は、作った中継サーバーでだけ戻る。別の接続先の試行では記録を消さない
     if (this.room?.endpoint === this.endpoint) {

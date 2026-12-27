@@ -177,6 +177,81 @@ test('60秒の間にスリープやオフラインを挟むと記録を消さな
   }
 });
 
+// 最初の接続が切れた後の再試行で認証して、記録が残っている状態にする
+function retried(options) {
+  const t = setup(options);
+  t.connect();
+  t.last().drop();
+  t.clock.advance(1000);
+  t.authenticate();
+  return t;
+}
+
+test('60秒の直前から応答が無い接続を繰り返しても、記録を消さず30分でやめる', () => {
+  const t = setup();
+  t.join();
+  let cycles = 0;
+  while (t.client.status.phase !== 'error' && cycles < 100) {
+    cycles++;
+    t.clock.advance(45000);
+    t.last().silent = true;
+    // 60秒の生存確認に応答が無く、70秒で切れたとみなす
+    t.clock.advance(25000);
+    if (t.client.status.phase === 'error') break;
+    const count = t.sockets.length;
+    while (t.sockets.length === count && t.client.status.phase !== 'error') t.clock.advance(500);
+    if (t.client.status.phase === 'error') break;
+    t.authenticate();
+    t.room();
+  }
+  assert.equal(t.client.status.phase, 'error');
+  assert.ok(cycles > 1 && cycles < 30, String(cycles));
+});
+
+test('回線の切断を検知する前に60秒を過ぎても、何も届かなければ記録を消さない', () => {
+  const t = retried();
+  t.clock.advance(58999);
+  t.last().silent = true;
+  // 監視が気づくのは60秒より後
+  t.clock.advance(2000);
+  assert.equal(t.client.retries, 1);
+  t.client.suspend('offline');
+  t.client.resume('offline');
+  assert.equal(t.client.retries, 2);
+  assert.notEqual(t.client.retryStartedAt, null);
+});
+
+test('60秒以後に何か届いた時点で記録を消し、それより前の受信では消さない', () => {
+  const messages = {
+    生存確認の応答: { type: 'error', code: 'room_not_found' },
+    リアクション: { type: 'reactions', counts: { heart: 1 } },
+  };
+  for (const [name, message] of Object.entries(messages)) {
+    // 生存確認は55秒に1回だけ送り、応答は60秒をまたいで届く
+    const t = retried({ probeIntervalMs: 55000 });
+    t.last().silent = true;
+    t.clock.advance(55000);
+    t.clock.advance(4999);
+    t.last().deliver({ type: 'reactions', counts: { clap: 1 } });
+    assert.equal(t.client.retries, 1, name);
+    t.clock.advance(1);
+    assert.equal(t.client.retries, 1, name);
+    t.last().deliver(message);
+    assert.equal(t.client.retries, 0, name);
+    assert.equal(t.client.retryStartedAt, null, name);
+  }
+});
+
+test('中断の最中に届いた場合は、60秒を過ぎていても記録を消さない', () => {
+  for (const reason of ['sleeping', 'offline']) {
+    const t = retried();
+    t.client.suspend(reason);
+    t.clock.sleep(2 * MINUTES);
+    t.last().deliver({ type: 'reactions', counts: { heart: 1 } });
+    assert.equal(t.client.retries, 1, reason);
+  }
+});
+
 test('復帰すると接続を捨て、待たずに接続し直して同じ部屋へ戻る', () => {
   const t = setup();
   t.join();
