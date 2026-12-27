@@ -8,6 +8,35 @@ window.relayForm = {
     } catch { return ''; }
   },
 
+  /**
+   * URL の入力が、どの接続先に向けたものかを読む。接続に使える URL かどうかの判定（parseRelayUrl）とは別で、
+   * パスなどの余分な部分や、スキームの違いがあっても、ホストとポートが読めれば接続先にする。
+   *
+   * @param {string} text URL の入力。
+   * @param {boolean} [attempted] この URL で接続を試す場合は true。打ちかけと区別できない語も接続先として読む。
+   * @return {string} 接続先（https と wss などは 'https:'、ws は 'ws:' とホストとポート）。何かに向けているが
+   *   接続先を決められなければ '?'（どの接続先とも別に扱う）。空や、ホストがまだ無い書きかけは ''。
+   */
+  destination(text, attempted = false) {
+    const value = text.normalize('NFKC').trim();
+    const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value) || /^(https?|wss?):/i.exec(value);
+    const rest = value.slice(scheme ? scheme[0].length : 0).replace(/^[\/\\]+/, '');
+    const [authority] = rest.split(/[\/\\?#]/, 1);
+    if (!authority) return '';
+    // ユーザー情報がある形と、スキームの区切りを誤った形は、どのホストに向けたのか決められない
+    if (authority.includes('@') || (!scheme && /^[^\/\\?#.\[\]]+[\/\\]{2}[^\/\\]/.test(rest))) return '?';
+    const protocol = scheme?.[1].toLowerCase() === 'ws' ? 'ws:' : 'https:';
+    let url;
+    try { url = new URL(`${protocol}//${authority}`); }
+    catch {
+      // 閉じていない IPv6 は、打っている途中として扱う
+      return authority.startsWith('[') && !authority.includes(']') && !attempted ? '' : '?';
+    }
+    // スキームも点もポートも無い語は、打っている途中と区別できない
+    const complete = scheme || attempted || url.hostname.includes('.') || url.hostname.startsWith('[') || url.hostname === 'localhost' || /:\d+$/.test(authority);
+    return complete ? `${protocol}//${url.host}` : '';
+  },
+
   create() {
     // 今の接続操作の識別子。切断と次の接続で進め、前の操作の結果を画面に反映しない
     let requestId = 0;
@@ -15,20 +44,18 @@ window.relayForm = {
     // 入力中の接続キーを結び付けた接続先。接続先の変更で入力を消した後も、再入力の案内のために残す
     let keyDestination = '';
 
-    // 接続先として読める形（スキーム、ホスト、任意のポート）の場合だけ返す。空や書きかけは ''
-    const destination = url => /^(https|wss|ws):\/\/[^\/\\?#@\s]+\/?$/i.test(url.trim()) ? window.relayForm.origin(url) : '';
     const moved = url => {
-      const next = destination(url);
+      const next = window.relayForm.destination(url);
       return Boolean(keyDestination && next && next !== keyDestination);
     };
-    const bind = (url, key) => { keyDestination = destination(url) || (key ? keyDestination : ''); };
+    const bind = (url, attempted) => { keyDestination = window.relayForm.destination(url, attempted) || keyDestination; };
 
     return {
       // 接続の要求を出してから、結果が返るまで
       get operating() { return operating; },
       // 接続キーの入力欄が変わった時
       keyEntered(url, key) {
-        if (key) bind(url, key);
+        if (key) bind(url, false);
         else keyDestination = '';
       },
       /**
@@ -48,7 +75,7 @@ window.relayForm = {
         return !key && moved(url);
       },
       start(url, key) {
-        if (key) bind(url, key);
+        if (key) bind(url, true);
         operating = true;
         return ++requestId;
       },

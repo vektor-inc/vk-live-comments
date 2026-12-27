@@ -3,16 +3,92 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { parseRelayUrl } = require('../src/relay-url.cjs');
 
 const KEY = 'dummy-broadcaster-key-for-unit-test-form';
 const NEXT_KEY = 'dummy-broadcaster-key-for-unit-test-next';
 
 // 画面側のスクリプトなので、window を用意して読み込む
-function createForm() {
+function loadRelayForm() {
   const window = {};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/relay-form.js'), 'utf8'), { window, URL });
-  return window.relayForm.create();
+  return window.relayForm;
 }
+const createForm = () => loadRelayForm().create();
+
+const A = 'https://a.example';
+// URL の入力の形ごとの接続先。[入力, キーの入力と URL の確定で読む値, 接続の要求で読む値（省略は同じ）]
+const SHAPES = [
+  // 空と、ホストがまだ無い書きかけ
+  ['', ''], ['   ', ''], ['https:', ''], ['https:/', ''], ['https://', ''], ['wss://?x', ''],
+  // スキームも点もポートも無い語
+  ['h', '', 'https://h'], ['https', '', 'https://https'], ['relay', '', 'https://relay'], ['https://[::1', '', '?'], ['[::1', '', '?'],
+  // ホストが読める形（書きかけと区別できないものを含む）
+  ['https://rel', 'https://rel'], ['https://a.example:8', 'https://a.example:8'],
+  ['a.example', A], ['a.example:8443', `${A}:8443`], ['localhost:8443', 'https://localhost:8443'], ['//a.example', A],
+  // 有効な形、大文字、既定ポート、空白、全角
+  [A, A], ['wss://a.example/', A], ['HTTPS://A.Example', A], ['https://a.example:443', A], ['wss://a.example:443/', A],
+  [`  ${A}  `, A], ['ｈｔｔｐｓ：／／ａ．ｅｘａｍｐｌｅ', A], [`${A}:8443`, `${A}:8443`], ['https://[::1]:8443', 'https://[::1]:8443'],
+  ['ws://a.example', 'ws://a.example'], ['ws://a.example:80', 'ws://a.example'],
+  // 末尾の点は、保存先の判定と同じく別の接続先
+  ['https://a.example.', 'https://a.example.'],
+  // パス・クエリ・フラグメント
+  [`${A}/path`, A], [`${A}?q=1`, A], [`${A}#f`, A], [`${A}\\path`, A], ['a.example/path', A], [`${A}//path`, A],
+  // 別のスキーム、区切りの欠け
+  ['http://a.example', A], ['ftp://a.example', A], ['https:a.example', A], ['https:/a.example', A], ['http://a.example:80', `${A}:80`],
+  // どこに向けたのか決められない形
+  ['https://user@a.example', '?'], ['https://a.example@b.example', '?'], ['https//a.example', '?'], ['https;//a.example', '?'],
+  ['https://a.example:abc', '?'], ['https://a.example:99999', '?'], ['https://a .example', '?'], ['https://%', '?'],
+];
+
+test('URL の入力の形ごとに、向けた接続先を読む', () => {
+  const { destination } = loadRelayForm();
+  for (const [text, typed, attempted = typed] of SHAPES) {
+    assert.equal(destination(text), typed, `入力 ${text}`);
+    assert.equal(destination(text, true), attempted, `接続 ${text}`);
+  }
+});
+
+test('接続に使える URL は、接続キーの保存先と同じ単位の接続先として読む', () => {
+  const { destination } = loadRelayForm();
+  const accepted = [];
+  for (const [text] of SHAPES) {
+    for (const allowLoopback of [false, true]) {
+      const target = parseRelayUrl(text, { allowLoopback });
+      if (!target) continue;
+      accepted.push(text);
+      assert.equal(destination(text), target.origin, text);
+      assert.equal(destination(text, true), target.origin, text);
+    }
+  }
+  assert.ok(accepted.length > 10);
+});
+
+test('入力した、または接続を試した URL から別の接続先へ変えたら、接続キーを入れ直す', () => {
+  const urls = SHAPES.map(([text]) => text);
+  const { destination } = loadRelayForm();
+  for (const from of urls) {
+    for (const attempt of [false, true]) {
+      for (const to of urls) {
+        const s = createFields();
+        s.typeUrl(from);
+        s.typeKey(KEY);
+        if (attempt) {
+          const sent = s.submit();
+          s.form.finish(sent.id, false, s.keyInput);
+        }
+        s.changeUrl(to);
+        const sent = s.submit();
+        const bound = destination(from, attempt);
+        const target = parseRelayUrl(to, { allowLoopback: false });
+        // 向けた先がある場合、接続に使える別の接続先へは渡さない。同じ接続先なら残す
+        if (bound && target) assert.equal(sent?.key ?? '', target.origin === bound ? KEY : '', `${from} → ${to}（接続 ${attempt}）`);
+        // 向けた先が無い間の入力は消さない
+        if (!bound) assert.equal(sent.key, KEY, `${from} → ${to}（接続 ${attempt}）`);
+      }
+    }
+  }
+});
 
 const FIRST = 'https://first.example.test';
 const SECOND = 'https://second.example.test';
@@ -81,13 +157,15 @@ test('接続キーを先に入力して、後から URL を入力する場合は
     assert.equal(s.keyInput.value, KEY, before);
     assert.equal(s.submit().key, KEY, before);
   }
-  // 接続先として読めない URL での接続は、結び付けない
-  const s = createFields();
-  s.typeKey(KEY);
-  s.changeUrl('http://first.example.test');
-  s.form.finish(s.submit().id, false, s.keyInput);
-  s.changeUrl(FIRST);
-  assert.equal(s.submit().key, KEY);
+  // 同じ接続先で余分な部分を直した場合は、接続を試した後も残す
+  for (const before of [`${FIRST}/path`, `${FIRST}?q=1`, `${FIRST}#f`, 'http://first.example.test']) {
+    const s = createFields();
+    s.typeKey(KEY);
+    s.changeUrl(before);
+    s.form.finish(s.submit().id, false, s.keyInput);
+    s.changeUrl(FIRST);
+    assert.equal(s.submit().key, KEY, before);
+  }
 });
 
 test('先に入力した接続キーは、接続を試した接続先に結び付ける', () => {
