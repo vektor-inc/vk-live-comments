@@ -45,6 +45,8 @@ test('動画とチャットの取得で、APIキーをヘッダーで送る', as
     assert.equal(url.href.includes('dummy-api-key'), false);
     assert.equal(url.searchParams.has('key'), false);
     assert.equal(options.headers['x-goog-api-key'], 'dummy-api-key');
+    // YouTube への要求で転送を受け付けない
+    assert.equal(options.redirect, 'error');
   }
   chat.disconnect();
 });

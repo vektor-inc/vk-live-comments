@@ -40,7 +40,8 @@ class YouTubeChat {
     url.search = new URLSearchParams(params).toString();
     let response;
     try {
-      response = await this.fetchImpl(url, { headers: { 'x-goog-api-key': this.key }, signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(15000)]) });
+      // YouTube への要求で転送を受け付けない
+      response = await this.fetchImpl(url, { headers: { 'x-goog-api-key': this.key }, redirect: 'error', signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(15000)]) });
     } catch (error) {
       if (error.name === 'AbortError') throw error;
       throw new Error('YouTubeに接続できません。ネットワークを確認して、再接続してください。');
