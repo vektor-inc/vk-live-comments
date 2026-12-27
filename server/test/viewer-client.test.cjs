@@ -472,7 +472,7 @@ test('回線待ちの後の最初の接続が失敗しても、再試行は10回
 });
 
 // main.js を含めた画面側の配線を、偽の時計・通信・画面で動かす
-function createPage({ hidden = false } = {}) {
+function createPage({ hidden = false, online = true } = {}) {
   const clock = createFakeClock();
   // 端末の時刻だけを補正する量
   const wall = { offset: 0 };
@@ -497,7 +497,7 @@ function createPage({ hidden = false } = {}) {
   const elements = {};
   const element = (id) => elements[id] ??= Object.assign(new EventTarget(), { id, textContent: '' });
   const document = Object.assign(new EventTarget(), { hidden, getElementById: element });
-  const navigator = { onLine: true };
+  const navigator = { onLine: online };
   const shown = { line: '', pressed: 0 };
   const announced = [];
   const window = Object.assign(new EventTarget(), {
@@ -1016,4 +1016,48 @@ test('状態が変わっても、同じ場所の「映像が変わりました�
   p.enable(false);
   p.last().drop();
   assert.deepEqual([p.element('line-announce').textContent, p.element('band-announce').textContent], ['映像が変わりました。', '映像が変わりました。']);
+});
+
+// [名前, ページの開き方, 接続の成功までに起きたこと]
+for (const [name, options, happen] of [
+  ['最初の接続の失敗から自動の再試行で', {}, dropAndWait],
+  ['最初の接続が10回とも失敗してから「再接続する」で', {}, (p) => {
+    for (let i = 0; i < 10; i++) dropAndWait(p);
+    p.last().drop();
+    assert.equal(p.shown.pill, '切断');
+    p.retry();
+  }],
+  ['オフラインで開いて回線が戻り', { online: false }, (p) => {
+    assert.equal(p.sockets.length, 0);
+    pageLine(p, true);
+  }],
+  ['最初の接続の失敗の後、回線の切断の通知より先に応答が届いてから', {}, (p) => {
+    dropAndWait(p);
+    p.navigator.onLine = false;
+    p.enable();
+    assert.deepEqual(p.announced, []);
+    pageLine(p, true);
+  }],
+]) {
+  test(`一度もつながっていなくても、${name}つながると、「接続しました。」を1回だけ読み上げる`, () => {
+    const p = createPage(options);
+    happen(p);
+    p.enable();
+    p.enable(false);
+    p.enable();
+    assert.deepEqual([p.shown.pill, p.announced], ['受信中', ['接続しました。']]);
+  });
+}
+
+test('最初の接続がそのまま成功した場合は読み上げず、切れて戻るたびに1回だけ読み上げる', () => {
+  const p = createPage();
+  p.enable();
+  assert.deepEqual(p.announced, []);
+  for (const count of [1, 2]) {
+    dropAndWait(p);
+    p.enable();
+    p.enable(false);
+    p.enable();
+    assert.deepEqual(p.announced, Array(count).fill('接続しました。'));
+  }
 });

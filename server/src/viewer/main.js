@@ -10,7 +10,8 @@
   };
   const roomId = location.pathname.slice('/r/'.length);
   const view = window.createViewerView();
-  let previous = { phase: 'connecting', everConnected: false };
+  // 最後に接続に成功した後（まだ無ければページを開いた後）に、接続できない状態を通ったか
+  let troubled = false;
   let wasLimited = false;
 
   const connection = new window.ViewerConnection({
@@ -19,9 +20,10 @@
     clock,
     isOnline: () => navigator.onLine,
     onChange: (state) => {
-      const reconnected = state.phase === 'connected' && previous.phase !== 'connected' && previous.everConnected;
-      // 下の接続の確認で通知が入れ子になるため、先に記録する
-      previous = state;
+      if (state.phase === 'reconnecting' || state.phase === 'failed') troubled = true;
+      const reconnected = state.phase === 'connected' && troubled;
+      // 下の接続の確認で通知が入れ子になるため、先に戻す。確認で接続し直した場合は、その通知で目印がまた立ち、次の成功で読み上げる
+      if (reconnected) troubled = false;
       // 送れない状態になった時点で、未送信分を捨てる
       if (state.phase !== 'connected' || !state.enabled) sender.discard();
       // スリープや回線の切断は通知より先に起きるため、伝える直前に確かめる
