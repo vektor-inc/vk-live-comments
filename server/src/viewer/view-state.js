@@ -11,7 +11,33 @@
     unavailable: { text: '切断', tone: 'idle' },
   };
 
-  function band({ phase, everConnected }) {
+  // 一覧にコメントが無い間の文
+  const EMPTY = {
+    disabled: ['このページには、', 'チャットを表示できません。', 'コメントは YouTube で', '確認してください。'],
+    none: ['配信の映像が指定されると、', 'チャットが表示されます。'],
+    waiting: ['配信が始まると、', 'コメントが表示されます。'],
+    active: ['まだコメントはありません。'],
+    quota: ['本日の取得の上限に達したため、', 'チャットを表示できません。', 'コメントは YouTube で', '確認してください。'],
+    error: ['チャットを取得できません。', '自動でもう一度試しています。'],
+    unavailable: ['この配信のチャットは', '表示できません。', 'コメントは YouTube で', '確認してください。'],
+  };
+  // コメントが出ている間に、新しい分が届かなくなった理由
+  const STALLED = {
+    disabled: ['新しいコメントは表示されません。', 'YouTube で確認してください。'],
+    quota: ['本日の取得の上限に達したため、', '新しいコメントは表示されません。', 'YouTube で確認してください。'],
+    error: ['新しいコメントを取得できません。', '自動でもう一度試しています。'],
+    unavailable: ['新しいコメントは表示されません。', 'YouTube で確認してください。'],
+  };
+  const ENDED = ['配信は終了しました。', 'コメントとリアクションの', '受付も終了しています。'];
+  // 配信者が部屋を終えた場合のほかは、配信が続いている可能性がある
+  const CLOSED = ['このページでのコメントと', 'リアクションの受付は', '終了しました。', '配信が続いている場合は、', 'YouTube で視聴できます。'];
+
+  const streamEnded = ({ phase, chatStatus, closeReason }) => chatStatus === 'ended' && ['connected', 'closed'].includes(phase)
+    || phase === 'closed' && closeReason === 'ended';
+
+  function band(connection, hasMessages) {
+    const { phase, everConnected, chatStatus } = connection;
+    if (streamEnded(connection)) return { text: ENDED };
     if (phase === 'reconnecting') {
       return everConnected
         ? { text: ['接続が切れました。', '自動で再接続しています。'], delayed: true }
@@ -19,27 +45,36 @@
     }
     if (phase === 'failed') {
       return everConnected
-        ? { text: ['接続が切れました。', 'リアクションは送れません。'], retry: true }
+        ? { text: ['接続が切れました。', '新しいコメントは表示されず、', 'リアクションも送れません。'], retry: true }
         : { text: ['接続できませんでした。'], retry: true };
     }
     if (phase === 'incompatible') {
       return { text: ['接続できませんでした。', '再読み込みしても直らない場合は、', '配信者にお知らせください。'], retry: true, reload: true };
     }
-    if (phase === 'closed') return { text: ['このページでのリアクションの', '受付は終了しました。'] };
-    return { text: [] };
+    if (phase === 'closed') return { text: CLOSED };
+    return { text: (phase === 'connected' && hasMessages && STALLED[chatStatus]) || [] };
+  }
+
+  function emptyChat({ phase, chatStatus }, hasMessages) {
+    if (hasMessages) return [];
+    if (phase === 'connecting' || phase === 'connected' && !chatStatus) return ['チャットを確認しています…'];
+    return (phase === 'connected' && EMPTY[chatStatus]) || [];
   }
 
   /**
-   * @param {{phase: string, everConnected: boolean, enabled: boolean}} connection 接続の状態。
+   * @param {{phase: string, everConnected: boolean, enabled: boolean, chatStatus: ?string, closeReason: string}} connection 接続の状態。
    * @param {{limited: boolean, notice: boolean}} sender 送信の状態。
-   * @return {Object} pill、band、buttons（ready / off / limited）、line、noticeShown（送信の案内を出しているか）。
+   * @param {boolean} [hasMessages] 一覧にコメントがあるか。
+   * @return {Object} pill、band、buttons（ready / off / limited）、line、noticeShown（送信の案内を出しているか）、empty（一覧が空の間の文）。
    */
-  window.viewerState = ({ phase, everConnected, enabled }, { limited, notice }) => {
+  window.viewerState = (connection, { limited, notice }, hasMessages = false) => {
+    const { phase, enabled } = connection;
+    const ended = streamEnded(connection);
     let buttons = 'off';
     let line = [];
     let noticeShown = false;
     // 下の1行は、接続中だけ。上ほど優先する
-    if (phase === 'connected') {
+    if (phase === 'connected' && !ended) {
       if (!enabled) line = ['いまはリアクションを', '受け付けていません。'];
       else if (limited) line = ['いまは送れません。', '数秒待つと、また送れます。'];
       else if (notice) {
@@ -48,6 +83,7 @@
       }
       if (enabled) buttons = limited ? 'limited' : 'ready';
     }
-    return { pill: PILLS[phase], band: band({ phase, everConnected }), buttons, line, noticeShown };
+    const pill = ended ? PILLS.closed : phase === 'closed' ? { text: '受付終了', tone: 'idle' } : PILLS[phase];
+    return { pill, band: band(connection, hasMessages), buttons, line, noticeShown, empty: emptyChat(connection, hasMessages) };
   };
 })();

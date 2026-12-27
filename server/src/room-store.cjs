@@ -17,7 +17,7 @@ const CLOSE_GOING_AWAY = 1001;
  * @param {Object} options.logger 記録先。ルーム ID は渡さない。
  * @return {Object} ルームの操作。
  */
-function createRoomStore({ clock, logger }) {
+function createRoomStore({ clock, logger, onDestroy = () => {} }) {
   const rooms = new Map();
 
   // まとめ中の状態を空にする
@@ -87,6 +87,7 @@ function createRoomStore({ clock, logger }) {
     discardPending(room);
     clock.clearTimeout(room.idleTimer);
     clock.clearTimeout(room.lifetimeTimer);
+    onDestroy(room);
 
     // 視聴者は知らせて切断する
     const code = reason === 'server_shutdown' ? CLOSE_GOING_AWAY : CLOSE_ROOM_CLOSED;
@@ -107,7 +108,7 @@ function createRoomStore({ clock, logger }) {
   }
 
   function isAccepting(room) {
-    return room.reactionsEnabled && room.broadcaster !== null;
+    return room.reactionsEnabled && room.broadcaster !== null && !room.chatEnded;
   }
 
   return {
@@ -120,6 +121,7 @@ function createRoomStore({ clock, logger }) {
         broadcaster: null,
         reactionsEnabled: true,
         videoId: '',
+        chatEnded: false,
         pending: {},
         reservations: [],
         flushTimer: null,
@@ -203,6 +205,19 @@ function createRoomStore({ clock, logger }) {
 
     // 配信者が受け取れる状態か
     isAccepting,
+
+    // 配信が終了している間は、リアクションを受け付けない
+    setChatEnded(room, ended) {
+      if (room.chatEnded === ended) {
+        return;
+      }
+      const before = isAccepting(room);
+      room.chatEnded = ended;
+      if (ended) {
+        discardPending(room);
+      }
+      announceAccepting(room, before);
+    },
 
     // 映像の指定を覚えて、変わった場合だけ視聴者へ知らせる
     setVideo(room, videoId) {

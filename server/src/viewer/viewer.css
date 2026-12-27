@@ -213,14 +213,128 @@ h2 {
   text-align: center;
 }
 
+/* 一覧はこの中でスクロールする。内容の量でページが伸びないよう、絶対配置にする */
 .chat-body {
-  display: flex;
+  position: relative;
   flex: 1;
-  flex-wrap: wrap;
-  align-content: center;
-  justify-content: center;
-  min-height: 72px;
+  min-height: 10rem;
+}
+
+.chat-scroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  /* 位置の調整はスクリプトで行うため、ブラウザの調整を重ねない */
+  overflow-anchor: none;
+}
+
+.chat-scroll:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+.chat-empty {
+  margin: auto;
   padding: 16px;
+}
+
+/* コメントが少ない間は、下に寄せる */
+.chat-list {
+  margin: auto 0 0;
+  padding: 8px 16px;
+  list-style: none;
+}
+
+.chat-item {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.chat-name,
+.chat-text {
+  overflow-wrap: anywhere;
+}
+
+.chat-name {
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.chat-text {
+  font-size: .9375rem;
+  line-height: 1.5;
+}
+
+/* 投稿者アイコン
+   ========================================================================== */
+.chat-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #7a4a99;
+  color: #fff;
+  font-size: .875rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.chat-avatar[data-tone='1'] {
+  background: #5d6b1c;
+}
+
+.chat-avatar[data-tone='2'] {
+  background: #a13f5f;
+}
+
+.chat-avatar[data-tone='3'] {
+  background: #256a58;
+}
+
+.chat-avatar[data-tone='4'] {
+  background: #8f4f2c;
+}
+
+.chat-avatar[data-tone='5'] {
+  background: #40619f;
+}
+
+.chat-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 新しいコメントのボタン
+   ========================================================================== */
+.chat-new {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  min-height: 2.75rem;
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--accent);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  cursor: pointer;
 }
 
 .comment {

@@ -10,6 +10,10 @@
   const TICK_MS = 3000;
   // 時刻がこれ以上飛んだらスリープとみなす。裏のタブはタイマーが約1分間隔になるため、それより長くする
   const SLEEP_GAP_MS = 75000;
+  const CHAT_STATUSES = ['disabled', 'none', 'waiting', 'active', 'quota', 'error', 'unavailable', 'ended'];
+
+  const isMessage = (item) => ['id', 'name', 'text', 'avatar', 'by'].every((key) => typeof item?.[key] === 'string')
+    && Number.isFinite(item.at);
 
   window.ViewerConnection = class ViewerConnection {
     /**
@@ -21,9 +25,13 @@
      * @param {Function} [options.isOnline] 回線がつながっていれば true を返す。
      * @param {Function} [options.random] 0 以上 1 未満の乱数。
      * @param {Function} [options.onChange] 状態が変わったときに呼ぶ。
+     * @param {Function} [options.onChat] 一覧の変更を受け取る（{ type: 'chat' | 'chatRemove', ... }）。
      */
-    constructor({ url, WebSocketImpl, clock, random = Math.random, onChange = () => {}, isOnline = () => true }) {
-      Object.assign(this, { url, WebSocketImpl, clock, random, onChange, isOnline });
+    constructor({ url, WebSocketImpl, clock, random = Math.random, onChange = () => {}, isOnline = () => true, onChat = () => {} }) {
+      Object.assign(this, { url, WebSocketImpl, clock, random, onChange, isOnline, onChat });
+      // null は、まだ通知が届いていない
+      this.chatStatus = null;
+      this.closeReason = '';
       // connecting / connected / reconnecting / failed / incompatible / closed / unavailable
       this.phase = 'connecting';
       this.everConnected = false;
@@ -42,7 +50,8 @@
     }
 
     get state() {
-      return { phase: this.phase, everConnected: this.everConnected, enabled: this.enabled, videoId: this.videoId };
+      const { phase, everConnected, enabled, videoId, chatStatus, closeReason } = this;
+      return { phase, everConnected, enabled, videoId, chatStatus, closeReason };
     }
 
     start({ online = true } = {}) {
@@ -182,7 +191,10 @@
       });
       socket.addEventListener('close', (event) => {
         if (!current()) return;
-        if (event.code === 4000) this.end('closed');
+        if (event.code === 4000) {
+          this.closeReason ||= event.reason || '';
+          this.end('closed');
+        }
         else if (event.code === 4404) this.end(this.everConnected ? 'closed' : 'unavailable');
         else if ([4400, 1008, 1009].includes(event.code)) this.end('incompatible');
         else this.lost();
@@ -241,7 +253,16 @@
       } else if (message?.type === 'video' && /^(?:[A-Za-z0-9_-]{11})?$/.test(message.videoId)) {
         this.videoId = message.videoId;
         this.update();
+      } else if (message?.type === 'chatStatus' && CHAT_STATUSES.includes(message.status)) {
+        this.chatStatus = message.status;
+        this.update();
+      } else if (message?.type === 'chat' && Array.isArray(message.items)) {
+        this.onChat({ type: 'chat', reset: message.reset === true, items: message.items.filter(isMessage) });
+      } else if (message?.type === 'chatRemove' && Array.isArray(message.ids) && Array.isArray(message.authors)) {
+        const authors = message.authors.filter((ban) => typeof ban?.by === 'string' && Number.isFinite(ban.before));
+        this.onChat({ type: 'chatRemove', ids: message.ids.filter((id) => typeof id === 'string'), authors });
       } else if (message?.type === 'roomClosed') {
+        this.closeReason = typeof message.reason === 'string' ? message.reason : '';
         this.end('closed');
       }
     }

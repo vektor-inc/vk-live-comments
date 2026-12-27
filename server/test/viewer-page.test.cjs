@@ -60,7 +60,7 @@ test('視聴者ページの応答ヘッダーは、必要な資産と接続だ�
   assert.equal(headers['x-robots-tag'], 'noindex');
   assert.equal(headers.connection, 'close');
   assert.deepEqual(headers['content-security-policy'].split('; '), [
-    "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self'",
+    "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' https://ggpht.com https://*.ggpht.com https://googleusercontent.com https://*.googleusercontent.com",
     `connect-src 'self' ${ORIGIN.replace('https:', 'wss:')}`, 'frame-src https://www.youtube-nocookie.com',
     "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ]);

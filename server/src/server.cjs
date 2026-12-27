@@ -3,6 +3,7 @@ const http = require('node:http');
 const { WebSocket, WebSocketServer } = require('ws');
 const { createFailureLog } = require('./failure-log.cjs');
 const { resolveClientAddress } = require('./client-address.cjs');
+const { createChatHub } = require('./chat/chat-hub.cjs');
 const { createClosingLimit } = require('./closing-limit.cjs');
 const { DEFAULT_LIMITS } = require('./limits.cjs');
 const { MAX_PAYLOAD_BYTES, parseBroadcasterMessage, parseReactionMessage } = require('./protocol.cjs');
@@ -46,12 +47,20 @@ const systemClock = {
  * @param {Object} [options.clock]  テストで差し替える時計。
  * @param {Object} [options.logger] info / error を持つ記録先。
  * @param {Object} [options.limits] テストで差し替える上限（limits.cjs）。
+ * @param {Function} [options.fetchImpl] テストで差し替える YouTube への通信。
  * @return {Object} listen / close / stats。
  */
-function createRelayServer(config, { clock = systemClock, logger = console, limits: overrides } = {}) {
+function createRelayServer(config, { clock = systemClock, logger = console, limits: overrides, fetchImpl } = {}) {
   const limits = { ...DEFAULT_LIMITS, ...overrides };
   const keyDigest = digest(config.broadcasterKey);
-  const rooms = createRoomStore({ clock, logger });
+  const rooms = createRoomStore({ clock, logger, onDestroy: (room) => chat.sync(room, true) });
+  const chat = createChatHub({
+    apiKey: config.youtubeApiKey,
+    clock,
+    logger,
+    fetchImpl,
+    onEnded: (room, ended) => rooms.setChatEnded(room, ended),
+  });
   const limiter = createRateLimiter(clock);
   const failures = createFailureLog({ clock, logger, windowMs: limits.authFailureLogWindowMs });
   const closing = createClosingLimit(limits.maxClosing);
@@ -92,15 +101,18 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
   function release(socket) {
     clock.clearTimeout(socket.floodTimer);
     viewers.delete(socket);
-    if (!socket.room) {
+    chat.leave(socket);
+    const { room } = socket;
+    if (!room) {
       return;
     }
     if (socket.isBroadcaster) {
-      rooms.detach(socket.room, socket);
+      rooms.detach(room, socket);
     } else {
-      socket.room.viewers.delete(socket);
+      room.viewers.delete(socket);
       socket.room = null;
     }
+    chat.sync(room);
   }
 
   // 切断の完了を待たずに、先に状態を片付けて閉じる
@@ -142,6 +154,22 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       drop(previous, CLOSE.replaced);
     }
     sendRoom(socket, room);
+    if (socket.wantsChat) {
+      chat.join(socket, room);
+    }
+    chat.sync(room);
+  }
+
+  // チャットは、受け取りを希望した配信者だけに送る（旧版の Mac アプリには送らない）
+  function subscribeChat(socket) {
+    if (socket.wantsChat || !chat.enabled) {
+      return;
+    }
+    socket.wantsChat = true;
+    if (socket.room) {
+      chat.join(socket, socket.room);
+      chat.sync(socket.room);
+    }
   }
 
   function handleBroadcasterMessage(socket, data) {
@@ -158,6 +186,10 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       enterRoom(socket, message);
       return;
     }
+    if (message.type === 'subscribeChat') {
+      subscribeChat(socket);
+      return;
+    }
 
     // ここから先はルームが必要な操作
     if (!socket.room) {
@@ -170,6 +202,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       rooms.setVideo(socket.room, message.videoId);
       // 値が同じ場合も、確定した指定を返す
       send(socket, { type: 'video', videoId: socket.room.videoId });
+      chat.sync(socket.room);
     }
   }
 
@@ -261,6 +294,8 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       trustFlyClientIp: config.trustFlyClientIp,
       // joinRoom に表示のオン／オフを添えられることを伝える
       joinReactionsEnabled: true,
+      // API キーがある場合だけ、チャットを受け取れる
+      chat: chat.enabled,
     });
   }
 
@@ -276,6 +311,8 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     viewers.add(socket);
     send(socket, { type: 'reactionsEnabled', enabled: rooms.isAccepting(room) });
     send(socket, { type: 'video', videoId: room.videoId });
+    chat.join(socket, room);
+    chat.sync(room);
   }
 
   // 応答の無い接続を切る
@@ -402,6 +439,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       return new Promise((resolve) => {
         clock.clearTimeout(heartbeatTimer);
         rooms.destroyAll('server_shutdown');
+        chat.stop();
         limiter.stop();
         for (const socket of webSockets.clients) {
           drop(socket, CLOSE.goingAway);

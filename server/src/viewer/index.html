@@ -11,6 +11,7 @@
   <script src="/assets/sender.js" defer></script>
   <script src="/assets/view-state.js" defer></script>
   <script src="/assets/view.js" defer></script>
+  <script src="/assets/chat-list.js" defer></script>
   <script src="/assets/main.js" defer></script>
 </head>
 <body>
@@ -27,7 +28,14 @@
         <button type="button" class="retry" id="retry" hidden>再接続する</button>
         <span class="visually-hidden" id="band-announce" role="status"></span>
       </div>
-      <p class="empty chat-body"><span>このページには、</span><span>まだチャットが</span><span>表示されません。</span></p>
+      <div class="chat-body">
+        <div class="chat-scroll" id="chat-scroll" tabindex="0" role="region" aria-label="コメント一覧">
+          <p class="empty chat-empty" id="chat-empty"></p>
+          <ul class="chat-list" id="chat-list"></ul>
+        </div>
+        <button type="button" class="chat-new" id="chat-new" hidden></button>
+        <span class="visually-hidden" id="chat-announce" role="status"></span>
+      </div>
     </section>
     <section class="comment" aria-label="コメント">
       <p class="empty"><span>このページでは、</span><span>まだコメントを</span><span>投稿できません。</span></p>

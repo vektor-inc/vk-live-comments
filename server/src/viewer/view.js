@@ -19,6 +19,7 @@
     let bandTimer;
     let shownVideoId = null;
     let noteKey = '';
+    let emptyKey;
     const announceTimers = {};
 
     // 画面に出さない読み上げ文
@@ -66,7 +67,13 @@
       announce,
       retract,
 
-      render({ pill, band, buttons, line }) {
+      render({ pill, band, buttons, line, empty }) {
+        const emptyText = empty.join('');
+        if (emptyText !== emptyKey) {
+          emptyKey = emptyText;
+          $('chat-empty').replaceChildren(...phrases(empty));
+          $('chat-empty').hidden = !emptyText;
+        }
         $('pill-text').textContent = pill.text;
         $('pill').dataset.tone = pill.tone;
         renderBand(band);

@@ -18,6 +18,7 @@ const ASSETS = [
   'sender.js',
   'view-state.js',
   'view.js',
+  'chat-list.js',
   'main.js',
   ...REACTIONS.map((name) => `reactions/${name}.svg`),
 ];
@@ -36,7 +37,7 @@ function createViewerPage(allowedOrigin) {
       "default-src 'none'",
       "script-src 'self'",
       "style-src 'self'",
-      "img-src 'self'",
+      "img-src 'self' https://ggpht.com https://*.ggpht.com https://googleusercontent.com https://*.googleusercontent.com",
       `connect-src 'self' ${socketOrigin}`,
       'frame-src https://www.youtube-nocookie.com',
       "base-uri 'none'",
