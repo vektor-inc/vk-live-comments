@@ -94,6 +94,8 @@ class RelayClient {
       message: this.message,
       viewerUrl: this.viewerUrl,
       inRoom: this.inRoom,
+      // 次に認証できた時、作った部屋へ戻る要求を送るか
+      returnsToRoom: this.room !== null && this.room.endpoint === this.endpoint,
       videoId: this.videoId,
       canCreateRoom: this.phase === 'connected' && !this.inRoom && !this.pending,
     };
@@ -450,20 +452,30 @@ class RelayClient {
   setVideo(videoId) {
     if (!this.inRoom || this.videoId === null || !VIDEO_ID.test(videoId)) return Promise.resolve(false);
     if (!this.send({ type: 'setVideo', videoId })) return Promise.resolve(false);
-    const result = new Promise(resolve => this.videoRequests.push({ videoId, resolve }));
+    const deadline = this.clock.now() + this.replyTimeoutMs;
+    const result = new Promise(resolve => this.videoRequests.push({ videoId, deadline, resolve }));
     if (this.videoRequests.length === 1) this.expectVideo();
     return result;
   }
 
-  // 返事の期限。過ぎたら切れたとみなして接続し直し、未反映にする
+  // 先頭の指定の期限まで返事を待つ。過ぎたら切れたとみなして接続し直し、未反映にする
   expectVideo() {
-    this.expectReply('video', () => this.expectVideo());
+    const { sleeps } = this;
+    const [{ deadline }] = this.videoRequests;
+    this.setTimer('video', Math.max(0, deadline - this.clock.now()), () => {
+      if (sleeps === this.sleeps) { this.lost(); return; }
+      // 待つ間にスリープを挟んだ場合は待ち直す
+      for (const request of this.videoRequests) request.deadline = this.clock.now() + this.replyTimeoutMs;
+      this.expectVideo();
+    });
   }
 
   // 返事は送った順に届く
   confirmVideo(videoId) {
     const request = this.videoRequests[0];
     if (!request || videoId !== request.videoId) return;
+    // タイマーより先に処理した場合も、期限を過ぎた返事は受け付けない
+    if (this.clock.now() >= request.deadline) { this.lost(); return; }
     this.videoRequests.shift();
     this.clearTimer('video');
     if (this.videoRequests.length > 0) this.expectVideo();

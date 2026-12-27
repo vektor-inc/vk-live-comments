@@ -308,6 +308,13 @@ async function createBroadcaster(port) {
       for (const selector of ['#video', '.chat', '.comment', '.reactions', '#retry']) assert.equal(await missing.locator(selector).isHidden(), true, selector);
       assert.equal(await missing.getByRole('heading', { name: 'この URL は現在使えません' }).count(), 1);
       await shot(missing, 'phone-unavailable');
+      // 文字サイズ 200% の見出しと本文の折り返し
+      for (const width of [320, 375]) {
+        await missing.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+        await missing.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        assert.equal(await noHorizontalScroll(missing), true, `${width}px`);
+        await shot(missing, `unavailable-${width}-text200`);
+      }
       await missing.context().close();
     }
 

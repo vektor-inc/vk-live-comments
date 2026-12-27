@@ -404,6 +404,32 @@ async function createViewer(port, roomId) {
     assert.equal(saved.includes(KEY), false);
     assert.equal(saved.includes('/r/'), false);
 
+    // 映像欄の返事待ち、確認の失敗、戻る前の案内を撮る。返事はメインプロセス側で差し替える（直後に再起動する）
+    const captureVideo = async (name, text) => {
+      await page.waitForFunction(text => document.getElementById('viewer-video-message').textContent === text, text);
+      for (const theme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator('.viewer-section').screenshot({ path: path.join(output, `viewer-video-${name}-${theme}.png`) });
+      }
+      await page.emulateMedia({ colorScheme: null });
+    };
+    const replaceVideoHandler = result => app.evaluate(({ ipcMain }, result) => {
+      ipcMain.removeHandler('viewer-video');
+      ipcMain.handle('viewer-video', () => result ?? new Promise(() => {}));
+    }, result);
+    await page.locator('#viewer-video').fill('https://youtu.be/abcdefghijk');
+    await replaceVideoHandler({ ok: false });
+    await page.locator('#apply-video').click();
+    await captureVideo('failed', '反映できたか確認できませんでした。「映像を反映」をもう一度押してください。');
+    await replaceVideoHandler(null);
+    await page.locator('#apply-video').click();
+    await captureVideo('sending', '視聴者ページに反映しています…');
+    await page.locator('#viewer-video').fill('https://youtu.be/dQw4w9WgXcQ');
+    await page.locator('#relay-disconnect').click();
+    await captureVideo('returning', '接続したあと「映像を反映」を押すと、視聴者ページに反映します。');
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+
     // 再起動すると URL と保存状態が戻り、キーを入力せずに接続できる
     await page.locator('#reaction-enabled').uncheck();
     await page.waitForFunction(async () => !(await window.liveComments.getState()).reactionsEnabled);

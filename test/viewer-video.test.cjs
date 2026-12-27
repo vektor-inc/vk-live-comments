@@ -27,13 +27,15 @@ function joined(room = {}) {
     now: () => now,
     setTimeout: (callback, ms) => { timers.set(++sequence, { at: now + ms, callback }); return sequence; },
     clearTimeout: id => timers.delete(id),
+    // タイマーを実行せずに時刻だけを進める
+    stall(ms) { now += ms; },
     advance(ms) {
       const end = now + ms;
       for (;;) {
         const next = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
         if (!next) break;
         timers.delete(next[0]);
-        now = next[1].at;
+        now = Math.max(now, next[1].at);
         next[1].callback();
       }
       now = end;
@@ -149,6 +151,8 @@ function createForm() {
 }
 
 const outside = { inRoom: false, videoId: null, viewerUrl: '' };
+// 作った部屋へ戻る予定がある、部屋の外
+const returning = { ...outside, returnsToRoom: true };
 const inside = (videoId = '', viewerUrl = VIEWER_URL) => ({ inRoom: true, videoId, viewerUrl });
 
 test('先に入力してあれば、新しい部屋に入った時点で一度だけ送る', () => {
@@ -167,7 +171,7 @@ test('先に入力してあれば、新しい部屋に入った時点で一度�
 test('同じ部屋へ戻った場合は、部屋の外で欄を変えたときだけ送る', () => {
   const { form } = createForm();
   form.entered(inside(), VIDEO);
-  form.applied(VIDEO, VIDEO);
+  form.applied(form.sending(VIDEO), VIDEO);
   // 部屋にいる間の未反映の変更は、戻っても送らない
   form.edited(true);
   form.entered(outside, 'x');
@@ -194,23 +198,151 @@ test('部屋の外で写した値は、同じ部屋へ戻った時に一度だ�
 test('反映を確認できなかった値は、同じ部屋へ戻った時に送り直す', () => {
   const { form, messages } = createForm();
   form.entered(inside(), '');
-  form.sending();
+  const first = form.sending(VIDEO);
   assert.equal(form.status(inside(), VIDEO).message, messages.sending);
-  form.failed();
+  form.failed(first);
   assert.equal(form.status(inside(), VIDEO).message, messages.failed);
-  assert.equal(form.status(outside, VIDEO).message, messages.offline);
+  assert.equal(form.status(returning, VIDEO).message, messages.offline);
   form.entered(outside, VIDEO);
   assert.equal(form.entered(inside(), VIDEO), true);
-  form.sending();
-  form.applied(VIDEO, VIDEO);
+  form.applied(form.sending(VIDEO), VIDEO);
   assert.equal(form.status(inside(VIDEO), VIDEO).message, messages.applied);
   form.entered(outside, VIDEO);
   assert.equal(form.entered(inside(VIDEO), VIDEO), false);
 });
 
+const OTHER = 'abcdefghijk';
+// 欄の変え方と、変えた後の値
+const CHANGES = {
+  手入力: [(form, inRoom) => form.edited(inRoom), OTHER],
+  消去: [(form, inRoom) => form.edited(inRoom), ''],
+  写し: [(form, inRoom) => form.prefilled(inRoom), OTHER],
+};
+
+// 映像 VIDEO を反映済みで部屋にいるフォーム
+function reflected() {
+  const t = createForm();
+  t.form.entered(inside(), '');
+  t.form.applied(t.form.sending(VIDEO), VIDEO);
+  return t;
+}
+
+test('部屋の中で欄を変えた後の、要求の状態ごとの案内と、戻ったときに送るか', () => {
+  // [要求の状態, 切る前の操作, 切った後の操作, 切った後の案内, 戻ったときに送るか]
+  const cases = [
+    ['要求なし', () => null, () => {}, 'returning', false],
+    ['返事待ちで切断', (form, value) => form.sending(value), (form, request) => form.failed(request), 'offline', true],
+    ['成功', (form, value) => form.applied(form.sending(value), value), () => {}, 'returning', false],
+    ['失敗の後に切断', (form, value) => form.failed(form.sending(value)), () => {}, 'offline', true],
+    ['期限切れ', (form, value) => form.sending(value), (form, request) => form.failed(request), 'offline', true],
+  ];
+  for (const [change, [apply, value]] of Object.entries(CHANGES)) {
+    for (const [name, before, after, message, send] of cases) {
+      const { form, messages } = reflected();
+      apply(form, true);
+      const request = before(form, value);
+      form.entered(returning, value);
+      after(form, request);
+      assert.equal(form.status(returning, value).message, messages[message], `${change} ${name}`);
+      assert.equal(form.entered(inside(VIDEO), value), send, `${change} ${name}`);
+    }
+  }
+});
+
+test('部屋の外で欄を変えた場合は、前の要求の結果にかかわらず戻ったときに送る', () => {
+  const cases = {
+    要求なし: () => {},
+    返事が後から成功: (form, request) => form.applied(request, VIDEO),
+    返事が後から失敗: (form, request) => form.failed(request),
+  };
+  for (const [change, [apply, value]] of Object.entries(CHANGES)) {
+    for (const [name, result] of Object.entries(cases)) {
+      const { form, messages } = reflected();
+      const request = form.sending(VIDEO);
+      form.entered(returning, VIDEO);
+      apply(form, false);
+      result(form, request);
+      assert.equal(form.status(returning, value).message, messages.offline, `${change} ${name}`);
+      assert.equal(form.entered(inside(VIDEO), value), true, `${change} ${name}`);
+    }
+  }
+});
+
+test('反映の結果は、送った指定に対して扱う', () => {
+  for (const [change, [apply, value]] of Object.entries(CHANGES)) {
+    for (const result of ['applied', 'failed', 'invalid']) {
+      const { form, messages } = reflected();
+      const request = form.sending(VIDEO);
+      apply(form, true);
+      assert.equal(form.status(inside(VIDEO), value).message, messages.pending, `${change} ${result}`);
+      form[result](request, VIDEO);
+      assert.equal(form.status(inside(VIDEO), value).message, messages.pending, `${change} ${result}`);
+      form.entered(returning, value);
+      assert.equal(form.entered(inside(VIDEO), value), false, `${change} ${result}`);
+    }
+  }
+  // 後から出した指定の表示は、前の指定の結果で変えない
+  for (const result of ['applied', 'failed']) {
+    const { form, messages } = reflected();
+    const first = form.sending(VIDEO);
+    form.invalid(form.sending('x'));
+    form[result](first, VIDEO);
+    assert.equal(form.status(inside(VIDEO), 'x').message, messages.format, result);
+  }
+  // 別の部屋の指定の結果は使わない
+  const { form, messages } = reflected();
+  const request = form.sending(VIDEO);
+  form.entered(outside, VIDEO);
+  form.entered(inside('', `${VIEWER_URL}x`), VIDEO);
+  form.applied(request, '');
+  assert.equal(form.status(inside('', `${VIEWER_URL}x`), VIDEO).message, messages.pending);
+});
+
+test('接続すれば送る場合は、接続を案内する', () => {
+  const { form, messages } = reflected();
+  form.entered(returning, VIDEO);
+  // 戻る部屋が無い場合は、新しい部屋へ欄の値を送る
+  assert.equal(form.status(outside, VIDEO).message, messages.offline);
+  assert.equal(form.status({ ...outside, canCreateRoom: true }, VIDEO).message, messages.roomless);
+  assert.equal(form.status(returning, VIDEO).message, messages.returning);
+});
+
+test('映像の指定は、指定ごとに送った時点から10秒で打ち切る', async () => {
+  // タイマーより先に届いた返事
+  for (const [delay, expected] of [[9999, true], [10000, false], [10001, false]]) {
+    const t = joined({ videoId: '' });
+    const result = t.client.setVideo(VIDEO);
+    t.clock.stall(delay);
+    t.deliver({ type: 'video', videoId: VIDEO });
+    assert.equal(await result, expected, `${delay}ms`);
+  }
+  // 先の返事を処理しても、後の指定の期限は延びない
+  const t = joined({ videoId: '' });
+  const first = t.client.setVideo(VIDEO);
+  t.clock.advance(1000);
+  const second = t.client.setVideo('');
+  t.clock.advance(8000);
+  t.deliver({ type: 'video', videoId: VIDEO });
+  assert.equal(await first, true);
+  t.clock.advance(1999);
+  assert.equal(t.client.status.phase, 'connected');
+  t.clock.advance(1);
+  assert.equal(t.client.status.phase, 'reconnecting');
+  assert.equal(await second, false);
+});
+
+test('戻る部屋の有無を、接続の状態で伝える', () => {
+  const t = joined({ videoId: '' });
+  t.client.disconnect();
+  assert.equal(t.client.status.returnsToRoom, true);
+  const closed = joined({ videoId: '' });
+  closed.deliver({ type: 'roomClosed', reason: 'ended' });
+  assert.equal(closed.client.status.returnsToRoom, false);
+});
+
 test('部屋の外とサーバー未対応の案内は、前の形式の誤りより先に出す', () => {
   const { form, messages } = createForm();
-  form.invalid();
+  form.invalid(form.sending('x'));
   assert.equal(form.status(inside(null), 'x').message, messages.unsupported);
   assert.equal(form.status(outside, 'x').message, messages.offline);
   assert.equal(form.status({ ...outside, canCreateRoom: true }, 'x').message, messages.roomless);
@@ -224,12 +356,12 @@ test('欄の状態ごとの文を返す', () => {
   form.entered(inside(), '');
   assert.equal(message(inside(), ''), messages.unspecified);
   assert.equal(message(inside(), VIDEO), messages.pending);
-  form.applied(` ${VIDEO} `, VIDEO);
+  form.applied(form.sending(` ${VIDEO} `), VIDEO);
   assert.equal(message(inside(VIDEO), VIDEO), messages.applied);
   assert.equal(message(inside(VIDEO), ''), messages.pending);
-  form.applied('', '');
+  form.applied(form.sending(''), '');
   assert.equal(message(inside(), ''), messages.cleared);
-  form.invalid();
+  form.invalid(form.sending('x'));
   assert.equal(message(inside(), 'x'), messages.format);
   form.edited(true);
   assert.equal(message(inside(), 'xy'), messages.pending);

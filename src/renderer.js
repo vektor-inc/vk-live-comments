@@ -217,15 +217,15 @@ function renderVideoForm(relay) {
 
 async function applyVideo() {
   const value = $('viewer-video').value;
-  videoForm.sending();
+  const request = videoForm.sending(value);
   renderVideoForm(current.relay);
   let result = { ok: false };
   try {
     result = await api.setVideo(value);
   } finally {
-    if (result.ok) videoForm.applied(value, result.videoId);
-    else if (result.invalid) videoForm.invalid();
-    else videoForm.failed();
+    if (result.ok) videoForm.applied(request, result.videoId);
+    else if (result.invalid) videoForm.invalid(request);
+    else videoForm.failed(request);
     renderVideoForm(current.relay);
   }
 }

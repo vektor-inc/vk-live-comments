@@ -2,6 +2,7 @@
 window.viewerVideoForm = {
   messages: {
     offline: '接続すると、この映像を視聴者ページに反映します。',
+    returning: '接続したあと「映像を反映」を押すと、視聴者ページに反映します。',
     roomless: '公開 URL を作ると、この映像を視聴者ページに反映します。',
     sending: '視聴者ページに反映しています…',
     failed: '反映できたか確認できませんでした。「映像を反映」をもう一度押してください。',
@@ -20,23 +21,37 @@ window.viewerVideoForm = {
     let changedOutside = false;
     let applied = null;
     let invalid = false;
-    // 中継サーバーの返事を待っている指定の数
-    let waiting = 0;
     let failed = false;
     let inRoomBefore = false;
     let roomUrl = '';
+    // 欄の値を変えた回数。指定を送った後の変更を見分ける
+    let revision = 0;
+    // 最後に送った指定、返事を待っている指定、反映を確かめられず送り直す指定
+    let latest = null;
+    let waiting = null;
+    let resend = null;
+
+    const sameDraft = request => request.revision === revision && request.roomUrl === roomUrl;
+    // 戻ったときに欄の値を送るか。部屋に入る処理と、部屋の外の案内で使う
+    const sends = (newRoom, value) => (newRoom
+      ? value.trim() !== ''
+      : changedOutside || (resend !== null && resend.value === value.trim()));
+    const changed = inRoom => {
+      revision++;
+      invalid = false;
+      failed = false;
+      if (!inRoom) changedOutside = true;
+    };
 
     return {
       // 欄を編集した時
       edited(inRoom) {
         edited = true;
-        invalid = false;
-        failed = false;
-        if (!inRoom) changedOutside = true;
+        changed(inRoom);
       },
       // YouTube の配信 URL を写した時。部屋の外で写した値も、戻ったときに送る
       prefilled(inRoom) {
-        if (!inRoom) changedOutside = true;
+        changed(inRoom);
       },
       // YouTube の配信 URL を写せるのは、欄が空で未編集の場合だけ
       canPrefill(value) {
@@ -56,45 +71,58 @@ window.viewerVideoForm = {
         if (!entering) return false;
         const newRoom = viewerUrl !== roomUrl;
         roomUrl = viewerUrl;
-        if (newRoom) applied = null;
-        failed = false;
-        const send = videoId !== null && (newRoom ? value.trim() !== '' : changedOutside);
+        if (newRoom) {
+          applied = null;
+          resend = null;
+        }
+        const send = videoId !== null && sends(newRoom, value);
         changedOutside = false;
+        resend = null;
+        failed = false;
         return send;
       },
-      // 映像の指定を送る時
-      sending() {
-        waiting++;
+      // 映像の指定を送る時。返した値を、結果の通知に渡す
+      sending(value) {
+        latest = { roomUrl, value: value.trim(), revision };
+        waiting = latest;
         invalid = false;
         failed = false;
+        return latest;
       },
       // 中継サーバーが反映を返した時
-      applied(value, videoId) {
-        waiting = Math.max(0, waiting - 1);
-        applied = { value: value.trim(), videoId };
+      applied(request, videoId) {
+        if (waiting === request) waiting = null;
+        if (request.roomUrl !== roomUrl) return;
+        applied = { value: request.value, videoId };
+        if (request !== latest || !sameDraft(request)) return;
         changedOutside = false;
-        invalid = false;
+        resend = null;
         failed = false;
       },
-      invalid() {
-        waiting = Math.max(0, waiting - 1);
-        invalid = true;
+      invalid(request) {
+        if (waiting === request) waiting = null;
+        if (request === latest && sameDraft(request)) invalid = true;
       },
-      // 反映を確認できなかった時。同じ部屋へ戻ったら、もう一度送る
-      failed() {
-        waiting = Math.max(0, waiting - 1);
+      // 反映を確認できなかった時。欄がその指定のままなら、同じ部屋へ戻ったときに送り直す
+      failed(request) {
+        if (waiting === request) waiting = null;
+        if (request !== latest || !sameDraft(request)) return;
         failed = true;
-        changedOutside = true;
+        resend = request;
       },
       /**
        * 欄の下に出す文。上ほど優先する。
        * 部屋の外、サーバー未対応、入力の形式、返事待ち、反映の失敗、入力と反映済みの値の順。
        */
-      status({ inRoom, videoId, canCreateRoom }, value) {
-        if (!inRoom) return { message: canCreateRoom ? messages.roomless : messages.offline, error: false };
+      status({ inRoom, videoId, canCreateRoom, returnsToRoom }, value) {
+        if (!inRoom) {
+          if (canCreateRoom) return { message: messages.roomless, error: false };
+          const manual = returnsToRoom && roomUrl !== '' && !sends(false, value);
+          return { message: manual ? messages.returning : messages.offline, error: false };
+        }
         if (videoId === null) return { message: messages.unsupported, error: true };
         if (invalid) return { message: messages.format, error: true };
-        if (waiting > 0) return { message: messages.sending, error: false };
+        if (waiting && sameDraft(waiting)) return { message: messages.sending, error: false };
         if (failed) return { message: messages.failed, error: true };
         const input = value.trim();
         if (applied && applied.videoId === videoId && applied.value === input) {

@@ -1,7 +1,8 @@
 // 接続・送信・表示をつなぐ
 (() => {
   const clock = {
-    now: () => Date.now(),
+    now: () => performance.now(),
+    wallNow: () => Date.now(),
     setTimeout: (callback, ms) => window.setTimeout(callback, ms),
     clearTimeout: (timer) => window.clearTimeout(timer),
   };
@@ -14,6 +15,7 @@
     url: `${location.protocol === 'http:' ? 'ws:' : 'wss:'}//${location.host}/ws/rooms/${roomId}`,
     WebSocketImpl: window.WebSocket,
     clock,
+    isOnline: () => navigator.onLine,
     onChange: (state) => {
       // 送れない状態になった時点で、未送信分を捨てる
       if (state.phase !== 'connected' || !state.enabled) sender.discard();
@@ -34,7 +36,8 @@
     const { state } = connection;
     const screen = window.viewerState(state, sender);
     view.render(screen);
-    sender.noticeShown(screen.noticeShown);
+    // 裏のタブでは読めないため、表示時間を数えない
+    sender.noticeShown(screen.noticeShown && !document.hidden);
     view.renderVideo(state.videoId, state.phase);
     view.showUnavailable(state.phase === 'unavailable');
     if (wasLimited && !sender.limited && state.phase === 'connected' && state.enabled) view.announce('line-announce', 'また送れます。');
@@ -61,6 +64,7 @@
   window.addEventListener('online', () => connection.setOnline());
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) connection.tick();
+    render();
   });
 
   connection.start({ online: navigator.onLine });

@@ -18,6 +18,8 @@ const { ViewerConnection, ReactionSender, viewerState } = load('connection.js', 
 const SECOND = 1000;
 
 function setup({ random = () => 0.999999, online = true } = {}) {
+  // 回線の状態。通知より先に変わる場合を作るため、接続側の offline とは別に持つ
+  const line = { online };
   const sockets = [];
   class FakeSocket extends EventTarget {
     constructor(url) {
@@ -37,7 +39,7 @@ function setup({ random = () => 0.999999, online = true } = {}) {
     }
   }
   const clock = createFakeClock();
-  const connection = new ViewerConnection({ url: 'wss://relay.example.test/ws/rooms/x', WebSocketImpl: FakeSocket, clock, random });
+  const connection = new ViewerConnection({ url: 'wss://relay.example.test/ws/rooms/x', WebSocketImpl: FakeSocket, clock, random, isOnline: () => line.online });
   connection.start({ online });
   const last = () => sockets.at(-1);
   const succeed = (enabled = true) => last().deliver({ type: 'reactionsEnabled', enabled });
@@ -51,7 +53,7 @@ function setup({ random = () => 0.999999, online = true } = {}) {
     }
     return waited;
   };
-  return { connection, clock, sockets, last, succeed, nextAttempt };
+  return { connection, clock, sockets, last, succeed, nextAttempt, line };
 }
 
 test('最初の reactionsEnabled で接続の成功とし、映像の指定を受け取る', () => {
@@ -413,4 +415,215 @@ test('案内が出てすぐ別の文に隠れた場合は、次に出た時点�
   t.sender.noticeShown(true);
   t.clock.advance(5000);
   assert.equal(t.sender.notice, false);
+});
+
+// 回線の通知。line は navigator.onLine に当たる
+const goOffline = (t) => { t.line.online = false; t.connection.setOffline(); };
+const goOnline = (t) => { t.line.online = true; t.connection.setOnline(); };
+// 再試行を count 回始めた状態にする
+const retried = (t, count) => {
+  for (let i = 0; i < count; i++) {
+    t.last().drop();
+    t.nextAttempt();
+  }
+};
+// 切断の通知を offline より先に処理する
+const dropBeforeOffline = (t) => { t.line.online = false; t.last().drop(); };
+const expireBeforeOffline = (t) => { t.line.online = false; t.clock.advance(10 * SECOND); };
+
+// 状態 × 出来事 → 次の状態、始めた接続の数、再試行の回数
+const CONNECTION_CASES = [
+  ['最初の回線待ち × online', { online: false }, [goOnline], 'connecting', 1, 0],
+  ['最初の回線待ち × offline の通知 → online', { online: false }, [goOffline, goOnline], 'connecting', 1, 0],
+  ['手動の回線待ち × online', {}, [(t) => retried(t, 10), (t) => t.last().drop(), goOffline, (t) => t.connection.reconnect(), goOnline], 'connecting', 12, 0],
+  ['最初の試行中 × offline → online', {}, [goOffline, goOnline], 'reconnecting', 2, 1],
+  ['最初の試行中 × close → offline → online', {}, [dropBeforeOffline, goOffline, goOnline], 'reconnecting', 2, 1],
+  ['再試行中 × offline → online', {}, [(t) => retried(t, 1), goOffline, goOnline], 'reconnecting', 3, 2],
+  ['再試行の待機中 × offline → online', {}, [(t) => t.last().drop(), goOffline, goOnline], 'reconnecting', 2, 1],
+  ['接続中 × offline → online', {}, [(t) => t.succeed(), goOffline, goOnline], 'reconnecting', 2, 1],
+  ['上限直前の待機中 × offline → online', {}, [(t) => retried(t, 9), (t) => t.last().drop(), goOffline, goOnline], 'reconnecting', 11, 10],
+  ['10回目の試行中 × offline → online', {}, [(t) => retried(t, 10), goOffline, goOnline], 'reconnecting', 12, 10],
+  ['10回目の試行中 × close が先（回線断）', {}, [(t) => retried(t, 10), dropBeforeOffline], 'reconnecting', 11, 10],
+  ['10回目の試行中 × close → offline → online', {}, [(t) => retried(t, 10), dropBeforeOffline, goOffline, goOnline], 'reconnecting', 12, 10],
+  ['10回目の試行中 × 期限切れ → offline → online', {}, [(t) => retried(t, 10), expireBeforeOffline, goOffline, goOnline], 'reconnecting', 12, 10],
+  ['10回目の試行中 × close（回線あり）', {}, [(t) => retried(t, 10), (t) => t.last().drop()], 'failed', 11, 10],
+  ['10回目の試行中 × 期限切れ（回線あり）', {}, [(t) => retried(t, 10), (t) => t.clock.advance(10 * SECOND)], 'failed', 11, 10],
+  ['配信終了 × offline → online', {}, [(t) => t.last().drop(4000), goOffline, goOnline], 'closed', 1, 0],
+  ['非互換 × offline → online', {}, [(t) => t.last().drop(4400), goOffline, goOnline], 'incompatible', 1, 0],
+  ['回線待ち × 捨てた接続の close と応答', {}, [goOffline, (t) => t.sockets[0].drop(4000), (t) => t.succeed()], 'reconnecting', 1, 0],
+];
+
+test('接続の状態と出来事ごとに、次の状態と再試行の数え方が決まる', () => {
+  for (const [name, options, events, phase, sockets, retries] of CONNECTION_CASES) {
+    const t = setup(options);
+    for (const event of events) event(t);
+    assert.deepEqual([t.connection.phase, t.sockets.length, t.connection.retries], [phase, sockets, retries], name);
+  }
+});
+
+test('回線待ちの後の最初の接続が失敗しても、再試行は10回残る', () => {
+  const t = setup({ online: false });
+  goOnline(t);
+  retried(t, 10);
+  assert.equal(t.sockets.length, 11);
+  assert.notEqual(t.connection.phase, 'failed');
+  t.last().drop();
+  assert.equal(t.connection.phase, 'failed');
+});
+
+// main.js を含めた画面側の配線を、偽の時計・通信・画面で動かす
+function createPage({ hidden = false } = {}) {
+  const clock = createFakeClock();
+  // 端末の時刻だけを補正する量
+  const wall = { offset: 0 };
+  const sockets = [];
+  class FakeSocket extends EventTarget {
+    constructor() {
+      super();
+      Object.assign(this, { readyState: 0, sent: [] });
+      sockets.push(this);
+    }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() { this.readyState = 3; }
+    deliver(message) {
+      this.readyState = 1;
+      this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(message) }));
+    }
+    drop() {
+      this.readyState = 3;
+      this.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+    }
+  }
+  const elements = {};
+  const element = (id) => elements[id] ??= Object.assign(new EventTarget(), { id });
+  const document = Object.assign(new EventTarget(), { hidden, getElementById: element });
+  const navigator = { onLine: true };
+  const shown = { line: '' };
+  const window = Object.assign(new EventTarget(), {
+    WebSocket: FakeSocket,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    createViewerView: () => ({
+      render: (screen) => { shown.line = screen.line.join(''); shown.buttons = screen.buttons; },
+      renderVideo() {}, showUnavailable() {}, announce() {}, pressed() {}, focusBand() {},
+    }),
+  });
+  const context = vm.createContext({
+    window,
+    document,
+    navigator,
+    location: { pathname: '/r/x', protocol: 'https:', host: 'relay.example.test' },
+    performance: { now: clock.now },
+    Date: { now: () => clock.now() + wall.offset },
+  });
+  for (const file of ['connection.js', 'sender.js', 'view-state.js', 'main.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8'), context);
+  }
+  const last = () => sockets.at(-1);
+  const enable = (enabled = true) => last().deliver({ type: 'reactionsEnabled', enabled });
+  const press = () => {
+    const button = { dataset: { type: 'heart' }, getAttribute: () => String(shown.buttons !== 'ready') };
+    const event = new Event('click');
+    Object.defineProperty(event, 'target', { value: { closest: () => button } });
+    element('buttons').dispatchEvent(event);
+  };
+  const setHidden = (value) => {
+    document.hidden = value;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  return { clock, wall, sockets, last, enable, press, setHidden, shown, navigator, window };
+}
+
+const NOTICE = '送信しました。映像には少し遅れて表示されます。';
+
+// 出来事 → 案内が出るか、表示時間を数えるか
+test('送信の案内は、画面に出ていてタブが表示されている間だけ時間を数える', () => {
+  // [名前, 案内を出した後の操作, 戻す操作, 操作中に出るか, 操作を続ける時間]
+  const cases = [
+    ['連打制限', (p) => { for (let i = 0; i < 9; i++) p.press(); }, (p) => p.clock.advance(4500), false, 0],
+    ['受付停止', (p) => p.enable(false), (p) => p.enable(true), false, 20 * SECOND],
+    ['切断', (p) => p.last().drop(), (p) => p.enable(), false, 8 * SECOND],
+    ['非表示', (p) => p.setHidden(true), (p) => p.setHidden(false), true, 20 * SECOND],
+  ];
+  for (const [name, operate, restore, visible, duration] of cases) {
+    const p = createPage();
+    p.enable();
+    p.press();
+    p.clock.advance(500);
+    assert.equal(p.shown.line, NOTICE, name);
+    p.clock.advance(SECOND);
+    operate(p);
+    assert.equal(p.shown.line === NOTICE, visible, name);
+    // 時間を数えていれば、ここで消えている
+    p.clock.advance(duration);
+    restore(p);
+    assert.equal(p.shown.line, NOTICE, name);
+    p.clock.advance(3999);
+    assert.equal(p.shown.line, NOTICE, name);
+  }
+});
+
+test('送る前からタブが裏にある場合は、表示に戻ってから5秒数える', () => {
+  const p = createPage();
+  p.enable();
+  p.press();
+  p.setHidden(true);
+  p.clock.advance(30 * SECOND);
+  p.setHidden(false);
+  assert.equal(p.shown.line, NOTICE);
+  p.clock.advance(4999);
+  assert.equal(p.shown.line, NOTICE);
+  p.clock.advance(1);
+  assert.equal(p.shown.line, '');
+});
+
+test('端末の時刻を補正しても、接続の期限と安定は経過時間で判定する', () => {
+  for (const offset of [15 * SECOND, -3600 * SECOND]) {
+    const p = createPage();
+    p.wall.offset = offset;
+    p.clock.advance(200);
+    p.enable();
+    assert.equal(p.shown.buttons, 'ready', `${offset}ms`);
+  }
+  const p = createPage();
+  p.last().drop();
+  p.clock.advance(SECOND);
+  p.enable();
+  p.wall.offset = 30 * SECOND;
+  p.clock.advance(60 * SECOND);
+  // 回数が消えていれば、次の切断は最初の待ち時間（1秒以内）で再試行する
+  p.last().drop();
+  p.clock.advance(SECOND);
+  assert.equal(p.sockets.length, 3);
+});
+
+test('端末の時刻を補正しても、連打制限は実際の5.5秒で解ける', () => {
+  for (const offset of [-3600 * SECOND, 60 * SECOND]) {
+    const p = createPage();
+    p.enable();
+    for (let i = 0; i < 10; i++) p.press();
+    p.clock.advance(500);
+    p.wall.offset = offset;
+    p.clock.advance(5499);
+    assert.equal(p.shown.buttons, 'limited', `${offset}ms`);
+    p.press();
+    p.clock.advance(1);
+    assert.equal(p.shown.buttons, 'ready', `${offset}ms`);
+  }
+});
+
+test('画面側は、上限の切断を確定する直前に回線の状態を読む', () => {
+  const p = createPage();
+  for (let i = 0; i < 10; i++) {
+    p.last().drop();
+    while (p.sockets.length < i + 2) p.clock.advance(100);
+  }
+  const attempts = p.sockets.length;
+  assert.equal(attempts, 11);
+  p.navigator.onLine = false;
+  p.last().drop();
+  p.window.dispatchEvent(new Event('offline'));
+  p.navigator.onLine = true;
+  p.window.dispatchEvent(new Event('online'));
+  assert.equal(p.sockets.length, attempts + 1);
 });
