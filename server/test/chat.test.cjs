@@ -548,4 +548,32 @@ test('エラーの理由は、次の動きごとに分ける', () => {
   }
   assert.equal(classify(400, { error: { details: [{ reason: 'API_KEY_INVALID' }] } }, 'liveChat/messages', true), 'key');
   assert.equal(classify(500, null, 'videos', false), 'transient');
+
+  // HTTP の状態、errors の理由（と場所）、ErrorInfo の理由、ページトークンの有無の組み合わせ
+  for (const [status, errors, info, paged, expected] of [
+    [403, ['forbidden'], 'SERVICE_DISABLED', false, 'key'],
+    [403, ['forbidden'], 'API_KEY_SERVICE_BLOCKED', true, 'key'],
+    [403, ['forbidden'], 'API_KEY_HTTP_REFERRER_BLOCKED', false, 'key'],
+    [403, ['forbidden'], 'API_KEY_IP_ADDRESS_BLOCKED', false, 'key'],
+    [403, ['forbidden'], 'CONSUMER_SUSPENDED', false, 'key'],
+    [403, ['forbidden'], 'UNKNOWN_REASON', false, 'chat'],
+    [403, ['quotaExceeded'], 'RATE_LIMIT_EXCEEDED', false, 'quota'],
+    [403, [], 'RATE_LIMIT_EXCEEDED', false, 'rate'],
+    [403, ['liveChatEnded', 'forbidden'], null, true, 'ended'],
+    [400, ['invalidPageToken'], null, true, 'token'],
+    [400, ['pageTokenInvalid'], null, false, 'chat'],
+    [400, [{ reason: 'invalid', location: 'pageToken' }], null, true, 'token'],
+    [400, ['badRequest'], null, true, 'transient'],
+    [400, [], null, true, 'transient'],
+    [400, ['badRequest'], null, false, 'key'],
+    [400, ['badRequest'], 'API_KEY_INVALID', true, 'key'],
+  ]) {
+    const body = {
+      error: {
+        errors: errors.map((entry) => (typeof entry === 'string' ? { reason: entry } : entry)),
+        ...(info ? { details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: info }] } : {}),
+      },
+    };
+    assert.equal(classify(status, body, 'liveChat/messages', paged), expected, JSON.stringify([status, errors, info, paged]));
+  }
 });
