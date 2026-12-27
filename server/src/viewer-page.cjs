@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { REACTIONS } = require('./protocol.cjs');
@@ -51,15 +52,20 @@ function createViewerPage(allowedOrigin) {
     Connection: 'close',
   };
 
-  function load(file, cacheControl) {
-    return {
-      body: fs.readFileSync(path.join(DIRECTORY, file)),
-      headers: { ...headers, 'Content-Type': TYPES[path.extname(file)], 'Cache-Control': cacheControl },
-    };
+  function load(body, file, cacheControl) {
+    return { body, headers: { ...headers, 'Content-Type': TYPES[path.extname(file)], 'Cache-Control': cacheControl } };
   }
+  const read = (file) => fs.readFileSync(path.join(DIRECTORY, file));
 
-  const page = load('index.html', 'no-store');
-  const assets = new Map(ASSETS.map((file) => [`/assets/${file}`, load(file, 'public, max-age=300')]));
+  // 資産の URL には内容から作る版を入れ、更新後のページが、ブラウザに残った前の版の資産を読まないようにする
+  const files = ASSETS.map((file) => [file, read(file)]);
+  const digest = crypto.createHash('sha256');
+  for (const [file, body] of files) digest.update(`${file}\0${body.length}\0`).update(body);
+  const prefix = `/assets/${digest.digest('hex').slice(0, 16)}/`;
+
+  const html = read('index.html').toString('utf8').replaceAll('"/assets/', `"${prefix}`);
+  const page = load(Buffer.from(html), 'index.html', 'no-store');
+  const assets = new Map(files.map(([file, body]) => [`${prefix}${file}`, load(body, file, 'public, max-age=300')]));
 
   return {
     handle(request, response) {

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
@@ -78,6 +79,31 @@ test('ページが参照する資産をすべて返し、インラインのス�
     assert.equal(asset.headers['cache-control'], 'public, max-age=300', url);
     assert.equal(asset.headers['x-content-type-options'], 'nosniff', url);
     assert.match(asset.headers['content-type'], /^(text\/css|text\/javascript|image\/svg\+xml)/, url);
+  }
+});
+
+test('資産の URL には内容から作る版が入り、版の無い URL は返さない', async (t) => {
+  const context = await startServer(t);
+  const { body } = await get(context.base, `/r/${ROOM}`);
+  const urls = [...body.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);
+  const versions = new Set(urls.map((url) => url.split('/')[2]));
+  assert.equal(versions.size, 1);
+  const [version] = versions;
+  assert.match(version, /^[0-9a-f]{16}$/);
+
+  // 版は、配信する資産の名前・長さ・内容から決まる（内容が変われば URL が変わる）
+  const names = [
+    'viewer.css', 'connection.js', 'sender.js', 'view-state.js', 'view.js', 'chat-list.js', 'main.js',
+    ...REACTIONS.map((name) => `reactions/${name}.svg`),
+  ];
+  const digest = crypto.createHash('sha256');
+  for (const name of names) {
+    const file = fs.readFileSync(path.join(__dirname, '../src/viewer', name));
+    digest.update(`${name}\0${file.length}\0`).update(file);
+  }
+  assert.equal(version, digest.digest('hex').slice(0, 16));
+  for (const name of ['main.js', 'view.js', 'view-state.js', 'viewer.css']) {
+    assert.equal((await get(context.base, `/assets/${name}`)).status, 404, name);
   }
 });
 
