@@ -1,0 +1,282 @@
+// 実際の中継サーバー（server/）とつないで、接続から配信画面の表示までを確かめる。
+// 事前に npm ci --prefix server が必要。
+const { _electron: electron } = require('playwright');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const net = require('node:net');
+const { createRelayServer } = require('../server/src/server.cjs');
+
+const KEY = 'dummy-broadcaster-key-for-smoke-test-0001';
+const ORIGIN = 'https://live.example.test';
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// アプリと中継サーバーの間に挟み、通信を切れるようにする
+function createProxy(port) {
+  const sockets = new Set();
+  let blocked = false;
+  const server = net.createServer(client => {
+    if (blocked) { client.destroy(); return; }
+    const upstream = net.connect(port, '127.0.0.1');
+    for (const socket of [client, upstream]) {
+      sockets.add(socket);
+      socket.on('error', () => {});
+      socket.on('close', () => { sockets.delete(socket); client.destroy(); upstream.destroy(); });
+    }
+    client.pipe(upstream).pipe(client);
+  });
+  return {
+    listen: () => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
+    cut() { blocked = true; for (const socket of sockets) socket.destroy(); },
+    restore() { blocked = false; },
+    close() { this.cut(); server.close(); },
+  };
+}
+
+// 視聴者ページの代わりの接続。連打制限は接続元ごとにも数えるため、接続元を1つずつ変える
+let viewers = 0;
+async function createViewer(port, roomId) {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws/rooms/${roomId}`, { headers: { Origin: ORIGIN, 'Fly-Client-IP': `192.0.2.${++viewers}` } });
+  const messages = [];
+  socket.addEventListener('message', event => messages.push(JSON.parse(event.data)));
+  await new Promise((resolve, reject) => { socket.addEventListener('open', resolve); socket.addEventListener('error', reject); });
+  return { socket, messages, react: counts => socket.send(JSON.stringify({ type: 'reaction', counts })) };
+}
+
+(async () => {
+  const root = path.join(__dirname, '..');
+  const output = process.env.VK_LIVE_COMMENTS_SCREENSHOTS || path.join(root, 'artifacts');
+  await fs.mkdir(output, { recursive: true });
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'lc-reaction-smoke-'));
+  const relay = createRelayServer({ broadcasterKey: KEY, port: 0, host: '127.0.0.1', allowedOrigin: ORIGIN, trustFlyClientIp: true });
+  const { port } = await relay.listen();
+  const proxy = createProxy(port);
+  const proxyUrl = `ws://127.0.0.1:${await proxy.listen()}`;
+  let logs = '';
+  let app;
+  const launch = async () => {
+    app = await electron.launch({ args: [root, '--smoke-test'], env: { ...process.env, VK_LIVE_COMMENTS_TEST_DATA: profile } });
+    for (const stream of [app.process().stdout, app.process().stderr]) stream.on('data', data => { logs += data; });
+    const page = await app.waitForEvent('window', { predicate: p => p.url().endsWith('index.html') });
+    await page.waitForSelector('#relay-form');
+    const overlay = app.windows().find(p => p.url().endsWith('overlay.html'));
+    for (const target of [page, overlay]) target.on('console', message => { logs += message.text(); });
+    return { page, overlay };
+  };
+  let viewer;
+  try {
+    let { page, overlay } = await launch();
+    await overlay.emulateMedia({ reducedMotion: 'no-preference' });
+    await overlay.setViewportSize({ width: 1280, height: 720 });
+    const items = overlay.locator('.reaction');
+    const gone = () => overlay.waitForFunction(() => !document.querySelector('.reaction'), null, { timeout: 8000 });
+    const status = text => page.waitForFunction(text => document.getElementById('relay-status').textContent === text, text, { timeout: 15000 });
+
+    // 中継サーバーに接続していなくても、表示を試せる
+    assert.equal(await page.locator('#relay-status').textContent(), '未接続');
+    await page.locator('#test-reactions').click();
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
+    await overlay.waitForFunction(() => [...document.querySelectorAll('.reaction')].every(image => image.naturalWidth > 0));
+    assert.deepEqual(await overlay.evaluate(() => [...new Set([...document.querySelectorAll('.reaction')].map(el => el.dataset.type))].sort()), ['clap', 'cracker', 'heart', 'hundred', 'surprised']);
+    await gone();
+
+    // 通常の平文 URL は拒否し、接続キーが違う場合は再接続しない
+    await page.locator('#relay-url').fill('http://127.0.0.1:1');
+    await page.locator('#relay-key').fill(KEY);
+    await page.locator('#relay-connect').click();
+    await page.waitForFunction(() => !document.getElementById('notice').hidden);
+    assert.match(await page.locator('#notice').textContent(), /https:\/\//);
+    await page.locator('#relay-url').fill(proxyUrl);
+    await page.locator('#relay-key').fill('wrong-broadcaster-key-for-smoke-test-0001');
+    await page.locator('#relay-connect').click();
+    await status('接続エラー');
+    assert.match(await page.locator('#relay-message').textContent(), /接続キーが違います/);
+    assert.equal(await page.locator('#relay-connect').textContent(), '再接続する');
+
+    // 未接続のときは、リアクション欄から視聴者ページの設定へ移動できる
+    await page.locator('.reaction-settings').screenshot({ path: path.join(output, 'reaction-settings-offline.png') });
+    await page.locator('.viewer-section').screenshot({ path: path.join(output, 'viewer-section-error.png') });
+
+    // 接続すると部屋ができ、公開 URL が出る
+    await page.locator('#relay-key').fill(KEY);
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+    await page.waitForFunction(() => document.getElementById('viewer-url').value.startsWith('https://live.example.test/r/'));
+    const viewerUrl = await page.locator('#viewer-url').inputValue();
+    const roomId = viewerUrl.split('/').at(-1);
+    assert.equal(await page.locator('#relay-key').inputValue(), '');
+    assert.equal(await page.locator('#relay-key-status').textContent(), '保存済み');
+
+    // コピーは利用者のクリップボードを使わず、書き込む値だけを確かめる
+    await app.evaluate(({ clipboard }) => { clipboard.writeText = text => { globalThis.copied = text; }; });
+    await page.locator('#copy-viewer-url').click();
+    await page.waitForFunction(() => document.getElementById('copy-status').textContent === 'コピーしました');
+    assert.equal(await app.evaluate(() => globalThis.copied), viewerUrl);
+
+    // 視聴者のリアクションが配信画面に出る
+    viewer = await createViewer(port, roomId);
+    viewer.react({ heart: 2, clap: 1 });
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 3);
+    await gone();
+
+    // 多くの視聴者が押しても、24個で頭打ちになる（中継サーバーは1接続あたり5秒で10回まで）
+    const crowd = await Promise.all(Array.from({ length: 4 }, () => createViewer(port, roomId)));
+    for (const [index, type] of ['heart', 'clap', 'surprised', 'cracker'].entries()) crowd[index].react({ [type]: 10 });
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 24);
+    for (const member of crowd) member.socket.close();
+    await page.locator('#test-reactions').click();
+    await wait(200);
+    assert.equal(await items.count(), 24);
+    // 桁違いの回数が渡っても、24個を超える要素は作らない
+    await gone();
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', { heart: 1e9, hundred: 1e9 });
+    });
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 24);
+    const layout = await overlay.evaluate(() => ({
+      width: innerWidth,
+      lane: document.getElementById('reactions').getBoundingClientRect().toJSON(),
+      layers: ['reactions', 'chat-stream', 'card'].map(id => Number(getComputedStyle(document.getElementById(id)).zIndex)),
+    }));
+    assert.ok(Math.abs(layout.lane.width - layout.width * .1) < 1);
+    assert.ok(Math.abs(layout.lane.right - layout.width) < 1);
+    assert.ok(layout.layers[0] < layout.layers[1] && layout.layers[0] < layout.layers[2]);
+
+    // 右帯の見た目を、コメントと一緒に撮る
+    await page.evaluate(async () => {
+      await window.liveComments.setAutoDisplay(false);
+      await window.liveComments.setReviewSeconds(0);
+      await window.liveComments.add({ author: 'テスト花子', text: 'いまの説明、とても参考になりました' });
+      await window.liveComments.select((await window.liveComments.getState()).comments[0].id);
+      await window.liveComments.setChatStream({ enabled: true, count: 3, position: 'top-left', fontSize: 24 });
+    });
+    const freeze = () => overlay.evaluate(() => {
+      document.body.style.background = '#6b7480';
+      for (const [index, image] of [...document.querySelectorAll('.reaction')].entries()) {
+        for (const animation of image.getAnimations()) { animation.pause(); animation.currentTime = 500 + index * 220; }
+      }
+    });
+    await gone();
+    await page.locator('#test-reactions').click();
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
+    await freeze();
+    await overlay.screenshot({ path: path.join(output, 'reactions-right.png') });
+
+    // チャットストリームが右側なら、左端の帯に出す
+    await page.evaluate(() => window.liveComments.setChatStream({ enabled: true, count: 3, position: 'top-right', fontSize: 24 }));
+    await overlay.waitForFunction(() => document.getElementById('reactions').dataset.side === 'left');
+    assert.equal(await overlay.locator('#reactions').evaluate(el => el.getBoundingClientRect().left), 0);
+    await gone();
+    await page.locator('#test-reactions').click();
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
+    await freeze();
+    await overlay.screenshot({ path: path.join(output, 'reactions-left.png') });
+    await overlay.evaluate(() => { document.body.style.background = ''; });
+
+    // 管理画面の2欄を撮る
+    await page.setViewportSize({ width: 1180, height: 820 });
+    for (const theme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.locator('.reaction-settings').screenshot({ path: path.join(output, `reaction-settings-${theme}.png`) });
+      await page.locator('.viewer-section').screenshot({ path: path.join(output, `viewer-section-${theme}.png`) });
+      await page.screenshot({ path: path.join(output, `manager-relay-${theme}.png`), fullPage: true });
+    }
+    // ウィンドウの最小幅でも、公開 URL の行が崩れないことを撮る
+    await page.setViewportSize({ width: 820, height: 620 });
+    for (const theme of ['light']) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.locator('.viewer-section').screenshot({ path: path.join(output, 'viewer-section-narrow.png') });
+      await page.locator('.reaction-settings').screenshot({ path: path.join(output, 'reaction-settings-narrow.png') });
+    }
+
+    // オフにすると表示中のものが消え、届いても出ず、視聴者ページへ伝わる
+    await page.locator('#reaction-enabled').uncheck();
+    await gone();
+    await page.waitForFunction(() => document.getElementById('reaction-status').textContent === '非表示');
+    assert.equal(await page.locator('#test-reactions').isDisabled(), true);
+    await wait(300);
+    assert.deepEqual(viewer.messages.at(-1), { type: 'reactionsEnabled', enabled: false });
+    viewer.react({ heart: 3 });
+    await page.evaluate(() => window.liveComments.testReactions());
+    await wait(700);
+    assert.equal(await items.count(), 0);
+    await page.locator('#reaction-enabled').check();
+    await wait(300);
+    assert.deepEqual(viewer.messages.at(-1), { type: 'reactionsEnabled', enabled: true });
+
+    // 通信が切れると自動で同じ部屋へ戻り、切れていた間のリアクションは出ない
+    proxy.cut();
+    await status('再接続中…');
+    assert.equal(await page.locator('#viewer-url').inputValue(), viewerUrl);
+    viewer.react({ heart: 4 });
+    await wait(600);
+    proxy.restore();
+    await status('接続中');
+    await wait(800);
+    assert.equal(await items.count(), 0);
+    viewer.react({ cracker: 1 });
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 1);
+    assert.equal(await items.first().getAttribute('data-type'), 'cracker');
+    await gone();
+
+    // 切断してから接続し直しても、同じ公開 URL で過去分は出ない
+    await page.locator('#relay-disconnect').click();
+    await status('未接続');
+    assert.equal(await page.locator('#viewer-url-block').isHidden(), true);
+    viewer.react({ heart: 2 });
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+    await page.waitForFunction(url => document.getElementById('viewer-url').value === url, viewerUrl);
+    await wait(600);
+    assert.equal(await items.count(), 0);
+
+    // 動きを減らす設定では、動かさず約1.2秒で消す
+    await overlay.emulateMedia({ reducedMotion: 'reduce' });
+    await page.locator('#test-reactions').click();
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
+    assert.equal(await overlay.evaluate(() => document.getAnimations().filter(a => a.effect.target.classList.contains('reaction')).length), 0);
+    await wait(900);
+    assert.equal(await items.count(), 10);
+    await wait(700);
+    assert.equal(await items.count(), 0);
+
+    // OBS用の表示方法でも出る
+    await page.locator('#output-mode').selectOption('obs');
+    await page.waitForFunction(async () => (await window.liveComments.getState()).outputMode === 'obs');
+    viewer.react({ hundred: 1 });
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 1);
+
+    // 接続キーは画面の状態・ファイルの平文・ログに出ない
+    assert.equal(JSON.stringify(await page.evaluate(() => window.liveComments.getState())).includes(KEY), false);
+    assert.equal((await page.content()).includes(KEY), false);
+    const encrypted = await fs.readFile(path.join(profile, 'relay-broadcaster-key.enc'));
+    assert.equal(encrypted.includes(Buffer.from(KEY)), false);
+    const saved = await fs.readFile(path.join(profile, 'preferences.json'), 'utf8');
+    assert.equal(saved.includes(KEY), false);
+    assert.equal(saved.includes('/r/'), false);
+
+    // 再起動すると URL と保存状態が戻り、キーを入力せずに接続できる
+    await page.locator('#reaction-enabled').uncheck();
+    await page.waitForFunction(async () => !(await window.liveComments.getState()).reactionsEnabled);
+    await app.close();
+    ({ page, overlay } = await launch());
+    await page.waitForFunction(url => document.getElementById('relay-url').value === url, proxyUrl);
+    assert.equal(await page.locator('#reaction-enabled').isChecked(), false);
+    assert.equal(await page.locator('#relay-key').inputValue(), '');
+    assert.equal(await page.locator('#viewer-url-block').isHidden(), true);
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+    assert.equal(logs.includes(KEY), false);
+    console.log('PASS: 中継サーバーへの接続・公開URL・コピー・接続キーの非開示・通常の平文URLの拒否');
+    console.log('PASS: リアクションの表示・24個の上限・右端と左端の帯・オフ・動きを減らす設定・OBS用');
+    console.log('PASS: 自動の再接続と切断後の接続で同じ部屋へ戻り、過去分を表示しない・再起動後の復元');
+    console.log(`スクリーンショット: ${output}`);
+  } finally {
+    viewer?.socket.close();
+    await app?.close();
+    proxy.close();
+    await relay.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

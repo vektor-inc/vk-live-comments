@@ -61,6 +61,12 @@
           <button id="save-stream" class="secondary stream-save" type="submit">ストリーム設定を保存</button>
         </form>
       </section>
+      <section class="reaction-settings" aria-labelledby="reaction-title">
+        <div class="section-heading"><div><p class="eyebrow">REACTIONS</p><h2 id="reaction-title">リアクション</h2></div><span id="reaction-status" class="status">表示中</span></div>
+        <label class="switch-label"><input id="reaction-enabled" type="checkbox" role="switch">リアクションを配信画面に表示</label>
+        <p class="help">視聴者ページで押されたリアクションを、配信画面の端に浮かべて表示します。変更は自動で保存されます。</p>
+        <div class="reaction-actions"><button type="button" id="test-reactions" class="secondary">表示を試す</button><button type="button" id="open-viewer-settings" class="secondary">視聴者ページの設定へ</button></div>
+      </section>
       <section class="connection-section" aria-labelledby="connection-title">
         <div class="section-heading"><div><p class="eyebrow">COMMENT SOURCE</p><h2 id="connection-title">YouTube Live</h2></div><span id="connection-status" class="status">未接続</span></div>
         <form id="youtube-form">
@@ -71,6 +77,23 @@
           <div class="connection-actions"><button type="submit" id="connect" class="primary">YouTubeに接続</button><button type="button" id="disconnect" class="secondary" disabled>切断</button></div>
         </form>
         <p class="connection-message" id="connection-message" role="status">公開中のライブ配信からコメントを取得します。</p>
+      </section>
+      <section class="connection-section viewer-section" aria-labelledby="viewer-title">
+        <div class="section-heading"><div><p class="eyebrow">VIEWER PAGE</p><h2 id="viewer-title">視聴者ページ</h2></div><span id="relay-status" class="status">未接続</span></div>
+        <form id="relay-form">
+          <label for="relay-url">中継サーバーの URL</label><input type="text" id="relay-url" required placeholder="https://…" autocomplete="off" spellcheck="false">
+          <label for="relay-key">配信者用の接続キー <span id="relay-key-status" class="muted">未保存</span></label><input type="password" id="relay-key" required autocomplete="off" spellcheck="false">
+          <p class="help">接続キーは視聴者に知らせないでください。一度保存すれば、次回からは入力せずに接続できます。</p>
+          <div class="connection-actions"><button type="submit" id="relay-connect" class="primary">中継サーバーに接続</button><button type="button" id="relay-disconnect" class="secondary" disabled>切断</button></div>
+        </form>
+        <p class="connection-message" id="relay-message" role="status"></p>
+        <button type="button" id="create-room" class="secondary create-room" hidden>公開 URL を作る</button>
+        <div id="viewer-url-block" class="viewer-url-block" hidden>
+          <label for="viewer-url">視聴者向けの公開 URL</label>
+          <div class="viewer-url-row"><input type="text" id="viewer-url" readonly><button type="button" id="copy-viewer-url" class="secondary">URL をコピー</button></div>
+          <p class="help">この URL を視聴者に案内してください。視聴・チャットの閲覧・リアクションができます。</p>
+          <p class="help copy-status" id="copy-status" role="status"></p>
+        </div>
       </section>
       <p class="footer-note">手動で選んだコメントは固定表示。「画面から消す」で自動表示も停止します。X連携は今後対応予定です。</p>
     </aside>

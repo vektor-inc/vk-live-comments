@@ -1,0 +1,7 @@
+/* ==========================================================================
+   配信画面のリアクション
+   ========================================================================== */
+/* チャットストリーム（z-index: 1）と1件コメント（z-index: 2）より下の層に置く */
+.reactions { position: fixed; top: 0; bottom: 0; right: 0; width: 10vw; z-index: 0; pointer-events: none; }
+.reactions[data-side='left'] { right: auto; left: 0; }
+.reaction { position: absolute; bottom: 4vh; aspect-ratio: 1; filter: drop-shadow(0 2px 6px rgb(0 0 0 / 35%)); }

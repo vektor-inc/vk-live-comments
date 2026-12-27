@@ -180,6 +180,40 @@ function updateCountdowns() {
   }
 }
 
+let reactionOperation = false;
+let relayOperation = false;
+let shownRelayUrl;
+let shownViewerUrl = '';
+
+function renderReactions(state) {
+  if (!reactionOperation) $('reaction-enabled').checked = state.reactionsEnabled;
+  $('reaction-status').textContent = state.reactionsEnabled ? '表示中' : '非表示';
+  $('reaction-status').classList.toggle('active', state.reactionsEnabled);
+  $('test-reactions').disabled = !state.reactionsEnabled;
+  $('open-viewer-settings').hidden = state.relay.phase === 'connected';
+}
+
+function renderRelay({ phase, message, url, viewerUrl, canCreateRoom, hasSavedKey }) {
+  const busy = ['connecting', 'reconnecting', 'connected'].includes(phase);
+  // 入力中の URL は上書きせず、保存された値が変わったときだけ反映する
+  if (url !== shownRelayUrl) { $('relay-url').value = url; shownRelayUrl = url; }
+  $('relay-status').textContent = { idle: '未接続', connecting: '接続中…', reconnecting: '再接続中…', connected: '接続中', error: '接続エラー' }[phase];
+  $('relay-status').classList.toggle('active', phase === 'connected');
+  $('relay-url').disabled = busy || relayOperation;
+  $('relay-key').disabled = busy || relayOperation;
+  $('relay-key').required = !hasSavedKey;
+  $('relay-key').placeholder = hasSavedKey ? '保存済みのキーを使用（変更するときだけ入力）' : '接続キーを入力';
+  $('relay-key-status').textContent = hasSavedKey ? '保存済み' : '未保存';
+  $('relay-connect').textContent = phase === 'error' ? '再接続する' : '中継サーバーに接続';
+  $('relay-connect').disabled = busy || relayOperation;
+  $('relay-disconnect').disabled = !busy;
+  $('relay-message').textContent = message;
+  $('relay-message').classList.toggle('error', phase === 'error');
+  $('create-room').hidden = !canCreateRoom;
+  $('viewer-url-block').hidden = !viewerUrl;
+  if (viewerUrl !== shownViewerUrl) { $('viewer-url').value = viewerUrl; $('copy-status').textContent = ''; shownViewerUrl = viewerUrl; }
+}
+
 function render(state) {
   current = state;
   if (!outputOperation) $('output-mode').value = state.outputMode || 'desktop';
@@ -247,6 +281,8 @@ function render(state) {
   $('delete-key').disabled = busy || keyOperation || !state.hasSavedKey;
   $('connection-message').textContent = message;
   $('connection-message').classList.toggle('error', phase === 'error');
+  renderReactions(state);
+  renderRelay(state.relay);
   renderList();
 }
 
@@ -365,6 +401,40 @@ async function changeKey(action) {
 $('save-key').addEventListener('click', () => perform(() => changeKey(() => api.saveKey($('api-key').value))));
 $('delete-key').addEventListener('click', () => perform(() => changeKey(() => api.deleteKey())));
 $('disconnect').addEventListener('click', () => perform(() => api.disconnect()));
+$('reaction-enabled').addEventListener('change', () => perform(async () => {
+  reactionOperation = true;
+  $('reaction-enabled').disabled = true;
+  try {
+    const result = await api.setReactionsEnabled($('reaction-enabled').checked);
+    if (!result.ok) throw new Error(result.error);
+  } finally { reactionOperation = false; $('reaction-enabled').disabled = false; render(current); }
+}));
+$('test-reactions').addEventListener('click', () => perform(() => api.testReactions()));
+$('open-viewer-settings').addEventListener('click', () => {
+  $('viewer-title').scrollIntoView({ block: 'start' });
+  const target = $('relay-url').disabled ? $('relay-disconnect') : $('relay-url');
+  target.focus({ preventScroll: true });
+});
+$('relay-form').addEventListener('submit', event => {
+  event.preventDefault();
+  perform(async () => {
+    const options = { url: $('relay-url').value, key: $('relay-key').value };
+    relayOperation = true;
+    $('relay-key').value = '';
+    render(current);
+    try {
+      const result = await api.connectRelay(options);
+      if (!result.ok) notice(result.error);
+    } finally { relayOperation = false; render(current); }
+  });
+});
+$('relay-disconnect').addEventListener('click', () => perform(() => api.disconnectRelay()));
+$('create-room').addEventListener('click', () => perform(() => api.createRoom()));
+$('copy-viewer-url').addEventListener('click', () => perform(async () => {
+  const result = await api.copyViewerUrl();
+  if (!result.ok) throw new Error(result.error);
+  $('copy-status').textContent = 'コピーしました';
+}));
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') perform(() => api.hide());
 });

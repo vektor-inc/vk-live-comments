@@ -1,0 +1,70 @@
+window.reactionsView = {
+  create(element) {
+    const types = ['heart', 'clap', 'surprised', 'cracker', 'hundred'];
+    // 同時に表示する上限。超えた分は捨て、後から再生しない
+    const limit = 24;
+    const stillDuration = 1200;
+    const timers = new Set();
+    let enabled = true;
+
+    function clear() {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      element.replaceChildren();
+    }
+
+    function spawn(type) {
+      const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const image = document.createElement('img');
+      image.className = 'reaction';
+      image.dataset.type = type;
+      image.alt = '';
+      image.src = `assets/reactions/${type}.svg`;
+      // 大きさは画面の高さの5〜7%。帯の左右1vwは、ゆれる幅として空ける
+      const size = `min(${5 + Math.random() * 2}vh, 8vw)`;
+      image.style.width = size;
+      image.style.left = `calc(1vw + ${Math.random()} * (8vw - ${size}))`;
+      element.append(image);
+
+      let lifetime = stillDuration;
+      if (still) {
+        // 動かさない場合は、重ならないように高さを散らして置く
+        image.style.bottom = `${4 + Math.random() * 56}vh`;
+      } else {
+        const duration = 2400 + Math.random() * 800;
+        const delay = Math.random() * 400;
+        const sway = (Math.random() < .5 ? -1 : 1) * (.4 + Math.random() * .6);
+        image.animate([
+          { transform: 'translate(0, 0)', opacity: 0 },
+          { opacity: 1, offset: .08 },
+          { transform: `translate(${sway}vw, -22vh)`, offset: .36 },
+          { transform: `translate(${-sway}vw, -42vh)`, opacity: .9, offset: .7 },
+          { transform: 'translate(0, -60vh)', opacity: 0 },
+        ], { duration, delay, fill: 'both', easing: 'linear' });
+        lifetime = duration + delay;
+      }
+      const timer = setTimeout(() => { timers.delete(timer); image.remove(); }, lifetime);
+      timers.add(timer);
+    }
+
+    return {
+      update(lane) {
+        if (!lane) return;
+        element.dataset.side = lane.side;
+        enabled = lane.enabled;
+        if (!enabled) clear();
+      },
+      show(counts) {
+        if (!enabled) return;
+        const wanted = types.map(type => [type, Math.min(Number(counts?.[type]) || 0, limit)]);
+        // 種類が偏らないように1つずつ順番に出し、上限で打ち切る
+        for (let round = 0; round < limit; round++) {
+          for (const [type, count] of wanted) {
+            if (element.childElementCount >= limit) return;
+            if (round < count) spawn(type);
+          }
+        }
+      },
+    };
+  },
+};

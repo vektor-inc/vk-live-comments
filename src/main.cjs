@@ -1,20 +1,28 @@
-const { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, safeStorage, clipboard, powerMonitor, net } = require('electron');
+const os = require('node:os');
 const path = require('node:path');
 const { YouTubeChat, videoIdFrom } = require('./youtube.cjs');
 const { KeyStore } = require('./key-store.cjs');
 const { CommentPlayback } = require('./comment-playback.cjs');
-const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout } = require('./preferences.cjs');
+const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout, loadReactionsEnabled, saveReactionsEnabled, loadRelayUrl, saveRelayUrl } = require('./preferences.cjs');
+const { RelayClient } = require('./relay-client.cjs');
+const { relayUrlOptions, parseRelayUrl, validBroadcasterKey } = require('./relay-url.cjs');
 const { validLayout } = require('./comment-layout.cjs');
 const { selectStreamComments } = require('./chat-stream.cjs');
 
 const hiddenTest = process.argv.includes('--smoke-test');
 if (hiddenTest) {
   const fs = require('node:fs');
-  const os = require('node:os');
   app.setPath('userData', process.env.VK_LIVE_COMMENTS_TEST_DATA || fs.mkdtempSync(path.join(os.tmpdir(), 'vk-live-comments-test-')));
 }
 const keyStore = new KeyStore(path.join(app.getPath('userData'), 'youtube-api-key.enc'), safeStorage);
 const preferencesFile = path.join(app.getPath('userData'), 'preferences.json');
+const relayKeyStore = new KeyStore(path.join(app.getPath('userData'), 'relay-broadcaster-key.enc'), safeStorage, '接続キー');
+const relayOptions = relayUrlOptions(process.argv);
+let relayUrl = loadRelayUrl(preferencesFile, relayOptions);
+let reactionsEnabled = loadReactionsEnabled(preferencesFile);
+let relayRequest = 0;
+let onlineTimer;
 let outputMode = loadOutputMode(preferencesFile);
 let accentColor = loadColor(preferencesFile);
 let entranceEffect = loadEffect(preferencesFile);
@@ -30,6 +38,7 @@ let overlay;
 let fontSize = 32;
 let displayId;
 const comments = [];
+const ONLINE_CHECK_MS = 3000;
 const webPreferences = { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true };
 
 function displays() {
@@ -41,14 +50,24 @@ function streamState() {
   return { ...settings, comments: selectStreamComments(comments, settings, playback.delayMs) };
 }
 
+// チャットストリームが右側にあるときは、リアクションを左端に出す
+function reactionLane() {
+  return { enabled: reactionsEnabled, side: streamSettings.enabled && streamSettings.position.endsWith('right') ? 'left' : 'right' };
+}
+
+function showReactions(counts) {
+  if (quitting || !reactionsEnabled || !overlay || overlay.isDestroyed()) return;
+  overlay.webContents.send('reactions', counts);
+}
+
 function state() {
-  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayUrl, hasSavedKey: relayKeyStore.hasSavedKey }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {
   if (quitting) return;
   if (manager && !manager.isDestroyed()) manager.webContents.send('state', state());
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedIds: comments.filter(c => c.blocked).map(c => c.id), entranceEffect, chatStream: streamState(), commentLayout, accentColor });
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedIds: comments.filter(c => c.blocked).map(c => c.id), entranceEffect, chatStream: streamState(), commentLayout, accentColor, reactions: reactionLane() });
   clearTimeout(streamTimer);
   if (streamSettings.enabled && !streamSuppressed) {
     const now = Date.now();
@@ -71,6 +90,27 @@ function addComment(comment) {
 
 const playback = new CommentPlayback({ onChange: publish, delaySeconds: loadDelay(preferencesFile) });
 const youtube = new YouTubeChat({ onComment: addComment, onStatus: publish });
+const relay = new RelayClient({
+  WebSocketImpl: WebSocket,
+  // os.uptime はスリープ中も進み、端末の時刻の変更に影響されない
+  clock: { now: () => os.uptime() * 1000, awakeNow: () => performance.now(), setTimeout, clearTimeout },
+  onStatus: publish,
+  onReactions: showReactions,
+  reactionsEnabled,
+});
+
+// スリープとオフラインからの復帰を接続へ伝える
+function watchRelayInterruptions() {
+  powerMonitor.on('suspend', () => relay.suspend());
+  powerMonitor.on('resume', () => relay.resume());
+  let online = net.isOnline();
+  onlineTimer = setInterval(() => {
+    if (net.isOnline() === online) return;
+    online = !online;
+    if (online) relay.resume();
+    else relay.suspend();
+  }, ONLINE_CHECK_MS);
+}
 
 function hideOutputs() {
   streamSuppressed = true;
@@ -118,6 +158,7 @@ async function createWindows() {
   ]));
   globalShortcut.register('CommandOrControl+Shift+Backspace', hideOutputs);
   for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(name, () => { placeOverlay(); publish(); });
+  watchRelayInterruptions();
 }
 
 function handle(channel, action) {
@@ -227,6 +268,44 @@ handle('delete-key', async () => {
   catch (error) { return { ok: false, error: error.message }; }
 });
 
+handle('reactions-enabled', async enabled => {
+  try {
+    await saveReactionsEnabled(preferencesFile, enabled);
+    reactionsEnabled = enabled;
+    relay.setReactionsEnabled(enabled);
+    publish();
+    return { ok: true };
+  } catch (error) { return { ok: false, error: error.message }; }
+});
+// 中継サーバーを使わずに、5種類を2つずつ表示する
+handle('reactions-test', () => showReactions({ heart: 2, clap: 2, surprised: 2, cracker: 2, hundred: 2 }));
+handle('relay-connect', async options => {
+  const request = ++relayRequest;
+  try {
+    const target = parseRelayUrl(options?.url, relayOptions);
+    if (!target) throw new Error('中継サーバーの URL は https:// か wss:// で始まる、ホスト名までの形で入力してください。');
+    const enteredKey = typeof options.key === 'string' ? options.key.trim() : '';
+    const key = enteredKey || (relayKeyStore.hasSavedKey ? await relayKeyStore.load() : '');
+    if (!key) throw new Error('接続キーを入力してください。');
+    if (!validBroadcasterKey(key)) throw new Error('接続キーは、空白を含まない半角の英数字と記号で32〜512文字です。');
+    if (enteredKey) await relayKeyStore.save(enteredKey);
+    await saveRelayUrl(preferencesFile, target.url, relayOptions);
+    relayUrl = target.url;
+    if (request !== relayRequest) return { ok: false, error: '接続を中止しました。' };
+    relay.connect({ endpoint: target.endpoint, key });
+    return { ok: true };
+  } catch (error) { publish(); return { ok: false, error: error.message }; }
+});
+handle('relay-disconnect', () => { relayRequest++; relay.disconnect(); });
+handle('relay-create-room', () => relay.createRoom());
+// コピーする値はレンダラーから受け取らず、検証済みの公開 URL だけを使う
+handle('relay-copy-url', () => {
+  const { viewerUrl } = relay.status;
+  if (!viewerUrl) return { ok: false, error: 'コピーできる公開 URL がありません。' };
+  clipboard.writeText(viewerUrl);
+  return { ok: true };
+});
+
 app.whenReady().then(createWindows);
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { quitting = true; clearTimeout(streamTimer); playback.dispose(); youtube.disconnect(); globalShortcut.unregisterAll(); });
+app.on('will-quit', () => { quitting = true; clearTimeout(streamTimer); playback.dispose(); youtube.disconnect(); clearInterval(onlineTimer); relay.disconnect(); globalShortcut.unregisterAll(); });

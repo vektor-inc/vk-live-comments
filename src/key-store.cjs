@@ -4,7 +4,8 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 class KeyStore {
-  constructor(file, encryption) {
+  constructor(file, encryption, label = 'APIキー') {
+    this.label = label;
     this.file = file;
     this.encryption = encryption;
     this.hasSavedKey = fs.existsSync(file);
@@ -24,10 +25,10 @@ class KeyStore {
   }
 
   async write(key) {
-    if (typeof key !== 'string' || !key.trim() || key.length > 512) throw new Error('APIキーを入力してください。');
+    if (typeof key !== 'string' || !key.trim() || key.length > 512) throw new Error(`${this.label}を入力してください。`);
     await this.requireEncryption();
     const encrypted = await this.encryption.encryptStringAsync(key.trim());
-    if (!Buffer.isBuffer(encrypted) || !encrypted.length) throw new Error('APIキーを暗号化できませんでした。');
+    if (!Buffer.isBuffer(encrypted) || !encrypted.length) throw new Error(`${this.label}を暗号化できませんでした。`);
     await fsp.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const temporary = `${this.file}.${randomUUID()}.tmp`;
     try {
@@ -42,7 +43,7 @@ class KeyStore {
   save(key) {
     return this.run(async () => {
       try { await this.write(key); }
-      catch { throw new Error('APIキーを保存できませんでした。キーチェーンへのアクセスとMacの空き容量を確認してください。'); }
+      catch { throw new Error(`${this.label}を保存できませんでした。キーチェーンへのアクセスとMacの空き容量を確認してください。`); }
     });
   }
 
@@ -55,7 +56,7 @@ class KeyStore {
         if (decrypted.shouldReEncrypt) await this.write(decrypted.result);
         return decrypted.result;
       } catch {
-        throw new Error('保存したAPIキーを読み込めません。キーチェーンのアクセスを許可するか、APIキーを入力し直して保存してください。');
+        throw new Error(`保存した${this.label}を読み込めません。キーチェーンのアクセスを許可するか、${this.label}を入力し直して保存してください。`);
       }
     });
   }
@@ -63,7 +64,7 @@ class KeyStore {
   remove() {
     return this.run(async () => {
       try { await fsp.rm(this.file, { force: true }); this.hasSavedKey = false; }
-      catch { throw new Error('APIキーを削除できませんでした。もう一度お試しください。'); }
+      catch { throw new Error(`${this.label}を削除できませんでした。もう一度お試しください。`); }
     });
   }
 }
