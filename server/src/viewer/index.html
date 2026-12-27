@@ -22,10 +22,10 @@
         <h2 id="chat-title">チャット</h2>
         <span class="pill" id="pill"><span class="pill-dot" aria-hidden="true"></span><span id="pill-text">接続しています…</span></span>
       </div>
-      <div class="band" id="band" role="status" tabindex="-1">
-        <p id="band-text"></p>
+      <div class="band" id="band" tabindex="-1">
+        <p id="band-text" role="status"></p>
         <button type="button" class="retry" id="retry" hidden>再接続する</button>
-        <span class="visually-hidden" id="band-announce"></span>
+        <span class="visually-hidden" id="band-announce" role="status"></span>
       </div>
       <p class="empty chat-body"><span>このページには、</span><span>まだチャットが</span><span>表示されません。</span></p>
     </section>
@@ -40,7 +40,7 @@
         <button type="button" class="reaction" data-type="cracker" aria-label="クラッカーを送る" title="クラッカーを送る" aria-disabled="true"><img src="/assets/reactions/cracker.svg" alt=""></button>
         <button type="button" class="reaction" data-type="hundred" aria-label="100点を送る" title="100点を送る" aria-disabled="true"><img src="/assets/reactions/hundred.svg" alt=""></button>
       </div>
-      <p class="line" role="status"><span id="line-text"></span><span class="visually-hidden" id="line-announce"></span></p>
+      <p class="line"><span id="line-text" role="status"></span><span class="visually-hidden" id="line-announce" role="status"></span></p>
     </div>
     <section class="unavailable" id="unavailable" hidden>
       <h2>この URL は現在使えません</h2>

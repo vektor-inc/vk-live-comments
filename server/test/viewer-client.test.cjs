@@ -489,13 +489,13 @@ function createPage({ hidden = false } = {}) {
       this.readyState = 1;
       this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(message) }));
     }
-    drop() {
+    drop(code = 1006) {
       this.readyState = 3;
-      this.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+      this.dispatchEvent(Object.assign(new Event('close'), { code }));
     }
   }
   const elements = {};
-  const element = (id) => elements[id] ??= Object.assign(new EventTarget(), { id });
+  const element = (id) => elements[id] ??= Object.assign(new EventTarget(), { id, textContent: '' });
   const document = Object.assign(new EventTarget(), { hidden, getElementById: element });
   const navigator = { onLine: true };
   const shown = { line: '', pressed: 0 };
@@ -504,22 +504,32 @@ function createPage({ hidden = false } = {}) {
     WebSocket: FakeSocket,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
-    createViewerView: () => ({
-      render: (screen) => { Object.assign(shown, { pill: screen.pill.text, line: screen.line.join(''), buttons: screen.buttons }); },
-      renderVideo() {}, showUnavailable() {}, announce: (id, text) => announced.push(text), pressed: () => { shown.pressed++; }, focusBand() {},
-    }),
+    matchMedia: () => ({ matches: false }),
   });
   const context = vm.createContext({
     window,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
     document,
     navigator,
     location: { pathname: '/r/x', protocol: 'https:', host: 'relay.example.test' },
     performance: { now: clock.now },
     Date: { now: () => clock.now() + wall.offset },
   });
-  for (const file of ['connection.js', 'sender.js', 'view-state.js', 'main.js']) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8'), context);
-  }
+  const run = (file) => vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8'), context);
+  ['connection.js', 'sender.js', 'view-state.js', 'view.js'].forEach(run);
+  // お知らせを出す処理と消す処理は view.js の本物を使い、ほかの表示は記録だけする
+  const createView = window.createViewerView;
+  window.createViewerView = () => {
+    const view = createView();
+    return {
+      render: (screen) => { Object.assign(shown, { pill: screen.pill.text, line: screen.line.join(''), buttons: screen.buttons }); },
+      announce: (id, text) => { announced.push(text); view.announce(id, text); },
+      retract: view.retract,
+      renderVideo() {}, showUnavailable() {}, pressed: () => { shown.pressed++; }, focusBand() {},
+    };
+  };
+  run('main.js');
   const last = () => sockets.at(-1);
   const enable = (enabled = true) => last().deliver({ type: 'reactionsEnabled', enabled });
   const press = () => {
@@ -533,7 +543,7 @@ function createPage({ hidden = false } = {}) {
     document.dispatchEvent(new Event('visibilitychange'));
   };
   const retry = () => element('retry').dispatchEvent(new Event('click'));
-  return { clock, wall, sockets, last, enable, press, retry, setHidden, shown, announced, navigator, window };
+  return { clock, wall, sockets, last, enable, press, retry, setHidden, shown, announced, element, navigator, window };
 }
 
 const NOTICE = '送信しました。映像には少し遅れて表示されます。';
@@ -895,6 +905,20 @@ test('連打制限が解けた時に送れる状態なら、「また送れま�
   assert.deepEqual([p.shown.buttons, p.announced], ['ready', ['また送れます。']]);
 });
 
+test('出したお知らせは、状態が変わらなければ5秒残る', () => {
+  const p = limitedPage();
+  p.clock.advance(1);
+  p.clock.advance(4999);
+  assert.equal(p.element('line-announce').textContent, 'また送れます。');
+  p.last().drop();
+  p.clock.advance(2 * SECOND);
+  p.enable();
+  p.clock.advance(4999);
+  assert.equal(p.element('band-announce').textContent, '接続しました。');
+  p.clock.advance(1);
+  assert.equal(p.element('band-announce').textContent, '');
+});
+
 // [名前, 解除の直前に起きたこと, 解除の後の状態の名前, ボタン, 接続の数]
 for (const [name, happen, pill, buttons, sockets] of [
   ['スリープの検知', (p) => p.clock.stall(80 * SECOND), '再接続中', 'off', 2],
@@ -942,4 +966,54 @@ test('回線の切断の通知より先に届いた応答では、「接続し�
     p.enable(enabled);
     assert.deepEqual(p.announced, ['接続しました。'], String(enabled));
   }
+});
+
+// [名前, 解除の直後に起きたこと]
+for (const [name, happen] of [
+  ['再び上限まで押した', (p) => { for (let i = 0; i < 10; i++) p.press(); }],
+  ['受付がオフになった', (p) => p.enable(false)],
+  ['切断した', (p) => p.last().drop()],
+]) {
+  test(`制限の解除の直後に${name}場合は、「また送れます。」を消す`, () => {
+    const p = limitedPage();
+    p.clock.advance(1);
+    assert.equal(p.element('line-announce').textContent, 'また送れます。');
+    happen(p);
+    assert.equal(p.element('line-announce').textContent, '');
+  });
+}
+
+// 切って、次の試行が始まるまで進める
+function dropAndWait(p) {
+  const before = p.sockets.length;
+  p.last().drop();
+  while (p.sockets.length === before) p.clock.advance(100);
+}
+
+// [名前, 再接続の前に使う再試行の回数, 再接続の直後に起きたこと, 状態の名前]
+for (const [name, retries, happen, pill] of [
+  ['再び切断した', 1, (p) => p.last().drop(), '再接続中'],
+  ['再試行が終わった', 10, (p) => p.last().drop(), '切断'],
+  ['配信が終了した', 1, (p) => p.last().deliver({ type: 'roomClosed' }), '配信終了'],
+  ['非互換になった', 1, (p) => p.last().drop(4400), '切断'],
+]) {
+  test(`再接続の直後に${name}場合は、「接続しました。」を消す`, () => {
+    const p = createPage();
+    p.enable();
+    for (let i = 0; i < retries; i++) dropAndWait(p);
+    p.enable();
+    assert.equal(p.element('band-announce').textContent, '接続しました。');
+    happen(p);
+    assert.deepEqual([p.shown.pill, p.element('band-announce').textContent], [pill, '']);
+  });
+}
+
+test('状態が変わっても、同じ場所の「映像が変わりました。」は消さない', () => {
+  const p = createPage();
+  p.enable();
+  p.element('line-announce').textContent = '映像が変わりました。';
+  p.element('band-announce').textContent = '映像が変わりました。';
+  p.enable(false);
+  p.last().drop();
+  assert.deepEqual([p.element('line-announce').textContent, p.element('band-announce').textContent], ['映像が変わりました。', '映像が変わりました。']);
 });

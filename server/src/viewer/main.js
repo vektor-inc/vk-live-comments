@@ -1,5 +1,7 @@
 // 接続・送信・表示をつなぐ
 (() => {
+  const RECONNECTED = '接続しました。';
+  const SENDABLE = 'また送れます。';
   const clock = {
     now: () => performance.now(),
     wallNow: () => Date.now(),
@@ -23,7 +25,7 @@
       // 送れない状態になった時点で、未送信分を捨てる
       if (state.phase !== 'connected' || !state.enabled) sender.discard();
       // スリープや回線の切断は通知より先に起きるため、伝える直前に確かめる
-      if (reconnected && connection.checkConnection()) view.announce('band-announce', '接続しました。');
+      if (reconnected && connection.checkConnection()) view.announce('band-announce', RECONNECTED);
       render();
     },
   });
@@ -47,7 +49,10 @@
     sender.noticeShown(screen.noticeShown && !document.hidden);
     view.renderVideo(state.videoId, state.phase);
     view.showUnavailable(state.phase === 'unavailable');
-    if (sendable) view.announce('line-announce', 'また送れます。');
+    // お知らせの内容と違う状態になったら消す
+    if (screen.buttons !== 'ready') view.retract('line-announce', SENDABLE);
+    if (state.phase !== 'connected') view.retract('band-announce', RECONNECTED);
+    if (sendable) view.announce('line-announce', SENDABLE);
   }
 
   // 押せないボタンはフォーカスを保つため disabled にせず、ここで無視する

@@ -118,6 +118,13 @@ async function createBroadcaster(port) {
     assert.equal(await page.locator('.comment a').count(), 0);
     await shot(page, 'phone-no-video-light');
 
+    // 読み上げの対象は、状態の文とお知らせで分け、ほかの対象やボタンを含めない
+    const regions = await page.locator('[role="status"], [role="alert"], [aria-live]').evaluateAll(list => list.map(el => ({
+      id: el.id, mixed: el.querySelectorAll('button, [role="status"], [role="alert"], [aria-live]').length,
+    })));
+    assert.deepEqual(regions, ['band-text', 'band-announce', 'line-text', 'line-announce'].map(id => ({ id, mixed: 0 })));
+    assert.equal(await page.locator('#retry').evaluate(el => el.closest('[role="status"], [role="alert"], [aria-live]')), null);
+
     // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
     const sharedSockets = [];
     const shared = await open(`${url}?fbclid=Shared123&utm_source=sns`, {}, async target => {
@@ -139,6 +146,12 @@ async function createBroadcaster(port) {
     await page.waitForFunction(id => document.querySelector('#video iframe')?.src.includes(id), SECOND_VIDEO);
     assert.equal(await frame.count(), 1);
     assert.equal(await page.locator('#line-announce').textContent(), '映像が変わりました。');
+    // 受付の状態が変わっても、映像のお知らせは残る
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: false });
+    await line(page, 'いまはリアクションを受け付けていません。');
+    assert.equal(await page.locator('#line-announce').textContent(), '映像が変わりました。');
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
     await page.frameLocator('#video iframe').locator('body').waitFor();
 
     // 押すと手元に反応が出て、まとめて配信者へ届く。初回だけ案内を出す
@@ -158,6 +171,13 @@ async function createBroadcaster(port) {
     await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready', null, { timeout: 8000 });
     assert.equal(await page.locator('#line-announce').textContent(), 'また送れます。');
     await until(() => broadcaster.reactions().reduce((sum, counts) => sum + (counts.clap || 0), 0) === 9);
+    // 解除のお知らせは、残っている間に受付がオフになったら消える
+    assert.equal(await page.locator('#line-announce').textContent(), 'また送れます。');
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: false });
+    await line(page, 'いまはリアクションを受け付けていません。');
+    assert.equal(await page.locator('#line-announce').textContent(), '');
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
 
     // 320 / 375 / 390px で、5個でも6個でも1列に収まり、44px 以上で横スクロールが出ない
     for (const width of [320, 375, 390]) {
@@ -378,6 +398,8 @@ async function createBroadcaster(port) {
     assert.equal(await mocked.locator('#band-announce').textContent(), '接続しました。');
     mode = 'fail';
     await live.close({ code: 1011 });
+    await pill(mocked, '再接続中');
+    assert.equal(await mocked.locator('#band-announce').textContent(), '');
     await runUntil('切断');
     assert.equal(await bandText(mocked), '接続が切れました。リアクションは送れません。');
 

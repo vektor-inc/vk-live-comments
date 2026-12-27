@@ -55,8 +55,16 @@
       $('video-note').replaceChildren(...phrases(parts));
     }
 
+    // 前提が変わったお知らせは、時間を待たずに消す。同じ場所の別のお知らせは残す
+    function retract(id, text) {
+      if ($(id).textContent !== text) return;
+      clearTimeout(announceTimers[id]);
+      $(id).textContent = '';
+    }
+
     return {
       announce,
+      retract,
 
       render({ pill, band, buttons, line }) {
         $('pill-text').textContent = pill.text;
