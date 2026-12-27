@@ -17,12 +17,13 @@
     clock,
     isOnline: () => navigator.onLine,
     onChange: (state) => {
+      const reconnected = state.phase === 'connected' && previous.phase !== 'connected' && previous.everConnected;
+      // 下の接続の確認で通知が入れ子になるため、先に記録する
+      previous = state;
       // 送れない状態になった時点で、未送信分を捨てる
       if (state.phase !== 'connected' || !state.enabled) sender.discard();
-      if (state.phase === 'connected' && previous.phase !== 'connected' && previous.everConnected) {
-        view.announce('band-announce', '接続しました。');
-      }
-      previous = state;
+      // スリープや回線の切断は通知より先に起きるため、伝える直前に確かめる
+      if (reconnected && connection.checkConnection()) view.announce('band-announce', '接続しました。');
       render();
     },
   });
@@ -33,6 +34,12 @@
   });
 
   function render() {
+    // 下の確認で描き直しが入れ子になるため、読み上げが重ならないよう先に記録する
+    const released = wasLimited && !sender.limited;
+    wasLimited = sender.limited;
+    // 切れた通知の処理中に確かめると接続し直しが重なるため、接続中で受け付けている場合だけ確かめる
+    const sendable = released && connection.phase === 'connected' && connection.enabled && connection.canSendReaction();
+    // 確認で接続し直すことがあるため、状態はこの後に読む
     const { state } = connection;
     const screen = window.viewerState(state, sender);
     view.render(screen);
@@ -40,8 +47,7 @@
     sender.noticeShown(screen.noticeShown && !document.hidden);
     view.renderVideo(state.videoId, state.phase);
     view.showUnavailable(state.phase === 'unavailable');
-    if (wasLimited && !sender.limited && state.phase === 'connected' && state.enabled) view.announce('line-announce', 'また送れます。');
-    wasLimited = sender.limited;
+    if (sendable) view.announce('line-announce', 'また送れます。');
   }
 
   // 押せないボタンはフォーカスを保つため disabled にせず、ここで無視する

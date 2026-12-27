@@ -499,13 +499,14 @@ function createPage({ hidden = false } = {}) {
   const document = Object.assign(new EventTarget(), { hidden, getElementById: element });
   const navigator = { onLine: true };
   const shown = { line: '', pressed: 0 };
+  const announced = [];
   const window = Object.assign(new EventTarget(), {
     WebSocket: FakeSocket,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     createViewerView: () => ({
-      render: (screen) => { shown.line = screen.line.join(''); shown.buttons = screen.buttons; },
-      renderVideo() {}, showUnavailable() {}, announce() {}, pressed: () => { shown.pressed++; }, focusBand() {},
+      render: (screen) => { Object.assign(shown, { pill: screen.pill.text, line: screen.line.join(''), buttons: screen.buttons }); },
+      renderVideo() {}, showUnavailable() {}, announce: (id, text) => announced.push(text), pressed: () => { shown.pressed++; }, focusBand() {},
     }),
   });
   const context = vm.createContext({
@@ -532,7 +533,7 @@ function createPage({ hidden = false } = {}) {
     document.dispatchEvent(new Event('visibilitychange'));
   };
   const retry = () => element('retry').dispatchEvent(new Event('click'));
-  return { clock, wall, sockets, last, enable, press, retry, setHidden, shown, navigator, window };
+  return { clock, wall, sockets, last, enable, press, retry, setHidden, shown, announced, navigator, window };
 }
 
 const NOTICE = '送信しました。映像には少し遅れて表示されます。';
@@ -872,4 +873,73 @@ test('再試行の待機中のスリープは、期限が来たタイマーか�
   t.clock.stall(80 * SECOND);
   t.clock.advance(0);
   assert.deepEqual([t.sockets.length, t.connection.retries, t.last().closed], [2, 1, false]);
+});
+
+// 上限まで送り、解除のタイマーの直前まで進める。3秒ごとの時刻の確認より、解除が先に期限を迎える
+function limitedPage() {
+  const p = createPage();
+  p.enable();
+  p.clock.advance(SECOND);
+  for (let i = 0; i < 10; i++) p.press();
+  p.clock.advance(500);
+  p.clock.advance(5499);
+  assert.deepEqual([p.shown.buttons, p.announced], ['limited', []]);
+  return p;
+}
+
+test('連打制限が解けた時に送れる状態なら、「また送れます。」を1回だけ読み上げる', () => {
+  const p = limitedPage();
+  p.clock.advance(1);
+  p.clock.advance(30 * SECOND);
+  p.setHidden(false);
+  assert.deepEqual([p.shown.buttons, p.announced], ['ready', ['また送れます。']]);
+});
+
+// [名前, 解除の直前に起きたこと, 解除の後の状態の名前, ボタン, 接続の数]
+for (const [name, happen, pill, buttons, sockets] of [
+  ['スリープの検知', (p) => p.clock.stall(80 * SECOND), '再接続中', 'off', 2],
+  ['offline の通知', (p) => { p.navigator.onLine = false; p.clock.stall(1); }, '再接続中', 'off', 1],
+  // ソケットが閉じる途中の状態は、通知が来るまで表示に出ない
+  ['close の通知', (p) => { p.last().readyState = 2; p.clock.stall(1); }, '受信中', 'ready', 1],
+]) {
+  test(`解除のタイマーが${name}より先に動いた場合は、「また送れます。」を読み上げない`, () => {
+    const p = limitedPage();
+    happen(p);
+    p.clock.advance(0);
+    assert.deepEqual([p.shown.pill, p.shown.buttons, p.sockets.length, p.announced], [pill, buttons, sockets, []]);
+  });
+}
+
+test('解除の確認で接続し直した後は、最新の状態を表示し、接続の成功を1回だけ読み上げる', () => {
+  const p = limitedPage();
+  p.clock.stall(80 * SECOND);
+  p.clock.advance(0);
+  p.enable();
+  assert.deepEqual([p.shown.pill, p.shown.buttons, p.sockets.length, p.announced], ['受信中', 'ready', 2, ['接続しました。']]);
+});
+
+test('切れた通知で未送信分を捨てて制限が解けても、スリープの後の接続し直しは重ならない', () => {
+  const p = createPage();
+  p.enable();
+  for (let i = 0; i < 10; i++) p.press();
+  p.clock.stall(80 * SECOND);
+  p.last().drop();
+  // 復帰直後の接続と、切れた通知の再試行が重ならないことを、試行の打ち切り（10秒）の前に数える
+  p.clock.advance(5 * SECOND);
+  assert.deepEqual([p.sockets.length, p.announced], [2, []]);
+});
+
+test('回線の切断の通知より先に届いた応答では、「接続しました。」を読み上げない', () => {
+  for (const enabled of [true, false]) {
+    const p = createPage();
+    p.enable();
+    p.last().drop();
+    p.clock.advance(SECOND);
+    p.navigator.onLine = false;
+    p.enable(enabled);
+    assert.deepEqual([p.shown.pill, p.shown.buttons, p.announced], ['再接続中', 'off', []], String(enabled));
+    pageLine(p, true);
+    p.enable(enabled);
+    assert.deepEqual(p.announced, ['接続しました。'], String(enabled));
+  }
 });
