@@ -352,9 +352,9 @@ function render(state) {
   renderRelay(state.relay);
   const enteredRoom = videoForm.entered(state.relay, $('viewer-video').value);
   renderVideoForm(state.relay);
-  // perform() は操作のエラー表示を消すため、描画からの確認には使わない
+  // perform() は操作のエラー表示を消すため、描画からの確認と送信には使わない
   checkRoomReturn().catch(notice);
-  if (enteredRoom) perform(applyVideo);
+  if (enteredRoom) applyVideo().catch(notice);
   renderList();
 }
 

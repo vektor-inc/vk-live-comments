@@ -81,19 +81,19 @@
 
       // プレーヤーは、動画 ID が変わった場合だけ差し替える
       renderVideo(videoId, phase) {
+        // 映像を映していない間の案内は、映像が届く見込みのある状態でだけ出す
+        const waiting = ['connecting', 'connected', 'reconnecting'].includes(phase);
         if (videoId === null) {
-          videoNote(['connecting', 'connected', 'reconnecting'].includes(phase) ? ['映像を確認しています…'] : []);
+          videoNote(waiting ? ['映像を確認しています…'] : []);
           return;
         }
+        if (!videoId) videoNote(waiting ? ['配信の映像は、まだ指定されていません。', '指定されると、ここに表示されます。'] : []);
         if (videoId === shownVideoId) return;
         if (shownVideoId !== null) announce('line-announce', '映像が変わりました。');
         shownVideoId = videoId;
         $('video').querySelector('iframe')?.remove();
         $('video-note').hidden = Boolean(videoId);
-        if (!videoId) {
-          videoNote(['配信の映像は、まだ指定されていません。', '指定されると、ここに表示されます。']);
-          return;
-        }
+        if (!videoId) return;
         const frame = document.createElement('iframe');
         frame.title = '配信の映像';
         // Referer が無いと、YouTube の埋め込みは再生エラーになる

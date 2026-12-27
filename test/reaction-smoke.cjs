@@ -465,6 +465,29 @@ async function createViewer(port, roomId) {
     assert.deepEqual(sentVideos(), ['', 'dQw4w9WgXcQ']);
     rejoined.socket.close();
 
+    // 自動の再接続で映像を送っても、操作していないエラー通知は消さず、送信に失敗した場合は通知する
+    const notice = page.locator('#notice');
+    const reconnectWithVideo = async (url, shown) => {
+      proxy.cut();
+      await status('再接続中…');
+      await page.locator('#viewer-video').fill(url);
+      await page.evaluate(shown);
+      proxy.restore();
+      await status('接続中');
+    };
+    await reconnectWithVideo('https://youtu.be/abcdefghijk', () => notice(new Error('YouTube に接続できませんでした。')));
+    await videoText('視聴者ページに反映しました。');
+    assert.equal(await notice.isVisible(), true);
+    assert.equal(await notice.textContent(), 'YouTube に接続できませんでした。');
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('viewer-video');
+      ipcMain.handle('viewer-video', () => { throw new Error('dummy-video-failure'); });
+    });
+    await reconnectWithVideo('https://youtu.be/dQw4w9WgXcQ', () => { document.getElementById('notice').hidden = true; });
+    await videoText('反映できたか確認できませんでした。');
+    await notice.waitFor();
+    assert.match(await notice.textContent(), /dummy-video-failure/);
+
     // 保存先と違うホストへは、保存した接続キーを送らない
     await page.locator('#relay-disconnect').click();
     await status('未接続');

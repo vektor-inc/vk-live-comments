@@ -495,8 +495,16 @@ function createPage({ hidden = false, online = true } = {}) {
     }
   }
   const elements = {};
-  const element = (id) => elements[id] ??= Object.assign(new EventTarget(), { id, textContent: '' });
-  const document = Object.assign(new EventTarget(), { hidden, getElementById: element });
+  // 映像の欄に足したプレーヤー
+  const frames = [];
+  const element = (id) => elements[id] ??= Object.assign(new EventTarget(), {
+    id,
+    textContent: '',
+    replaceChildren(...children) { this.textContent = children.map((child) => child.textContent).join(''); },
+    querySelector: () => null,
+    append: (child) => { frames.push(child); },
+  });
+  const document = Object.assign(new EventTarget(), { hidden, getElementById: element, createElement: () => ({ textContent: '' }) });
   const navigator = { onLine: online };
   const shown = { line: '', pressed: 0 };
   const announced = [];
@@ -518,7 +526,7 @@ function createPage({ hidden = false, online = true } = {}) {
   });
   const run = (file) => vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8'), context);
   ['connection.js', 'sender.js', 'view-state.js', 'view.js'].forEach(run);
-  // お知らせを出す処理と消す処理は view.js の本物を使い、ほかの表示は記録だけする
+  // お知らせと映像の欄は view.js の本物を使い、ほかの表示は記録だけする
   const createView = window.createViewerView;
   window.createViewerView = () => {
     const view = createView();
@@ -526,7 +534,7 @@ function createPage({ hidden = false, online = true } = {}) {
       render: (screen) => { Object.assign(shown, { pill: screen.pill.text, line: screen.line.join(''), buttons: screen.buttons }); },
       announce: (id, text) => { announced.push(text); view.announce(id, text); },
       retract: view.retract,
-      renderVideo() {}, showUnavailable() {}, pressed: () => { shown.pressed++; }, focusBand() {},
+      renderVideo: view.renderVideo, showUnavailable() {}, pressed: () => { shown.pressed++; }, focusBand() {},
     };
   };
   run('main.js');
@@ -543,7 +551,7 @@ function createPage({ hidden = false, online = true } = {}) {
     document.dispatchEvent(new Event('visibilitychange'));
   };
   const retry = () => element('retry').dispatchEvent(new Event('click'));
-  return { clock, wall, sockets, last, enable, press, retry, setHidden, shown, announced, element, navigator, window };
+  return { clock, wall, sockets, last, enable, press, retry, setHidden, shown, announced, element, frames, navigator, window };
 }
 
 const NOTICE = '送信しました。映像には少し遅れて表示されます。';
@@ -1073,4 +1081,45 @@ test('最初の接続で使えない URL と分かった場合は、読み上げ
   const p = createPage();
   p.last().drop(4404);
   assert.deepEqual(p.announced, []);
+});
+
+const NO_VIDEO = '配信の映像は、まだ指定されていません。指定されると、ここに表示されます。';
+const videoNoteText = (p) => p.element('video-note').textContent;
+const roomPage = (videoId) => {
+  const p = createPage();
+  p.enable();
+  p.last().deliver({ type: 'video', videoId });
+  return p;
+};
+
+test('映像が未指定の案内は、配信終了と切断で消え、接続し直すと戻る', () => {
+  const closed = roomPage('');
+  assert.equal(videoNoteText(closed), NO_VIDEO);
+  closed.last().deliver({ type: 'roomClosed' });
+  assert.equal(videoNoteText(closed), '');
+
+  const failed = roomPage('');
+  failed.last().drop();
+  assert.equal(videoNoteText(failed), NO_VIDEO);
+  pageRetried(failed, 11);
+  assert.equal(failed.shown.pill, '切断');
+  assert.equal(videoNoteText(failed), '');
+  failed.retry();
+  assert.equal(failed.shown.pill, '接続しています…');
+  assert.equal(videoNoteText(failed), NO_VIDEO);
+  failed.enable();
+  assert.equal(videoNoteText(failed), NO_VIDEO);
+  assert.deepEqual(failed.announced.filter((text) => text === '映像が変わりました。'), []);
+});
+
+test('指定済みの映像は、切断や配信終了で差し替えず、案内も表示しない', () => {
+  const p = roomPage('abcdefghijk');
+  p.last().drop();
+  pageRetried(p, 11);
+  p.retry();
+  p.enable();
+  p.last().deliver({ type: 'video', videoId: 'abcdefghijk' });
+  p.last().deliver({ type: 'roomClosed' });
+  assert.equal(p.frames.length, 1);
+  assert.equal(p.element('video-note').hidden, true);
 });
