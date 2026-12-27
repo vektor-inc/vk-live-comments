@@ -32,7 +32,9 @@
 
   function render() {
     const { state } = connection;
-    view.render(window.viewerState(state, sender));
+    const screen = window.viewerState(state, sender);
+    view.render(screen);
+    sender.noticeShown(screen.noticeShown);
     view.renderVideo(state.videoId, state.phase);
     view.showUnavailable(state.phase === 'unavailable');
     if (wasLimited && !sender.limited && state.phase === 'connected' && state.enabled) view.announce('line-announce', 'また送れます。');
@@ -46,6 +48,10 @@
     if (sender.press(button.dataset.type)) view.pressed(button);
   });
   document.getElementById('retry').addEventListener('click', () => {
+    if (connection.phase === 'incompatible') {
+      location.reload();
+      return;
+    }
     view.focusBand();
     connection.reconnect();
   });

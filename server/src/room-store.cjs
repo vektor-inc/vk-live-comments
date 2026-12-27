@@ -64,10 +64,11 @@ function createRoomStore({ clock, logger }) {
     }
   }
 
-  // 配信者の有無で視聴者の受け付け状態が変わったことを知らせる。表示がオフの間は変化しない
-  function announceAccepting(room) {
-    if (room.reactionsEnabled) {
-      sendToViewers(room, { type: 'reactionsEnabled', enabled: room.broadcaster !== null });
+  // 視聴者の受け付け状態が前から変わった場合だけ知らせる
+  function announceAccepting(room, before) {
+    const enabled = isAccepting(room);
+    if (enabled !== before) {
+      sendToViewers(room, { type: 'reactionsEnabled', enabled });
     }
   }
 
@@ -148,13 +149,19 @@ function createRoomStore({ clock, logger }) {
     /**
      * 配信者の接続をルームへ結び付ける。
      *
-     * @param {Object} room   対象のルーム。
-     * @param {Object} socket 配信者の接続。
+     * @param {Object} room                対象のルーム。
+     * @param {Object} socket              配信者の接続。
+     * @param {boolean} [reactionsEnabled] 配信者の今の表示の設定。省略時はルームの値を使う。
      * @return {Object|null} 置き換えられた以前の接続。
      */
-    attach(room, socket) {
+    attach(room, socket, reactionsEnabled = room.reactionsEnabled) {
       const previous = room.broadcaster === socket ? null : room.broadcaster;
-      const returned = room.broadcaster === null;
+      const before = isAccepting(room);
+      // 受け付けを知らせる前に設定を合わせ、視聴者に古い「オン」が届かないようにする
+      room.reactionsEnabled = reactionsEnabled;
+      if (!reactionsEnabled) {
+        discardPending(room);
+      }
       if (previous) {
         previous.room = null;
         discardPending(room);
@@ -164,9 +171,7 @@ function createRoomStore({ clock, logger }) {
       room.idleDeadline = null;
       room.broadcaster = socket;
       socket.room = room;
-      if (returned) {
-        announceAccepting(room);
-      }
+      announceAccepting(room, before);
       return previous;
     },
 
@@ -175,10 +180,11 @@ function createRoomStore({ clock, logger }) {
       if (room.broadcaster !== socket) {
         return;
       }
+      const before = isAccepting(room);
       room.broadcaster = null;
       socket.room = null;
       discardPending(room);
-      announceAccepting(room);
+      announceAccepting(room, before);
       room.idleDeadline = clock.now() + BROADCASTER_TIMEOUT_MS;
       room.idleTimer = clock.setTimeout(() => destroy(room, 'broadcaster_timeout'), BROADCASTER_TIMEOUT_MS);
     },

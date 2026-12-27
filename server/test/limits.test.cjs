@@ -208,8 +208,8 @@ test('視聴者の接続に Authorization を付けても、配信者の操作�
 
 test('認証できた応答には、その接続の接続元とヘッダーの設定が入り、視聴者も同じ決め方をする', async (t) => {
   for (const [trustFlyClientIp, expected] of [
-    [true, { type: 'authenticated', clientAddress: '2001:db8:1:2::/64', clientAddressFromHeader: true, trustFlyClientIp: true }],
-    [false, { type: 'authenticated', clientAddress: '127.0.0.1', clientAddressFromHeader: false, trustFlyClientIp: false }],
+    [true, { type: 'authenticated', clientAddress: '2001:db8:1:2::/64', clientAddressFromHeader: true, trustFlyClientIp: true, joinReactionsEnabled: true }],
+    [false, { type: 'authenticated', clientAddress: '127.0.0.1', clientAddressFromHeader: false, trustFlyClientIp: false, joinReactionsEnabled: true }],
   ]) {
     const context = await startServer(t, { trustFlyClientIp });
     const client = await context.connect('/ws/broadcaster', { headers: { ...bearer(), 'Fly-Client-IP': '2001:db8:1:2::1' } });

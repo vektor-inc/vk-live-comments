@@ -217,10 +217,17 @@ function renderVideoForm(relay) {
 
 async function applyVideo() {
   const value = $('viewer-video').value;
-  const result = await api.setVideo(value);
-  if (result.ok) videoForm.applied(value, result.videoId);
-  else if (result.invalid) videoForm.invalid();
+  videoForm.sending();
   renderVideoForm(current.relay);
+  let result = { ok: false };
+  try {
+    result = await api.setVideo(value);
+  } finally {
+    if (result.ok) videoForm.applied(value, result.videoId);
+    else if (result.invalid) videoForm.invalid();
+    else videoForm.failed();
+    renderVideoForm(current.relay);
+  }
 }
 
 // 配信URL の欄の値を写す。送信はしない
@@ -228,7 +235,11 @@ async function prefillVideo() {
   const source = $('video-url').value.trim();
   if (!videoForm.canPrefill($('viewer-video').value) || !source) return;
   if (!(await api.parseVideo(source)).ok || !videoForm.canPrefill($('viewer-video').value)) return;
+  // 確かめる間に配信URL の欄が変わった場合は、古い値を写さない
+  if ($('video-url').value.trim() !== source) return;
   $('viewer-video').value = source;
+  // 値の代入では input が起きないため、フォームへ知らせる
+  videoForm.prefilled(Boolean(current?.relay.inRoom));
   if (current) renderVideoForm(current.relay);
 }
 

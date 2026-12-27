@@ -111,9 +111,11 @@ test('映像の指定は、接続時と変更時に同じルームの視聴者�
 
   client.send({ type: 'setVideo', videoId: VIDEO });
   assert.deepEqual(await viewer.next(), { type: 'video', videoId: VIDEO });
-  // 同じ値は送り直さない
+  // 配信者には、確定した指定を返す
+  assert.deepEqual(await client.next(), { type: 'video', videoId: VIDEO });
+  // 視聴者へは同じ値を送り直さないが、配信者には返事をする
   client.send({ type: 'setVideo', videoId: VIDEO });
-  await client.sync();
+  assert.deepEqual(await client.next(), { type: 'video', videoId: VIDEO });
   await viewer.sync();
   await stranger.sync();
   assert.equal(viewer.inbox.length, 0);
@@ -126,6 +128,7 @@ test('映像の指定は、接続時と変更時に同じルームの視聴者�
 
   client.send({ type: 'setVideo', videoId: '' });
   assert.deepEqual(await viewer.next(), { type: 'video', videoId: '' });
+  assert.deepEqual(await client.next(), { type: 'video', videoId: '' });
 });
 
 test('形式が違う動画 ID は 4400 で切断し、ルームが無ければ no_room を返す', async (t) => {
@@ -142,10 +145,16 @@ test('形式が違う動画 ID は 4400 で切断し、ルームが無ければ 
 
 test('視聴者は映像を指定できない', async (t) => {
   const context = await startServer(t);
-  const { roomId } = await context.createRoom();
+  const { client, roomId } = await context.createRoom();
+  client.send({ type: 'setVideo', videoId: VIDEO });
+  await client.next();
+  const watcher = await context.viewer(roomId);
   const viewer = await context.viewer(roomId);
-  viewer.send({ type: 'setVideo', videoId: VIDEO });
+  viewer.send({ type: 'setVideo', videoId: 'abcdefghijk' });
   assert.equal((await viewer.closed).code, 4400);
+  await watcher.sync();
+  assert.deepEqual(watcher.inbox, []);
+  assert.deepEqual((await context.viewer(roomId)).video, { type: 'video', videoId: VIDEO });
 });
 
 test('配信者の切断と復帰で、視聴者の受け付け状態が変わる', async (t) => {
@@ -182,4 +191,50 @@ test('表示がオフの間は、配信者の切断と復帰で受け付け状�
   assert.equal((await back.next()).reactionsEnabled, false);
   await viewer.sync();
   assert.equal(viewer.inbox.length, 0);
+});
+
+test('部屋へ戻る要求に添えた表示の設定を、受け付けを知らせる前に使う', async (t) => {
+  const context = await startServer(t);
+  const { client, roomId } = await context.createRoom();
+  const viewer = await context.viewer(roomId);
+  await context.disconnect(client);
+  assert.deepEqual(await viewer.next(), { type: 'reactionsEnabled', enabled: false });
+
+  // オフにして戻った場合は、「オン」が一度も届かない
+  const off = await context.broadcaster();
+  off.send({ type: 'joinRoom', roomId, reactionsEnabled: false });
+  assert.equal((await off.next()).reactionsEnabled, false);
+  assert.equal((await context.viewer(roomId)).state.enabled, false);
+  await viewer.sync();
+  assert.deepEqual(viewer.inbox, []);
+
+  // 添えない旧版は、部屋に保存した設定を使う
+  await context.disconnect(off);
+  const old = await context.broadcaster();
+  old.send({ type: 'joinRoom', roomId });
+  assert.equal((await old.next()).reactionsEnabled, false);
+  await viewer.sync();
+  assert.deepEqual(viewer.inbox, []);
+
+  // オンにして戻った場合は、一度だけ知らせる
+  await context.disconnect(old);
+  const on = await context.broadcaster();
+  on.send({ type: 'joinRoom', roomId, reactionsEnabled: true });
+  assert.equal((await on.next()).reactionsEnabled, true);
+  assert.deepEqual(await viewer.next(), { type: 'reactionsEnabled', enabled: true });
+  await viewer.sync();
+  assert.deepEqual(viewer.inbox, []);
+
+  // 以前の接続を置き換える場合も、変わった設定を知らせる
+  const replacing = await context.broadcaster();
+  replacing.send({ type: 'joinRoom', roomId, reactionsEnabled: false });
+  await replacing.next();
+  assert.deepEqual(await viewer.next(), { type: 'reactionsEnabled', enabled: false });
+});
+
+// 指定すると、横向きの端末の切り欠きに映像やチャットが隠れる
+test('視聴者ページは、画面の端まで広げる指定をしない', () => {
+  const read = (file) => fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8');
+  assert.doesNotMatch(read('index.html'), /viewport-fit/);
+  assert.doesNotMatch(read('viewer.css'), /safe-area-inset/);
 });

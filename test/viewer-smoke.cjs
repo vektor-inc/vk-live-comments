@@ -234,6 +234,16 @@ async function createBroadcaster(port) {
     await page.getByRole('button', { name: 'ハートを送る' }).click();
     assert.equal(await page.locator('.float').count(), 0);
     assert.equal(await page.locator('[data-type="heart"]').evaluate(el => el.classList.contains('pressed') && getComputedStyle(el).transform), 'none');
+    // 背景の色に加えて、枠と内側の線でも押したことを示す。寸法は変えない
+    const pressed = await page.locator('[data-type="heart"]').evaluate(el => {
+      const style = getComputedStyle(el);
+      const { width, height } = el.getBoundingClientRect();
+      return { border: style.borderTopColor, shadow: style.boxShadow, width: style.borderTopWidth, size: [width, height] };
+    });
+    assert.equal(pressed.border, 'rgb(17, 102, 74)');
+    assert.match(pressed.shadow, /rgb\(17, 102, 74\).*inset/);
+    assert.equal(pressed.width, '1px');
+    assert.deepEqual(pressed.size, await page.locator('[data-type="clap"]').evaluate(el => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]));
     await page.emulateMedia({ reducedMotion: 'no-preference' });
 
     // キーボードの順は5個のボタンの並びで、Enter と Space で送れる。名前で読み上げられる
@@ -369,10 +379,16 @@ async function createBroadcaster(port) {
     const attempts = sockets;
     await mocked.getByRole('button', { name: '再接続する' }).click();
     await pill(mocked, '切断');
-    await until(async () => (await bandText(mocked)).startsWith('接続できませんでした。ページを再読み込み'));
+    await until(async () => (await bandText(mocked)).startsWith('接続できませんでした。再読み込み'));
     await mocked.clock.runFor(120000);
     assert.equal(sockets, attempts + 1);
     await shot(mocked, 'phone-incompatible');
+
+    // 取り決めが合わない場合のボタンは、ページを読み込み直す
+    await mocked.evaluate(() => { window.beforeReload = true; });
+    await mocked.getByRole('button', { name: 'ページを再読み込み' }).click();
+    await mocked.waitForFunction(() => window.beforeReload === undefined);
+    await until(() => sockets === attempts + 2);
 
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

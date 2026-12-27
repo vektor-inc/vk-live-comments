@@ -415,6 +415,24 @@ async function createViewer(port, roomId) {
     assert.equal(await page.locator('#viewer-url-block').isHidden(), true);
     await page.locator('#relay-connect').click();
     await status('接続中');
+    await page.waitForFunction(() => document.getElementById('viewer-url').value.startsWith('https://live.example.test/r/'));
+
+    // 切断中に配信URL の欄から写した値は、同じ部屋へ戻った時に一度だけ送る
+    const rejoined = await createViewer(port, (await page.locator('#viewer-url').inputValue()).split('/').at(-1));
+    const sentVideos = () => rejoined.messages.filter(m => m.type === 'video').map(m => m.videoId);
+    await until(() => sentVideos().length === 1);
+    await page.locator('#relay-disconnect').click();
+    await status('未接続');
+    await page.locator('#video-url').fill('https://youtu.be/dQw4w9WgXcQ');
+    await page.locator('#video-url').press('Tab');
+    await page.waitForFunction(() => document.getElementById('viewer-video').value === 'https://youtu.be/dQw4w9WgXcQ');
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+    await page.waitForFunction(() => document.getElementById('viewer-video-message').textContent === '視聴者ページに反映しました。');
+    await until(() => sentVideos().length === 2);
+    await wait(500);
+    assert.deepEqual(sentVideos(), ['', 'dQw4w9WgXcQ']);
+    rejoined.socket.close();
 
     // 保存先と違うホストへは、保存した接続キーを送らない
     await page.locator('#relay-disconnect').click();

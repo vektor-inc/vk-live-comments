@@ -137,7 +137,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       return;
     }
     // 同じルームの以前の接続は、後から来た接続に置き換える
-    const previous = rooms.attach(room, socket);
+    const previous = rooms.attach(room, socket, message.reactionsEnabled);
     if (previous) {
       drop(previous, CLOSE.replaced);
     }
@@ -168,6 +168,8 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       rooms.setReactionsEnabled(socket.room, message.enabled);
     } else if (message.type === 'setVideo') {
       rooms.setVideo(socket.room, message.videoId);
+      // 値が同じ場合も、確定した指定を返す
+      send(socket, { type: 'video', videoId: socket.room.videoId });
     }
   }
 
@@ -257,6 +259,8 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       clientAddress: client.address,
       clientAddressFromHeader: client.fromHeader,
       trustFlyClientIp: config.trustFlyClientIp,
+      // joinRoom に表示のオン／オフを添えられることを伝える
+      joinReactionsEnabled: true,
     });
   }
 

@@ -23,7 +23,7 @@
         : { text: ['接続できませんでした。'], retry: true };
     }
     if (phase === 'incompatible') {
-      return { text: ['接続できませんでした。', 'ページを再読み込みしても直らない場合は、', '配信者にお知らせください。'], retry: true };
+      return { text: ['接続できませんでした。', '再読み込みしても直らない場合は、', '配信者にお知らせください。'], retry: true, reload: true };
     }
     if (phase === 'closed') return { text: ['このページでのリアクションの', '受付は終了しました。'] };
     return { text: [] };
@@ -32,18 +32,22 @@
   /**
    * @param {{phase: string, everConnected: boolean, enabled: boolean}} connection 接続の状態。
    * @param {{limited: boolean, notice: boolean}} sender 送信の状態。
-   * @return {Object} pill、band、buttons（ready / off / limited）、line。
+   * @return {Object} pill、band、buttons（ready / off / limited）、line、noticeShown（送信の案内を出しているか）。
    */
   window.viewerState = ({ phase, everConnected, enabled }, { limited, notice }) => {
     let buttons = 'off';
     let line = [];
+    let noticeShown = false;
     // 下の1行は、接続中だけ。上ほど優先する
     if (phase === 'connected') {
       if (!enabled) line = ['いまはリアクションを', '受け付けていません。'];
       else if (limited) line = ['いまは送れません。', '数秒待つと、また送れます。'];
-      else if (notice) line = ['送信しました。', '映像には少し遅れて表示されます。'];
+      else if (notice) {
+        line = ['送信しました。', '映像には少し遅れて表示されます。'];
+        noticeShown = true;
+      }
       if (enabled) buttons = limited ? 'limited' : 'ready';
     }
-    return { pill: PILLS[phase], band: band({ phase, everConnected }), buttons, line };
+    return { pill: PILLS[phase], band: band({ phase, everConnected }), buttons, line, noticeShown };
   };
 })();

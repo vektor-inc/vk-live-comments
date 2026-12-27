@@ -223,7 +223,8 @@ test('直近5.5秒で10回を超える分は受け付けず、いちばん古い
   for (let i = 0; i < 9; i++) assert.equal(t.sender.press('clap'), true);
   assert.equal(t.sender.limited, true);
   assert.equal(t.sender.press('clap'), false);
-  t.clock.advance(4499);
+  // 最初の1回を送った500ms の時点から数える
+  t.clock.advance(4999);
   assert.equal(t.sender.limited, true);
   t.clock.advance(1);
   assert.equal(t.sender.limited, false);
@@ -235,6 +236,7 @@ test('最初に送ったときだけ案内を5秒出す', () => {
   t.sender.press('heart');
   t.clock.advance(500);
   assert.equal(t.sender.notice, true);
+  t.sender.noticeShown(true);
   t.clock.advance(5000);
   assert.equal(t.sender.notice, false);
   t.sender.press('heart');
@@ -256,6 +258,8 @@ test('送れない分は捨てて、後から送らない', () => {
 
 test('状態ごとの表示の名前、帯、ボタン、下の1行', () => {
   const idle = { limited: false, notice: false };
+  assert.equal(viewerState({ phase: 'incompatible', everConnected: true, enabled: true }, idle).band.reload, true);
+  assert.equal(viewerState({ phase: 'failed', everConnected: true, enabled: true }, idle).band.reload, undefined);
   const view = (phase, { everConnected = true, enabled = true, sender = idle } = {}) => {
     const { pill, band, buttons, line } = viewerState({ phase, everConnected, enabled }, sender);
     return [pill.text, band.text.join(''), Boolean(band.retry), buttons, line.join('')];
@@ -274,6 +278,139 @@ test('状態ごとの表示の名前、帯、ボタン、下の1行', () => {
   assert.deepEqual(view('failed'), ['切断', '接続が切れました。リアクションは送れません。', true, 'off', '']);
   assert.deepEqual(view('failed', { everConnected: false }), ['切断', '接続できませんでした。', true, 'off', '']);
   assert.deepEqual(view('incompatible'),
-    ['切断', '接続できませんでした。ページを再読み込みしても直らない場合は、配信者にお知らせください。', true, 'off', '']);
+    ['切断', '接続できませんでした。再読み込みしても直らない場合は、配信者にお知らせください。', true, 'off', '']);
   assert.deepEqual(view('closed'), ['配信終了', 'このページでのリアクションの受付は終了しました。', false, 'off', '']);
+});
+
+test('回線が切れた状態で開くと、戻るまで試行せず、戻ったら接続する', () => {
+  const t = setup({ online: false });
+  assert.equal(t.connection.phase, 'reconnecting');
+  t.clock.advance(310 * SECOND);
+  assert.equal(t.sockets.length, 0);
+  assert.equal(t.connection.retries, 0);
+  t.connection.setOnline();
+  assert.equal(t.sockets.length, 1);
+  t.succeed();
+  assert.equal(t.connection.phase, 'connected');
+});
+
+test('接続中に回線が切れたら送らず、切れている間は再試行を使わない', () => {
+  const t = setup();
+  t.succeed();
+  t.connection.setOffline();
+  assert.equal(t.connection.phase, 'reconnecting');
+  assert.equal(t.sockets[0].closed, true);
+  assert.equal(t.connection.send({ type: 'reaction', counts: { heart: 1 } }), false);
+  assert.deepEqual(t.sockets[0].sent, []);
+  t.sockets[0].drop();
+  t.clock.advance(310 * SECOND);
+  assert.equal(t.sockets.length, 1);
+  assert.equal(t.connection.retries, 0);
+  t.connection.setOnline();
+  assert.equal(t.sockets.length, 2);
+});
+
+test('回数を使い切る直前に回線が切れても、戻ったら1回は試す', () => {
+  const t = setup();
+  for (let i = 0; i < 10; i++) {
+    t.last().drop();
+    t.nextAttempt();
+  }
+  t.connection.setOffline();
+  t.connection.setOnline();
+  assert.equal(t.connection.phase, 'reconnecting');
+  assert.equal(t.sockets.length, 12);
+});
+
+test('打ち切りのタイマーが遅れても、10秒を過ぎた応答では成功にしない', () => {
+  for (const [delay, phase] of [[9999, 'connected'], [10000, 'reconnecting'], [10001, 'reconnecting']]) {
+    // 最初の接続、自動の再試行、利用者の再接続で同じ
+    for (const prepare of [
+      () => {},
+      (t) => { t.last().drop(); t.nextAttempt(); },
+      (t) => { t.last().drop(4400); t.connection.reconnect(); },
+    ]) {
+      const t = setup();
+      prepare(t);
+      t.clock.stall(delay);
+      t.succeed();
+      assert.equal(t.connection.phase, phase, `${delay}ms`);
+    }
+  }
+});
+
+// 中継サーバーの制限と同じ数え方。直近5秒に受けた数が10を超える分は捨てる
+test('まとめ送信が遅れても、実際に送った時刻から5.5秒は次を受け付けない', () => {
+  const t = senderSetup();
+  for (let i = 0; i < 10; i++) t.sender.press('heart');
+  t.clock.stall(1200);
+  t.clock.advance(0);
+  assert.equal(t.sent.length, 1);
+  t.clock.advance(4300);
+  assert.equal(t.sender.press('heart'), false);
+  assert.equal(t.sender.limited, true);
+  t.clock.advance(1199);
+  assert.equal(t.sender.limited, true);
+  t.clock.advance(1);
+  assert.equal(t.sender.limited, false);
+  assert.equal(t.sender.press('heart'), true);
+});
+
+test('送る前に捨てた分は、連打制限に数えない', () => {
+  for (const operate of [
+    (t) => t.sender.discard(),
+    // 送れなかった場合
+    (t) => { t.accept(false); t.clock.advance(500); t.accept(true); },
+  ]) {
+    let accept = true;
+    const clock = createFakeClock();
+    const sender = new ReactionSender({ clock, send: () => accept });
+    const t = { sender, clock, accept: (value) => { accept = value; } };
+    for (let i = 0; i < 10; i++) sender.press('heart');
+    assert.equal(sender.limited, true);
+    operate(t);
+    assert.equal(sender.limited, false);
+    for (let i = 0; i < 10; i++) assert.equal(sender.press('clap'), true);
+  }
+});
+
+test('最初から連打しても、制限が解けた後に送信の案内を一度だけ読める', () => {
+  const clock = createFakeClock();
+  const lines = [];
+  // main.js と同じく、画面に出したかを送信側へ返す
+  const render = () => {
+    const screen = viewerState({ phase: 'connected', everConnected: true, enabled: true }, sender);
+    lines.push(screen.line.join(''));
+    sender.noticeShown(screen.noticeShown);
+  };
+  const sender = new ReactionSender({ clock, send: () => true, onChange: render });
+  const current = () => viewerState({ phase: 'connected', everConnected: true, enabled: true }, sender).line.join('');
+  const notice = '送信しました。映像には少し遅れて表示されます。';
+  for (let i = 0; i < 10; i++) sender.press('heart');
+  clock.advance(500);
+  assert.equal(current(), 'いまは送れません。数秒待つと、また送れます。');
+  clock.advance(5500);
+  assert.equal(current(), notice);
+  clock.advance(4999);
+  assert.equal(current(), notice);
+  clock.advance(1);
+  assert.equal(current(), '');
+  sender.press('heart');
+  clock.advance(500);
+  assert.equal(current(), '');
+});
+
+test('案内が出てすぐ別の文に隠れた場合は、次に出た時点から5秒数える', () => {
+  const t = senderSetup();
+  t.sender.press('heart');
+  t.clock.advance(500);
+  t.sender.noticeShown(true);
+  t.clock.advance(200);
+  t.sender.noticeShown(false);
+  t.clock.advance(60 * SECOND);
+  assert.equal(t.sender.notice, true);
+  t.sender.noticeShown(true);
+  t.sender.noticeShown(true);
+  t.clock.advance(5000);
+  assert.equal(t.sender.notice, false);
 });

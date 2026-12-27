@@ -28,9 +28,11 @@
       announceTimers[id] = setTimeout(() => { $(id).textContent = ''; }, ANNOUNCE_MS);
     }
 
-    function writeBand({ text, retry = false }) {
+    function writeBand({ text, retry = false, reload = false }) {
       $('band-text').replaceChildren(...phrases(text));
       $('retry').hidden = !retry;
+      // 取り決めが合わない場合は、接続し直すだけでは直らないためページを読み込み直す
+      $('retry').textContent = reload ? 'ページを再読み込み' : '再接続する';
       $('band').classList.toggle('filled', text.length > 0);
     }
 

@@ -67,14 +67,20 @@
       if (!this.offline) this.resume();
     }
 
+    // 回線が切れたら、接続と待機を捨てる。戻るまで試行しない
     setOffline() {
       this.offline = true;
       this.interruptions++;
+      if (this.stopped) return;
+      this.discard();
+      this.update('reconnecting');
     }
 
     setOnline() {
       if (!this.offline) return;
       this.offline = false;
+      // 回数を使い切る直前に回線が切れた場合も、戻ったら1回は試す
+      this.retries = Math.min(this.retries, MAX_RETRIES - 1);
       this.resume();
     }
 
@@ -124,6 +130,10 @@
     }
 
     open() {
+      if (this.offline) {
+        this.update('reconnecting');
+        return;
+      }
       const { generation } = this;
       const current = () => generation === this.generation;
       let socket;
@@ -135,6 +145,7 @@
       }
       this.socket = socket;
       this.live = false;
+      this.attemptDeadline = this.clock.now() + CONNECT_TIMEOUT_MS;
       this.setTimer('attempt', CONNECT_TIMEOUT_MS, () => this.lost());
       socket.addEventListener('message', (event) => {
         if (current()) this.receive(event.data);
@@ -151,6 +162,11 @@
     // 切れた、または試行に失敗した。上限内なら次の試行を予約する
     lost({ immediately = false } = {}) {
       this.discard();
+      // 回線が切れている間は、再試行を予約も加算もしない。戻ったら setOnline() が接続する
+      if (this.offline) {
+        this.update('reconnecting');
+        return;
+      }
       if (this.retries >= MAX_RETRIES) {
         this.end('failed');
         return;
@@ -181,6 +197,11 @@
         return;
       }
       if (message?.type === 'reactionsEnabled' && typeof message.enabled === 'boolean') {
+        // 打ち切りのタイマーが遅れていても、期限を過ぎた応答では成功にしない
+        if (!this.live && this.clock.now() >= this.attemptDeadline) {
+          this.lost();
+          return;
+        }
         this.enabled = message.enabled;
         // 最初の受け付け状態が届いた時点で、接続の成功とする
         if (this.live) this.update();
@@ -215,7 +236,7 @@
      * @return {boolean} 送った場合は true。
      */
     send(message) {
-      if (this.phase !== 'connected' || this.socket?.readyState !== 1) return false;
+      if (this.offline || this.phase !== 'connected' || this.socket?.readyState !== 1) return false;
       this.socket.send(JSON.stringify(message));
       return true;
     }

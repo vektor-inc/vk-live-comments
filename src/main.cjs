@@ -279,14 +279,15 @@ handle('viewer-video-parse', value => {
   catch { return { ok: false }; }
 });
 // 視聴者ページに映す動画を指定する。空欄は指定の解除
-handle('viewer-video', value => {
+handle('viewer-video', async value => {
   if (typeof value !== 'string') return { ok: false };
   let videoId = '';
   if (value.trim()) {
     try { videoId = videoIdFrom(value); }
     catch { return { ok: false, invalid: true }; }
   }
-  return relay.setVideo(videoId) ? { ok: true, videoId } : { ok: false };
+  // 中継サーバーが反映を返すまで待つ
+  return await relay.setVideo(videoId) ? { ok: true, videoId } : { ok: false };
 });
 // コピーする値はレンダラーから受け取らず、検証済みの公開 URL だけを使う
 handle('relay-copy-url', () => {

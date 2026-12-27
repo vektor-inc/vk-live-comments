@@ -14,6 +14,10 @@ const BROADCASTER_MESSAGES = {
   setReactionsEnabled: { enabled: 'boolean' },
   setVideo: { videoId: 'string' },
 };
+// 省略できる項目。joinRoom の表示のオン／オフは、旧版の Mac アプリは送らない
+const OPTIONAL_FIELDS = {
+  joinRoom: { reactionsEnabled: 'boolean' },
+};
 
 /**
  * 受信した内容を JSON のオブジェクトとして読む。
@@ -60,8 +64,10 @@ function parseBroadcasterMessage(data) {
     return null;
   }
   const fields = BROADCASTER_MESSAGES[message.type];
-  const valid = hasExactKeys(message, ['type', ...Object.keys(fields)])
-    && Object.entries(fields).every(([name, type]) => typeof message[name] === type)
+  const optional = Object.entries(OPTIONAL_FIELDS[message.type] ?? {}).filter(([name]) => Object.hasOwn(message, name));
+  const expected = [...Object.entries(fields), ...optional];
+  const valid = hasExactKeys(message, ['type', ...expected.map(([name]) => name)])
+    && expected.every(([name, type]) => typeof message[name] === type)
     && (message.type !== 'setVideo' || VIDEO_ID.test(message.videoId));
   return valid ? message : null;
 }
