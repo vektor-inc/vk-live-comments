@@ -15,9 +15,15 @@
     // さかのぼって読んでいる間に届いた、まだ見ていないコメント
     const unseen = new Set();
     let stick = true;
+    // 最後に位置を合わせた時の、一覧の高さ
+    let height = 0;
 
     const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < BOTTOM_GAP;
     const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+    // 高さが変わった直後のスクロールの通知では、最下部から離れたと判定しない
+    const onScroll = () => {
+      if (!stick || scroller.clientHeight === height) follow();
+    };
 
     function updateButton() {
       const count = unseen.size;
@@ -72,7 +78,8 @@
 
     // 一覧を変える。さかのぼって読んでいる間は、読んでいるコメントの画面上の位置を保つ
     function keepPosition(change) {
-      const bottom = atBottom();
+      // コメントが無い間は、空の状態の文が欄からあふれていても、最下部を見ているとみなす
+      const bottom = !items.size || atBottom();
       const top = scroller.scrollTop;
       const visible = bottom ? [] : [...list.children]
         .filter((element) => element.offsetTop + element.offsetHeight > top)
@@ -92,10 +99,11 @@
       unseen.delete(id);
     }
 
-    scroller.addEventListener('scroll', follow);
+    scroller.addEventListener('scroll', onScroll);
     // 画面の向きや帯の表示で高さが変わっても、最下部を見ていた場合は最下部のままにする
     new ResizeObserver(() => {
       // コメントが無い間の文は、収まらない場合も先頭から見せる
+      height = scroller.clientHeight;
       if (stick && items.size) toBottom();
     }).observe(scroller);
     button.addEventListener('click', () => {

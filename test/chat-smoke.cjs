@@ -181,6 +181,79 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
     assert.equal(await items.count(), 42);
     await shot('phone-ended');
 
+    // 帯が出た状態でコメントがあっても、低い画面の最初の画面にリアクションボタンが収まる
+    const history = Array.from({ length: 50 }, (_, i) => ({ id: `s${i}`, name: `視聴者 ${i}`, text: `コメント ${i} 本文が少し長めの行です`, avatar: '', by: 'k', at: i }));
+    for (const size of [{ width: 320, height: 568 }, { width: 375, height: 550 }, { width: 568, height: 320 }, { width: 667, height: 375 }]) {
+      for (const status of ['quota', 'unavailable', 'error']) {
+        const label = `${status} ${size.width}x${size.height}`;
+        const small = await browser.newContext({ viewport: size });
+        await small.route(target => new URL(target).origin !== origin, route => route.abort());
+        const view = await small.newPage();
+        view.on('pageerror', error => errors.push(error.message));
+        let socket;
+        await view.routeWebSocket(/\/ws\/rooms\//, mocked => { socket = mocked; });
+        await view.goto(`${origin}/r/${roomId}`);
+        await until(() => socket, label);
+        const deliver = message => socket.send(JSON.stringify(message));
+        deliver({ type: 'reactionsEnabled', enabled: true });
+        deliver({ type: 'video', videoId: VIDEO });
+        deliver({ type: 'chatStatus', status });
+        deliver({ type: 'chat', videoId: VIDEO, reset: true, items: [] });
+        // 空の状態の文が欄からあふれた後で、直近の一覧が届く
+        await until(async () => await view.locator('#chat-empty').textContent() !== '', label);
+        deliver({ type: 'chat', videoId: VIDEO, items: history });
+        const list = view.locator('#chat-scroll');
+        await until(async () => await view.locator('.chat-item').count() === 50, label);
+        await until(async () => await list.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight <= 2), `${label} 最下部`);
+        await wait(100);
+        assert.equal(await view.locator('#chat-new').isHidden(), true, label);
+        assert.notEqual(await view.locator('#band-text').textContent(), '', label);
+        const bottom = await view.locator('#buttons').evaluate(el => el.getBoundingClientRect().bottom);
+        assert.ok(bottom <= size.height, `${label}: ${bottom}`);
+        assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, label);
+        await view.screenshot({ path: path.join(output, `chat-band-${status}-${size.width}x${size.height}.png`) });
+
+        // さかのぼっている間に届くと、ボタンを画面の中に出せる
+        await list.evaluate(el => { el.scrollTop = 0; });
+        await wait(100);
+        deliver({ type: 'chat', videoId: VIDEO, items: [{ ...history[0], id: 'later', at: 100 }] });
+        const newer = view.locator('#chat-new');
+        await until(async () => await newer.isVisible(), label);
+        // ページとチャット列をスクロールすれば、固定したボタンの裏に隠れず、帯・一覧・ボタンが読める
+        const reachable = locator => locator.evaluate(el => {
+          el.scrollIntoView({ block: 'center' });
+          const box = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        });
+        for (const target of [view.locator('#band-text'), view.locator('.chat-item').first(), newer]) {
+          assert.equal(await reachable(target), true, `${label} ${await target.getAttribute('id')}`);
+        }
+        await view.screenshot({ path: path.join(output, `chat-band-new-${status}-${size.width}x${size.height}.png`) });
+        await small.close();
+      }
+    }
+
+    // 文字を 200% にした場合と、PC の幅
+    for (const [name, size, scale] of [['text200-phone', PHONE, '200%'], ['text200-pc', { width: 1280, height: 800 }, '200%'], ['pc-band', { width: 1280, height: 800 }, '100%']]) {
+      const wide = await browser.newContext({ viewport: size });
+      await wide.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await wide.newPage();
+      let socket;
+      await view.routeWebSocket(/\/ws\/rooms\//, mocked => { socket = mocked; });
+      await view.goto(`${origin}/r/${roomId}`);
+      await until(() => socket, name);
+      await view.evaluate(value => { document.documentElement.style.fontSize = value; }, scale);
+      for (const message of [{ type: 'reactionsEnabled', enabled: true }, { type: 'video', videoId: VIDEO }, { type: 'chatStatus', status: 'quota' }, { type: 'chat', videoId: VIDEO, items: history }]) socket.send(JSON.stringify(message));
+      await until(async () => await view.locator('.chat-item').count() === 50, name);
+      assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, name);
+      await view.locator('#buttons').scrollIntoViewIfNeeded();
+      const buttonBox = await view.locator('#buttons').boundingBox();
+      assert.ok(buttonBox.y >= 0 && buttonBox.y < size.height, `${name}: ${buttonBox.y}`);
+      await view.evaluate(() => window.scrollTo(0, 0));
+      await view.screenshot({ path: path.join(output, `chat-${name}.png`), fullPage: true });
+      await wide.close();
+    }
+
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     console.log('chat smoke: OK');
