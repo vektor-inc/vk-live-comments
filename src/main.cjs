@@ -24,7 +24,7 @@ const preferencesFile = path.join(app.getPath('userData'), 'preferences.json');
 const relayKey = new RelayKey(path.join(app.getPath('userData'), 'relay-connection.enc'), safeStorage);
 const relayOptions = relayUrlOptions(process.argv);
 let reactionsEnabled = loadReactionsEnabled(preferencesFile);
-let stopWatchingInterruptions;
+let interruptions;
 let outputMode = loadOutputMode(preferencesFile);
 let accentColor = loadColor(preferencesFile);
 let entranceEffect = loadEffect(preferencesFile);
@@ -99,7 +99,7 @@ const relay = new RelayClient({
   onReactions: showReactions,
   reactionsEnabled,
 });
-const relayConnection = new RelayConnection({ client: relay, store: relayKey, urlOptions: relayOptions, onChange: publish });
+const relayConnection = new RelayConnection({ client: relay, store: relayKey, urlOptions: relayOptions, onChange: publish, beforeConnect: () => interruptions?.check() });
 
 function hideOutputs() {
   streamSuppressed = true;
@@ -147,7 +147,7 @@ async function createWindows() {
   ]));
   globalShortcut.register('CommandOrControl+Shift+Backspace', hideOutputs);
   for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(name, () => { placeOverlay(); publish(); });
-  stopWatchingInterruptions = watchRelayInterruptions({ powerMonitor, net, client: relay });
+  interruptions = watchRelayInterruptions({ powerMonitor, net, client: relay });
 }
 
 function handle(channel, action) {
@@ -281,4 +281,4 @@ handle('relay-copy-url', () => {
 
 app.whenReady().then(createWindows);
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { quitting = true; clearTimeout(streamTimer); playback.dispose(); youtube.disconnect(); stopWatchingInterruptions?.(); relay.disconnect(); globalShortcut.unregisterAll(); });
+app.on('will-quit', () => { quitting = true; clearTimeout(streamTimer); playback.dispose(); youtube.disconnect(); interruptions?.stop(); relay.disconnect(); globalShortcut.unregisterAll(); });

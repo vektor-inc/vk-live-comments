@@ -8,7 +8,7 @@ const ONLINE_CHECK_MS = 3000;
  * @param {Object} options.net isOnline() を持つ。
  * @param {Object} options.client suspend(理由) と resume(理由) を持つ。
  * @param {Object} [options.timers] setInterval と clearInterval。
- * @return {Function} 監視をやめる。
+ * @return {{check: Function, stop: Function}} 回線の状態を今すぐ伝える関数と、監視をやめる関数。
  */
 function watchRelayInterruptions({ powerMonitor, net, client, timers = { setInterval, clearInterval } }) {
   let online = true;
@@ -26,7 +26,7 @@ function watchRelayInterruptions({ powerMonitor, net, client, timers = { setInte
   });
   checkOnline();
   const timer = timers.setInterval(checkOnline, ONLINE_CHECK_MS);
-  return () => timers.clearInterval(timer);
+  return { check: checkOnline, stop: () => timers.clearInterval(timer) };
 }
 
 module.exports = { watchRelayInterruptions };

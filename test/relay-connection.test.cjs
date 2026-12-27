@@ -6,6 +6,7 @@ const os = require('node:os');
 const { RelayClient } = require('../src/relay-client.cjs');
 const { RelayConnection } = require('../src/relay-connection.cjs');
 const { RelayKey } = require('../src/relay-key.cjs');
+const { watchRelayInterruptions } = require('../src/relay-interruptions.cjs');
 
 const OLD_KEY = 'dummy-broadcaster-key-for-unit-test-old1';
 const NEW_KEY = 'dummy-broadcaster-key-for-unit-test-new1';
@@ -65,7 +66,13 @@ async function setup(t) {
     onStatus: status => connection.statusChanged(status.phase),
   });
   const store = new RelayKey(file, encryption);
-  const connection = new RelayConnection({ client, store, urlOptions: {} });
+  const net = { online: true, isOnline() { return this.online; } };
+  let poll;
+  const watcher = watchRelayInterruptions({
+    powerMonitor: { on() {} }, net, client,
+    timers: { setInterval: callback => { poll = callback; return 1; }, clearInterval() {} },
+  });
+  const connection = new RelayConnection({ client, store, urlOptions: {}, beforeConnect: watcher.check });
   // 保存してある組が、次の起動で使えることを確かめる
   const assertSaved = async (url, key) => {
     const reopened = new RelayKey(file, createEncryption());
@@ -73,7 +80,7 @@ async function setup(t) {
     assert.equal(await reopened.load(url), key);
   };
   const socket = async count => { await until(() => sockets.length === count); return sockets.at(-1); };
-  return { connection, client, encryption, sockets, socket, assertSaved };
+  return { connection, client, encryption, sockets, socket, assertSaved, net, poll: () => poll() };
 }
 
 test('認証できるまで保存せず、認証できたら接続先とキーを一組で保存する', async t => {
@@ -171,4 +178,34 @@ test('保存したキーで接続先の書き方だけを変えた場合も、�
   socket.authenticate();
   assert.equal((await result).ok, true);
   assert.equal(s.connection.url, 'wss://old.example.test');
+});
+
+test('回線の変化を検知する前に始めた手動の接続は、後の検知で捨てない', async t => {
+  const orders = {
+    'オフライン化 → 接続 → 監視 → オンライン': ['offline', 'connect', 'poll', 'online', 'poll'],
+    'オフライン化 → 監視 → 接続 → オンライン': ['offline', 'poll', 'connect', 'online', 'poll'],
+    'オフライン化 → 監視 → オンライン → 接続 → 監視': ['offline', 'poll', 'online', 'connect', 'poll'],
+  };
+  for (const [name, order] of Object.entries(orders)) {
+    const s = await setup(t);
+    // 中断の前に使っていた接続
+    const previous = s.connection.connect({ url: OLD_URL, key: '' });
+    (await s.socket(1)).authenticate();
+    await previous;
+    s.connection.disconnect();
+
+    let result;
+    for (const event of order) {
+      if (event === 'offline') s.net.online = false;
+      else if (event === 'online') s.net.online = true;
+      else if (event === 'poll') s.poll();
+      else {
+        result = s.connection.connect({ url: OLD_URL, key: '' });
+        await s.socket(2);
+      }
+    }
+    assert.equal(s.sockets.length, 2, name);
+    s.sockets[1].authenticate();
+    assert.equal((await result).ok, true, name);
+  }
 });

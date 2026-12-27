@@ -13,9 +13,10 @@ class RelayConnection {
    * @param {Object} options.store RelayKey。
    * @param {Object} options.urlOptions parseRelayUrl に渡す指定。
    * @param {Function} [options.onChange] 保存した接続先や失敗の文が変わったときに呼ぶ。
+   * @param {Function} [options.beforeConnect] 接続を始める直前に、回線の状態を接続へ伝える。
    */
-  constructor({ client, store, urlOptions, onChange = () => {} }) {
-    Object.assign(this, { client, store, urlOptions, onChange });
+  constructor({ client, store, urlOptions, onChange = () => {}, beforeConnect = () => {} }) {
+    Object.assign(this, { client, store, urlOptions, onChange, beforeConnect });
     const saved = parseRelayUrl(store.savedUrl(), urlOptions);
     this.url = saved?.url || '';
     // 画面の案内に使う、接続キーの保存先。送ってよいかは接続のたびに暗号化した中身で判定する
@@ -59,6 +60,8 @@ class RelayConnection {
       // 保存したキーは、保存したときの中継サーバーにだけ送る
       const key = enteredKey || await this.store.load(target.origin);
       if (!current()) return cancelled;
+      // 監視の間隔の間に起きた変化を、この接続より前の中断として扱う
+      this.beforeConnect();
       const authenticated = await this.client.connect({ endpoint: target.endpoint, key });
       if (!current()) return cancelled;
       // 失敗の理由は接続の状態が表示している

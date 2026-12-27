@@ -8,13 +8,13 @@ function setup({ online = true } = {}) {
   const calls = [];
   let poll;
   const net = { online, isOnline() { return this.online; } };
-  const stop = watchRelayInterruptions({
+  const watcher = watchRelayInterruptions({
     powerMonitor,
     net,
     client: { suspend: reason => calls.push(`suspend:${reason}`), resume: reason => calls.push(`resume:${reason}`) },
     timers: { setInterval: callback => { poll = callback; return 1; }, clearInterval: () => { poll = null; } },
   });
-  return { powerMonitor, net, calls, poll: () => poll?.(), stop };
+  return { powerMonitor, net, calls, poll: () => poll?.(), ...watcher };
 }
 
 test('スリープとオフラインを、別々の理由で伝える', () => {
@@ -39,6 +39,14 @@ test('スリープから復帰した時にオフラインなら、復帰より�
   t.net.online = false;
   t.powerMonitor.emit('resume');
   assert.deepEqual(t.calls, ['suspend:sleeping', 'suspend:offline', 'resume:sleeping']);
+});
+
+test('監視の間隔を待たずに、回線の状態を伝えられる', () => {
+  const t = setup();
+  t.net.online = false;
+  t.check();
+  t.poll();
+  assert.deepEqual(t.calls, ['suspend:offline']);
 });
 
 test('オフラインで起動した場合も、回線が戻ったことを伝える', () => {
