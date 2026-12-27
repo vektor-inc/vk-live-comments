@@ -7,6 +7,7 @@
     document.getElementById('load-error').hidden = false;
     // 「接続しています…」のままの画面は出さない
     document.getElementById('app').hidden = true;
+    document.getElementById('boot-note')?.remove();
   }
 
   // 読み込みの失敗は伝播しないため、取り込みの段階で受ける

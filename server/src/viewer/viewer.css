@@ -599,6 +599,31 @@ h2 {
   text-align: center;
 }
 
+/* スクリプトが動くと消える案内。このスタイルを読めなかった場合は、本文の先頭にそのまま出る。
+   読めた場合は、配置を動かさず、しばらく残ったときだけ見せる */
+.boot-note {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: .875rem;
+  text-align: center;
+  visibility: hidden;
+  animation: boot-note 0s 5s forwards;
+}
+
+@keyframes boot-note {
+  to {
+    visibility: visible;
+  }
+}
+
 /* 詳細度が同じ display の指定より後に置くこと */
 [hidden] {
   display: none;

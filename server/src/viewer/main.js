@@ -100,4 +100,6 @@
 
   connection.start({ online: navigator.onLine });
   render();
+  // スクリプトが動いたため、読み込み直しの案内は要らない
+  document.getElementById('boot-note')?.remove();
 })();

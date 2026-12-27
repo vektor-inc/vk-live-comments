@@ -466,6 +466,7 @@ async function createBroadcaster(port) {
       } else {
         await view.locator('#load-error').waitFor({ state: 'visible' });
         assert.equal(await view.locator('#app').isHidden(), true);
+        assert.equal(await view.locator('#boot-note').count(), 0);
         await shot(view, 'phone-load-error');
       }
       await wait(1000);
@@ -473,6 +474,57 @@ async function createBroadcaster(port) {
       assert.equal(documents, 2, kind);
       assert.deepEqual(blocked, []);
       await stale.close();
+    }
+
+    // この版より前の HTML（main の視聴者ページ）から切り替える。版の無い URL を読むため、読み込み直して今の版になる
+    const previous = await fs.readFile(path.join(__dirname, '../server/test/fixtures/viewer-previous.html'), 'utf8');
+    const scripts = ['connection.js', 'sender.js', 'view-state.js', 'view.js', 'main.js'];
+    const cases = {
+      'どれもキャッシュに無い': [],
+      // 前の版の main.js だけが残っている（ほかが無いまま動くと失敗する）
+      'main.js だけがキャッシュにある': ['main.js'],
+      'main.js だけがキャッシュに無い': scripts.slice(0, -1),
+      '読み込み直しても前の版の HTML が返る': [],
+    };
+    for (const [label, cached] of Object.entries(cases)) {
+      const context = await browser.newContext({ viewport: PHONE });
+      await context.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await context.newPage();
+      const again = label === '読み込み直しても前の版の HTML が返る';
+      let documents = 0;
+      await view.route(/\/r\//, route => {
+        documents += 1;
+        return documents === 1 || again ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: previous }) : route.continue();
+      });
+      for (const name of cached) {
+        await view.route(`**/assets/${name}`, route => route.fulfill({ contentType: 'text/javascript', body: name === 'main.js' ? 'window.createViewerView();' : '' }));
+      }
+      const room = await (await createBroadcaster(port)).room({ type: 'createRoom' });
+      await view.goto(`${origin}/r/${room.roomId}`);
+      await until(() => documents === 2, label);
+      if (!again) {
+        await pill(view, '接続中');
+        assert.equal(await view.locator('#boot-note').count(), 0, label);
+      }
+      await wait(1000);
+      assert.equal(documents, 2, label);
+      await context.close();
+    }
+
+    // 前の版へ戻した直後は、今の版の HTML が読む資産がどれも無い。最初の HTML の案内がそのまま出る。
+    // スタイルだけを読めた場合は、しばらく残ったときに出る
+    for (const [label, missing] of [['資産がどれも無い', /\/assets\//], ['スクリプトがどれも無い', /\/assets\/.*\.js$/]]) {
+      const context = await browser.newContext({ viewport: PHONE });
+      await context.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await context.newPage();
+      await view.route(missing, route => route.fulfill({ status: 404, body: '' }));
+      const room = await (await createBroadcaster(port)).room({ type: 'createRoom' });
+      await view.goto(`${origin}/r/${room.roomId}`);
+      const note = view.getByText('表示が変わらないときは、ページを読み込み直してください。');
+      if (label === 'スクリプトがどれも無い') assert.equal(await note.isVisible(), false, label);
+      await note.waitFor({ state: 'visible', timeout: 10000 });
+      await shot(view, label === '資産がどれも無い' ? 'phone-boot-note-unstyled' : 'phone-boot-note');
+      await context.close();
     }
 
     assert.deepEqual(errors, []);

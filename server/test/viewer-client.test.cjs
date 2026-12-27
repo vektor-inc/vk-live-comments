@@ -503,6 +503,7 @@ function createPage({ hidden = false, online = true } = {}) {
     replaceChildren(...children) { this.textContent = children.map((child) => child.textContent).join(''); },
     querySelector: () => null,
     append: (child) => { frames.push(child); },
+    remove() { this.removed = true; },
   });
   const document = Object.assign(new EventTarget(), { hidden, getElementById: element, createElement: () => ({ textContent: '' }) });
   const navigator = { onLine: online };

@@ -12,6 +12,8 @@ const TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
+// 前の版のページが、版の無い URL で読むスクリプト
+const PREVIOUS_SCRIPTS = ['connection.js', 'sender.js', 'view-state.js', 'view.js', 'main.js'];
 // 配信する資産はこの一覧だけ
 const ASSETS = [
   'viewer.css',
@@ -69,6 +71,9 @@ function createViewerPage(allowedOrigin) {
   const page = load(Buffer.from(html), 'index.html', 'no-store');
   const assets = new Map(files.map(([file, body]) => [`${prefix}${file}`, load(body, file, 'public, max-age=300')]));
   assets.set(guard, load(read('guard.js'), 'guard.js', 'no-store'));
+  // 版の無い URL を読む前の版のページには、読み込み直すスクリプトを返す。どれか1つを取得すれば読み直せる
+  const reload = load(read('reload.js'), 'reload.js', 'no-store');
+  for (const file of PREVIOUS_SCRIPTS) assets.set(`/assets/${file}`, reload);
 
   return {
     handle(request, response) {

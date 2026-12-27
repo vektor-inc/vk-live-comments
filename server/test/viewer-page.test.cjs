@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 const { ORIGIN, rejectedStatus, startServer } = require('./helpers.cjs');
 const { REACTIONS } = require('../src/protocol.cjs');
 
@@ -109,7 +110,7 @@ test('資産の URL には内容から作る版が入り、版の無い URL は�
     digest.update(`${name}\0${file.length}\0`).update(file);
   }
   assert.equal(version, digest.digest('hex').slice(0, 16));
-  for (const name of ['main.js', 'view.js', 'view-state.js', 'viewer.css']) {
+  for (const name of ['chat-list.js', 'viewer.css', 'reactions/heart.svg']) {
     assert.equal((await get(context.base, `/assets/${name}`)).status, 404, name);
   }
 });
@@ -270,4 +271,33 @@ test('視聴者ページは、画面の端まで広げる指定をしない', ()
   const read = (file) => fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8');
   assert.doesNotMatch(read('index.html'), /viewport-fit/);
   assert.doesNotMatch(read('viewer.css'), /safe-area-inset/);
+});
+
+test('前の版のページが版の無い URL で読むスクリプトには、読み込み直すスクリプトを返す', async (t) => {
+  const context = await startServer(t);
+  // main の視聴者ページの HTML（この版より前に配ったもの）
+  const previous = fs.readFileSync(path.join(__dirname, 'fixtures/viewer-previous.html'), 'utf8');
+  const scripts = [...previous.matchAll(/<script src="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(scripts.length, 5);
+  for (const url of scripts) {
+    const response = await get(context.base, url);
+    assert.equal(response.status, 200, url);
+    assert.equal(response.headers['cache-control'], 'no-store', url);
+    assert.match(response.headers['content-type'], /^text\/javascript/, url);
+    assert.equal(response.body, fs.readFileSync(path.join(__dirname, '../src/viewer/reload.js'), 'utf8'), url);
+  }
+});
+
+test('前の版のページの読み込み直しは一度だけで、記録できない場合はしない', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/viewer/reload.js'), 'utf8');
+  const run = (sessionStorage) => {
+    let reloads = 0;
+    const context = vm.createContext({ sessionStorage, location: { reload: () => { reloads += 1; } } });
+    // 前の版のページは、5つの URL から同じスクリプトを読む
+    for (let i = 0; i < 5; i += 1) vm.runInContext(source, context);
+    return reloads;
+  };
+  const stored = new Map();
+  assert.equal(run({ getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) }), 1);
+  assert.equal(run({ getItem: () => null, setItem: () => { throw new Error('blocked'); } }), 0);
 });
