@@ -122,7 +122,7 @@ async function createBroadcaster(port) {
     const regions = await page.locator('[role="status"], [role="alert"], [aria-live]').evaluateAll(list => list.map(el => ({
       id: el.id, mixed: el.querySelectorAll('button, [role="status"], [role="alert"], [aria-live]').length,
     })));
-    assert.deepEqual(regions, ['band-text', 'band-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
+    assert.deepEqual(regions, ['band-text', 'band-announce', 'chat-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
     assert.equal(await page.locator('#retry').evaluate(el => el.closest('[role="status"], [role="alert"], [aria-live]')), null);
 
     // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
@@ -272,12 +272,13 @@ async function createBroadcaster(port) {
     await page.reload();
     await pill(page, '受信中');
     const focused = [];
-    for (let i = 0; i < 8 && focused.length < 5; i++) {
+    for (let i = 0; i < 9 && focused.length < 6; i++) {
       await page.keyboard.press('Tab');
       const name = await page.evaluate(() => document.activeElement.getAttribute('aria-label'));
       if (name) focused.push(name);
     }
-    assert.deepEqual(focused, names);
+    // コメント一覧はキーボードでスクロールできるため、ボタンの前に止まる
+    assert.deepEqual(focused, ['コメント一覧', ...names]);
     assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
     const before = broadcaster.reactions().length;
     await page.keyboard.press('Enter');
@@ -313,7 +314,7 @@ async function createBroadcaster(port) {
     // 受付の終了。ボタンは押せないまま残し、映像も消さない
     back.send({ type: 'endRoom' });
     await pill(page, '配信終了');
-    assert.equal(await bandText(page), 'このページでのリアクションの受付は終了しました。');
+    assert.equal(await bandText(page), '配信は終了しました。コメントとリアクションの受付も終了しています。');
     assert.equal(await page.locator('#retry').isHidden(), true);
     assert.equal(await buttons(page).count(), 5);
     assert.deepEqual(await disabled(page), all('true'));
@@ -403,7 +404,7 @@ async function createBroadcaster(port) {
     await pill(mocked, '再接続中');
     assert.equal(await mocked.locator('#band-announce').textContent(), '');
     await runUntil('切断');
-    assert.equal(await bandText(mocked), '接続が切れました。リアクションは送れません。');
+    assert.equal(await bandText(mocked), '接続が切れました。新しいコメントは表示されず、リアクションも送れません。');
 
     // 内容の食い違いによる切断は、再接続せずに案内する
     mode = 'incompatible';

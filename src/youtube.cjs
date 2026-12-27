@@ -1,3 +1,5 @@
+const { authorKey } = require('./author-key.cjs');
+
 function videoIdFrom(value) {
   const input = String(value || '').trim();
   if (/^[\w-]{11}$/.test(input)) return input;
@@ -17,8 +19,8 @@ function videoIdFrom(value) {
 }
 
 class YouTubeChat {
-  constructor({ onComment, onStatus, fetchImpl = fetch, schedule = setTimeout, cancel = clearTimeout }) {
-    Object.assign(this, { onComment, onStatus, fetchImpl, schedule, cancel });
+  constructor({ onComment, onStatus, onRemove = () => {}, fetchImpl = fetch, schedule = setTimeout, cancel = clearTimeout }) {
+    Object.assign(this, { onComment, onStatus, onRemove, fetchImpl, schedule, cancel });
     this.status = { phase: 'idle', message: 'YouTube 未接続' };
     this.generation = 0;
   }
@@ -89,17 +91,30 @@ class YouTubeChat {
     }
   }
 
+  remove(ids) {
+    const valid = ids.filter(id => typeof id === 'string' && id);
+    if (valid.length) this.onRemove({ ids: valid });
+  }
+
   async poll(generation, initial = false) {
     try {
       const data = await this.request('liveChat/messages', { liveChatId: this.chatId, part: 'snippet,authorDetails', maxResults: '200', ...(this.token ? { pageToken: this.token } : {}) });
       if (generation !== this.generation) return;
       this.token = data.nextPageToken;
+      let ended = false;
       for (const item of data.items || []) {
-        if (item.snippet?.hasDisplayContent && item.snippet.displayMessage) {
-          this.onComment({ id: `youtube:${item.id}`, author: item.authorDetails?.displayName || '視聴者', avatarUrl: item.authorDetails?.profileImageUrl || '', text: item.snippet.displayMessage, timestamp: item.snippet.publishedAt, source: 'youtube' });
+        const snippet = item?.snippet;
+        if (snippet?.type === 'messageDeletedEvent') this.remove([snippet.messageDeletedDetails?.deletedMessageId]);
+        else if (snippet?.type === 'tombstone') this.remove([item.id]);
+        else if (snippet?.type === 'userBannedEvent') {
+          const by = authorKey(snippet.userBannedDetails?.bannedUserDetails?.channelId);
+          if (by) this.onRemove({ authors: [{ by, before: Date.parse(snippet.publishedAt) || Date.now() }] });
+        } else if (snippet?.type === 'chatEndedEvent') ended = true;
+        else if (snippet?.hasDisplayContent && snippet.displayMessage) {
+          this.onComment({ id: `youtube:${item.id}`, author: item.authorDetails?.displayName || '視聴者', avatarUrl: item.authorDetails?.profileImageUrl || '', text: snippet.displayMessage, timestamp: snippet.publishedAt, source: 'youtube', authorKey: authorKey(snippet.authorChannelId || item.authorDetails?.channelId) });
         }
       }
-      if (data.offlineAt) { this.key = null; this.update('idle', 'ライブ配信が終了しました。'); return; }
+      if (data.offlineAt || ended) { this.key = null; this.update('idle', 'ライブ配信が終了しました。'); return; }
       this.update('connected', 'YouTube 接続中');
       // YouTubeが指定した間隔を守り、過剰な取得を防ぐ。
       this.timer = this.schedule(() => this.poll(generation), Math.max(5000, Number(data.pollingIntervalMillis) || 5000));

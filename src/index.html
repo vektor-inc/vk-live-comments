@@ -79,6 +79,7 @@
           <div class="connection-actions"><button type="submit" id="connect" class="primary">YouTubeに接続</button><button type="button" id="disconnect" class="secondary" disabled>切断</button></div>
         </form>
         <p class="connection-message" id="connection-message" role="status">公開中のライブ配信からコメントを取得します。</p>
+        <div id="source-lock" class="source-lock" hidden><p class="help">中継サーバーに接続している間は、YouTube への直接の接続は使えません。直接取得するには、「視聴者ページ」の接続を切断してください。</p><button type="button" id="open-source-settings" class="secondary">視聴者ページの設定へ</button></div>
       </section>
       <section class="connection-section viewer-section" aria-labelledby="viewer-title">
         <div class="section-heading"><div><p class="eyebrow">VIEWER PAGE</p><h2 id="viewer-title">視聴者ページ</h2></div><span id="relay-status" class="status">未接続</span></div>

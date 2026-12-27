@@ -188,6 +188,34 @@ let shownViewerUrl = '';
 // 接続先の欄の URL へ接続した場合に、作った部屋へ戻るか
 let urlReturnsToRoom = false;
 
+// 中継サーバー経由の取得の状態。[状態の名前, 説明, 取得できていないか]
+const RELAY_CHAT = {
+  none: ['配信未指定', '「視聴者ページ」の欄で映す配信を指定すると、コメントを取得します。'],
+  waiting: ['配信待ち', 'ライブチャットの開始を待っています。'],
+  active: ['中継で受信中', '中継サーバー経由でコメントを受け取っています。'],
+  quota: ['取得停止', 'YouTube API の利用枠の上限に達しました。時間を置いて自動で取得し直します。', true],
+  error: ['取得停止', 'YouTube から取得できません。自動で取得し直します。', true],
+  config: ['取得停止', '中継サーバーの YouTube API の設定に問題があります。API キーと API の有効化を確認してください。', true],
+  unavailable: ['取得停止', 'この配信のチャットは取得できません。映像の指定と、配信のチャットの設定を確認してください。', true],
+  ended: ['配信終了', 'ライブ配信が終了しました。'],
+};
+
+// コメントの取得元の状態。中継サーバーが配る間は、直接の接続を始められない
+function renderSource({ connection, relay }) {
+  const relayed = relay.phase === 'connected' && relay.chatSupported;
+  const { phase } = connection;
+  const [label, message, failed] = relayed
+    ? RELAY_CHAT[relay.chatStatus] ?? RELAY_CHAT.none
+    : [{ idle: '未接続', connecting: '接続中…', connected: '接続中', error: '接続エラー' }[phase], connection.message, phase === 'error'];
+  $('connection-status').textContent = label;
+  $('connection-status').classList.toggle('active', relayed ? relay.chatStatus === 'active' : phase === 'connected');
+  // 同じ文を書き直すと読み上げが繰り返されるため、変わった時だけ入れる
+  if ($('connection-message').textContent !== message) $('connection-message').textContent = message;
+  $('connection-message').classList.toggle('error', Boolean(failed));
+  $('source-lock').hidden = !relayed;
+  if (relayed) $('connect').disabled = true;
+}
+
 function renderReactions(state) {
   if (!reactionOperation) $('reaction-enabled').checked = state.reactionsEnabled;
   $('reaction-status').textContent = state.reactionsEnabled ? '表示中' : '非表示';
@@ -304,7 +332,7 @@ function render(state) {
   }
   $('count').textContent = state.comments.length;
   layoutEditor.setLayout(draftLayout || state.commentLayout);
-  previewTransition.update(previewComment(), state.comments.filter(c => c.blocked).map(c => c.id), state.entranceEffect);
+  previewTransition.update(previewComment(), [...state.comments.filter(c => c.blocked).map(c => c.id), ...state.removedIds ?? []], state.entranceEffect);
   applyPreviewLayout();
   $('edit-layout').setAttribute('aria-pressed', String(layoutDemo));
   $('edit-layout').textContent = layoutDemo ? '調整用サンプルを閉じる' : '位置・幅を調整';
@@ -330,10 +358,8 @@ function render(state) {
     $('display').dataset.signature = signature;
   }
   $('display').value = state.displayId;
-  const { phase, message } = state.connection;
+  const { phase } = state.connection;
   const busy = ['connecting', 'connected'].includes(phase);
-  $('connection-status').textContent = { idle: '未接続', connecting: '接続中…', connected: '接続中', error: '接続エラー' }[phase];
-  $('connection-status').classList.toggle('active', phase === 'connected');
   $('connect').disabled = busy || keyOperation;
   $('disconnect').disabled = !busy;
   $('video-url').disabled = busy;
@@ -346,8 +372,7 @@ function render(state) {
     : '一度保存すれば、次回からは配信URLだけで接続できます。接続時にも自動で保存します。';
   $('save-key').disabled = busy || keyOperation || !$('api-key').value.trim();
   $('delete-key').disabled = busy || keyOperation || !state.hasSavedKey;
-  $('connection-message').textContent = message;
-  $('connection-message').classList.toggle('error', phase === 'error');
+  renderSource(state);
   renderReactions(state);
   renderRelay(state.relay);
   const enteredRoom = videoForm.entered(state.relay, $('viewer-video').value);
@@ -482,11 +507,13 @@ $('reaction-enabled').addEventListener('change', () => perform(async () => {
   } finally { reactionOperation = false; $('reaction-enabled').disabled = false; render(current); }
 }));
 $('test-reactions').addEventListener('click', () => perform(() => api.testReactions()));
-$('open-viewer-settings').addEventListener('click', () => {
+function openViewerSettings() {
   $('viewer-title').scrollIntoView({ block: 'start' });
   const target = $('relay-url').disabled ? $('relay-disconnect') : $('relay-url');
   target.focus({ preventScroll: true });
-});
+}
+$('open-viewer-settings').addEventListener('click', openViewerSettings);
+$('open-source-settings').addEventListener('click', openViewerSettings);
 $('relay-url').addEventListener('input', () => {
   if (current) renderRelayKey(current.relay);
   checkRoomReturn().catch(notice);

@@ -1,4 +1,5 @@
 const { validViewerUrl } = require('./relay-url.cjs');
+const { STATUSES: CHAT_STATUSES, relayComments, relayRemovals } = require('./relay-chat.cjs');
 
 const REACTION_TYPES = ['heart', 'clap', 'surprised', 'cracker', 'hundred'];
 const MAX_REACTIONS = 24;
@@ -55,14 +56,16 @@ class RelayClient {
    * @param {Function} [options.random] 0 以上 1 未満の乱数。
    * @param {Function} [options.onStatus] 状態が変わったときに呼ぶ。
    * @param {Function} [options.onReactions] 種類ごとの回数を受け取る。
+   * @param {Function} [options.onChat] 追加するコメントを受け取る。
+   * @param {Function} [options.onChatRemove] 消すコメントと投稿者（{ ids, authors }）を受け取る。
    * @param {Function} [options.checkOnline] 回線の監視に今の状態を確かめさせ、つながっていれば true を返す。
    *   変化があれば、戻る前に suspend('offline') か resume('offline') が呼ばれる。
    * @param {boolean} [options.reactionsEnabled] 保存してある表示の設定。
    * @param {number} [options.probeIntervalMs] 生存確認を送る間隔。
    * @param {number} [options.replyTimeoutMs] 応答を待つ時間。
    */
-  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, checkOnline = () => true, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
-    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, checkOnline, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
+  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, onChat = () => {}, onChatRemove = () => {}, checkOnline = () => true, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
+    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, onChat, onChatRemove, checkOnline, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
     this.generation = 0;
     this.socket = null;
     // 利用者の操作で始めた最初の試行の接続のうち、始めた後に中断していないもの
@@ -97,6 +100,8 @@ class RelayClient {
       // 次に認証できた時、作った部屋へ戻る要求を送るか
       returnsToRoom: this.returnsTo(this.endpoint),
       videoId: this.videoId,
+      chatSupported: this.chatSupported,
+      chatStatus: this.chatStatus,
       canCreateRoom: this.phase === 'connected' && !this.inRoom && !this.pending,
     };
   }
@@ -120,6 +125,9 @@ class RelayClient {
     this.authenticated = false;
     // joinRoom に表示のオン／オフを添えられる中継サーバーか
     this.joinSettings = false;
+    // チャットを配れる中継サーバーか
+    this.chatSupported = false;
+    this.chatStatus = null;
     this.inRoom = false;
     this.pending = null;
     // 応答を待っている生存確認の送信時刻（送った順）
@@ -360,7 +368,7 @@ class RelayClient {
 
     // 認証の完了までは、ほかのメッセージを受け付けない
     if (message.type === 'authenticated') {
-      if (!this.authenticated) this.accept(createRoom, message.joinReactionsEnabled === true);
+      if (!this.authenticated) this.accept(createRoom, message.joinReactionsEnabled === true, message.chat === true);
       return;
     }
     if (!this.authenticated) return;
@@ -368,6 +376,15 @@ class RelayClient {
     // 表示のオン／オフの通知は、保存してある設定が正なので使わない
     if (message.type === 'room') this.enterRoom(message);
     else if (message.type === 'video') this.confirmVideo(message.videoId);
+    else if (message.type === 'chat') {
+      const comments = relayComments(message.items);
+      if (comments.length) this.onChat(comments);
+    } else if (message.type === 'chatRemove') this.onChatRemove(relayRemovals(message));
+    else if (message.type === 'chatStatus') {
+      if (!CHAT_STATUSES.includes(message.status)) return;
+      this.chatStatus = message.status;
+      this.onStatus(this.status);
+    }
     else if (message.type === 'reactions') {
       // 中断より前からの接続で、復帰の処理より先に届いた分は捨てる。中断の後に始めた接続の分は表示する
       const past = (this.sleeping || this.offline) && this.socket === this.interruptedSocket;
@@ -394,12 +411,15 @@ class RelayClient {
   }
 
   // 認証できたら、部屋へ戻るか、利用者の操作の接続なら部屋を作る
-  accept(createRoom, joinSettings) {
+  accept(createRoom, joinSettings, chatSupported) {
     // 期限を過ぎてから届いた認証は、タイマーより先に処理する場合でも受け付けない
     if (this.expired()) { this.giveUp(); return; }
     if (this.clock.now() >= this.attemptDeadline) { this.lost(); return; }
     this.authenticated = true;
     this.joinSettings = joinSettings;
+    this.chatSupported = chatSupported;
+    // 対応していない中継サーバーは知らないメッセージで切断するため、対応を伝えられた場合だけ希望する
+    if (chatSupported) this.send({ type: 'subscribeChat' });
     this.finishConnect(true);
     this.clearTimer('attempt');
     this.clearTimer('limit');

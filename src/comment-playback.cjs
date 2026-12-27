@@ -29,6 +29,16 @@ class CommentPlayback {
     for (const id of this.comments.keys()) if (!ids.has(id)) this.comments.delete(id);
   }
 
+  // 削除されたコメントは、表示中でもすぐに消す
+  remove(ids) {
+    for (const id of ids) this.comments.delete(id);
+    if (this.selected && ids.has(this.selected.id)) {
+      this.selected = null;
+      this.expiresAt = null;
+    }
+    this.tick();
+  }
+
   setDelaySeconds(seconds) {
     if (!validDelay(seconds)) throw new Error('待ち時間は0〜300秒の整数で入力してください。');
     this.delayMs = seconds * 1000;
