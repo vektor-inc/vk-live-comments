@@ -2,7 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { REACTIONS } = require('./protocol.cjs');
 
-const ROOM_PAGE = /^\/r\/[A-Za-z0-9_-]{22}$/;
+// SNS などが付けるクエリは読み捨てる（中身は使わず、記録もしない）
+const ROOM_PAGE = /^\/r\/[A-Za-z0-9_-]{22}(?:\?|$)/;
 const DIRECTORY = path.join(__dirname, 'viewer');
 const TYPES = {
   '.html': 'text/html; charset=utf-8',

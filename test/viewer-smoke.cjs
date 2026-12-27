@@ -118,6 +118,15 @@ async function createBroadcaster(port) {
     assert.equal(await page.locator('.comment a').count(), 0);
     await shot(page, 'phone-no-video-light');
 
+    // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
+    const sockets = [];
+    const shared = await open(`${url}?fbclid=Shared123&utm_source=sns`, {}, async target => {
+      target.on('websocket', socket => sockets.push(socket.url()));
+    });
+    await pill(shared, '受信中');
+    assert.deepEqual(sockets, [`${origin.replace('http:', 'ws:')}/ws/rooms/${room.roomId}`]);
+    await shared.context().close();
+
     // 映像の指定と変更
     const frame = page.locator('#video iframe');
     broadcaster.send({ type: 'setVideo', videoId: FIRST_VIDEO });

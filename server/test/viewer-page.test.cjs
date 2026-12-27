@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const test = require('node:test');
-const { ORIGIN, startServer } = require('./helpers.cjs');
+const { ORIGIN, rejectedStatus, startServer } = require('./helpers.cjs');
 const { REACTIONS } = require('../src/protocol.cjs');
 
 const ROOM = 'abcdefghijklmnopqrstuv';
@@ -33,6 +33,21 @@ test('/r/<22文字> は、ルームの有無にかかわらず同じ HTML を返
   assert.equal(existing.body, missing.body);
   assert.match(existing.body, /<title>ライブ配信<\/title>/);
   assert.equal(existing.body.includes(roomId), false);
+});
+
+test('クエリが付いていても同じページを返し、クエリは応答にもログにも出さない', async (t) => {
+  const context = await startServer(t);
+  const plain = await get(context.base, `/r/${ROOM}`);
+  for (const query of ['?', '?fbclid=Shared123', '?utm_source=sns&fbclid=Shared123', '?next=/ws/broadcaster']) {
+    const response = await get(context.base, `/r/${ROOM}${query}`);
+    assert.equal(response.status, 200, query);
+    assert.equal(response.body, plain.body, query);
+    assert.deepEqual({ ...response.headers, date: '' }, { ...plain.headers, date: '' }, query);
+  }
+  assert.doesNotMatch(JSON.stringify(context.logs), /Shared123|fbclid/);
+  // 視聴者の WebSocket は、クエリを付けると今までどおり受け付けない
+  const { roomId } = await context.createRoom();
+  assert.equal(await rejectedStatus(`ws://${context.base}/ws/rooms/${roomId}?fbclid=Shared123`, { origin: ORIGIN }), 404);
 });
 
 test('視聴者ページの応答ヘッダーは、必要な資産と接続だけを許可する', async (t) => {
@@ -69,9 +84,9 @@ test('ページが参照する資産をすべて返し、インラインのス�
 test('形式が違うパスと、一覧に無いファイルは 404 になる', async (t) => {
   const context = await startServer(t);
   for (const url of [
-    '/r/', `/r/${ROOM.slice(1)}`, `/r/${ROOM}x`, `/r/${ROOM}/`, `/r/${ROOM}?a=1`, `/r/${ROOM.slice(1)}.`,
+    '/r/', `/r/${ROOM.slice(1)}`, `/r/${ROOM}x`, `/r/${ROOM}/`, `/r/${ROOM}/?a=1`, `/r/${ROOM}x?a=1`, `/r/${ROOM.slice(1)}?a=1`, `/r/${ROOM.slice(1)}.`,
     '/assets/', '/assets/index.html', '/assets/../viewer-page.cjs', '/assets/%2e%2e/protocol.cjs',
-    '/assets/viewer.css?v=1', '/viewer.css', '/index.html',
+    '/assets/viewer.css?v=1', '/viewer.css', '/index.html', '/healthz?a=1',
   ]) {
     assert.equal((await get(context.base, url)).status, 404, url);
   }
