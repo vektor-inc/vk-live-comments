@@ -341,6 +341,48 @@ test('同じ接続先で公開 URL を使えない応答が続く場合、自動
   }
 });
 
+test('部屋の終了の後に届く no_room で、作成の応答待ちと案内を変えない', () => {
+  const t = setup();
+  t.join();
+  // 表示の設定を送るのと、部屋の期限切れが重なる
+  t.client.setReactionsEnabled(false);
+  t.last().deliver({ type: 'roomClosed', reason: 'max_lifetime' });
+  const closed = t.client.status.message;
+  t.last().deliver({ type: 'error', code: 'no_room' });
+  assert.equal(t.client.status.message, closed);
+  assert.equal(t.client.status.canCreateRoom, true);
+
+  // no_room より先に、利用者が公開 URL を作る
+  t.client.setReactionsEnabled(true);
+  t.client.createRoom();
+  t.last().deliver({ type: 'error', code: 'no_room' });
+  assert.equal(t.client.pending, 'create');
+  assert.equal(t.client.status.canCreateRoom, false);
+  t.room();
+  assert.equal(t.client.status.viewerUrl, VIEWER_URL);
+});
+
+test('部屋の作成や復帰が返すエラーは、応答待ちを解く', () => {
+  const create = setup();
+  create.connect();
+  create.authenticate();
+  create.last().deliver({ type: 'error', code: 'already_in_room' });
+  assert.equal(create.client.pending, null);
+  assert.match(create.client.status.message, /操作を受け付けませんでした/);
+  assert.equal(create.client.status.canCreateRoom, true);
+
+  for (const code of ['already_in_room', 'room_not_found']) {
+    const join = setup();
+    join.join();
+    join.connect();
+    join.authenticate();
+    join.last().deliver({ type: 'error', code });
+    assert.equal(join.client.pending, null, code);
+    // 復帰先を捨てるのは、部屋が見つからない場合だけ
+    assert.equal(join.client.roomId, code === 'room_not_found' ? null : ROOM, code);
+  }
+});
+
 test('保存してある表示の設定を正として、部屋の値を合わせる', () => {
   const t = setup({ reactionsEnabled: false });
   t.join();

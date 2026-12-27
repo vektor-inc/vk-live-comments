@@ -347,6 +347,8 @@ class RelayClient {
         this.probes--;
         return;
       }
+      // no_room は表示の設定などへの応答で、部屋の作成や復帰の応答ではない。部屋の終了は先に roomClosed で届く
+      if (message.code === 'no_room') return;
       const joining = this.pending === 'join';
       this.settleRequest();
       if (message.code === 'room_not_found' && joining) this.leaveRoom('前の公開 URL は使えなくなりました。続ける場合は、新しい公開 URL を作ってください。');
