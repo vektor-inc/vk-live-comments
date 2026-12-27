@@ -37,7 +37,11 @@ function createYouTube() {
   const youtube = {
     calls,
     pages: [],
-    video: { items: [{ liveStreamingDetails: { activeLiveChatId: 'chat-id' } }] },
+    // null の場合は、動画ごとに違うチャットの ID を返す
+    video: null,
+    // true の間のチャットの要求は、中止されても、release() で指定した応答を後から返す
+    defer: false,
+    deferred: [],
     interval: 0,
     // true の間は、応答を返さない
     hold: false,
@@ -51,7 +55,12 @@ function createYouTube() {
       if (youtube.hold) {
         await new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted'))));
       }
-      const next = resource === 'videos' ? youtube.video : youtube.pages.shift() ?? { items: [] };
+      let next;
+      if (resource === 'videos') {
+        next = youtube.video ?? { items: [{ liveStreamingDetails: { activeLiveChatId: `chat-${url.searchParams.get('id')}` } }] };
+      } else if (youtube.defer) {
+        next = await new Promise((release) => youtube.deferred.push({ chatId: url.searchParams.get('liveChatId'), signal: options.signal, release }));
+      } else next = youtube.pages.shift() ?? { items: [] };
       if (next instanceof Error) throw next;
       if (next.status) return new Response(JSON.stringify(next.body), { status: next.status });
       return new Response(JSON.stringify(resource === 'videos' ? next : { nextPageToken: 'token', pollingIntervalMillis: youtube.interval, ...next }));
@@ -60,9 +69,9 @@ function createYouTube() {
   return youtube;
 }
 
-async function setup(t, { apiKey = API_KEY, video = VIDEO, subscribe = true } = {}) {
+async function setup(t, { apiKey = API_KEY, video = VIDEO, subscribe = true, limits = {} } = {}) {
   const youtube = createYouTube();
-  const context = await startServer(t, { youtubeApiKey: apiKey }, {}, youtube.fetch);
+  const context = await startServer(t, { youtubeApiKey: apiKey }, limits, youtube.fetch);
   youtube.clock = context.clock;
   const clients = [];
 
@@ -237,6 +246,252 @@ test('動画の付け替えを繰り返しても、1つのルームの取得は1
   const times = context.youtube.chatCalls().map((call) => call.at);
   assert.ok(times.length >= 2);
   times.slice(1).forEach((time, i) => assert.ok(time - times[i] >= 10000, `間隔 ${time - times[i]}`));
+});
+
+test('止めた要求が後から成功しても、旧動画のコメントと状態は配らず、次の取得も予約しない', async (t) => {
+  // return は、別の動画を経て元の動画へ戻った後に、止めた要求が成功する場合
+  for (const stop of ['switch', 'return', 'end']) {
+    const context = await setup(t, { video: '' });
+    const viewer = await context.viewer();
+    context.youtube.defer = true;
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(SECOND);
+    const old = context.youtube.deferred.shift();
+    assert.equal(old.chatId, `chat-${VIDEO}`);
+    context.youtube.defer = false;
+    if (stop === 'end') context.broadcaster.send({ type: 'endRoom' });
+    else {
+      context.youtube.pages.push({ items: [text('new')] });
+      context.broadcaster.send({ type: 'setVideo', videoId: OTHER });
+    }
+    await context.advance(12 * SECOND);
+    assert.equal(old.signal.aborted, true);
+    const before = take(viewer);
+    const broadcasted = take(context.broadcaster);
+    if (stop !== 'end') {
+      assert.deepEqual(chatItems(before).map((item) => item.id), ['new']);
+      assert.deepEqual(chatItems(broadcasted).map((item) => item.id), ['new']);
+    }
+
+    if (stop === 'return') {
+      context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+      await context.advance(12 * SECOND);
+      take(viewer);
+      take(context.broadcaster);
+    }
+
+    // 新しい取得の予定を確かめてから、古い要求の応答を返す
+    const count = context.youtube.calls.length;
+    old.release({ items: [text('old')], offlineAt: at(10) });
+    await context.settle();
+    assert.deepEqual(chatItems(take(viewer)), []);
+    const late = take(context.broadcaster);
+    assert.deepEqual(chatItems(late), []);
+    assert.deepEqual(statuses(late), []);
+    assert.equal(context.youtube.calls.length, count);
+    await context.advance(30 * SECOND);
+    const chats = context.youtube.calls.slice(count).filter((call) => call.resource === 'messages');
+    // 古い要求が次を予約すると、10秒ごとの取得が増える
+    const next = { switch: OTHER, return: VIDEO }[stop];
+    assert.deepEqual(chats.map((call) => call.url.searchParams.get('liveChatId')), next ? Array(3).fill(`chat-${next}`) : [], stop);
+  }
+});
+
+// 切り替え先の取得の状態（別のルームが予約中／通信中）ごとに、切り替えたルームの下限を確かめる
+test('別のルームが取得を予約・実行している動画へ切り替えても、ルームの10秒の下限を守る', async (t) => {
+  for (const target of ['scheduled', 'in-flight']) {
+    const context = await setup(t, { video: '' });
+    context.youtube.defer = target === 'in-flight';
+    await context.room(OTHER);
+    await context.advance(SECOND);
+    context.youtube.defer = false;
+    await context.advance(4 * SECOND);
+    // 切り替えるルームは、この時点で取得する
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(SECOND);
+    const own = context.youtube.chatCalls().find((call) => call.url.searchParams.get('liveChatId') === `chat-${VIDEO}`);
+    context.broadcaster.send({ type: 'setVideo', videoId: OTHER });
+    await context.broadcaster.sync();
+    context.youtube.deferred.shift()?.release({ items: [] });
+    await context.advance(20 * SECOND);
+    const next = context.youtube.chatCalls().find((call) => call.at > own.at && call.url.searchParams.get('liveChatId') === `chat-${OTHER}`);
+    assert.ok(next.at - own.at >= 10 * SECOND, `${target}: ${next.at - own.at}`);
+  }
+});
+
+test('重なった全体停止は、応答の順にかかわらず期限を短くせず、後から届く成功で表示を戻さない', async (t) => {
+  const ok = { items: [text('late')] };
+  const quota = failure(403, 'quotaExceeded');
+  const config = failure(400, 'keyInvalid');
+  for (const [first, second, status, minutes] of [
+    [quota, ok, 'quota', 15], [config, ok, 'config', 60], [quota, config, 'quota', 15], [config, quota, 'config', 60],
+  ]) {
+    const context = await setup(t, { video: '' });
+    const second_ = await context.room(OTHER);
+    await context.advance(SECOND);
+    context.youtube.defer = true;
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(10 * SECOND);
+    const viewers = [await context.viewer(), await context.viewer(second_.roomId)];
+    await context.settle();
+    viewers.forEach(take);
+    take(context.broadcaster);
+    const [one, two] = context.youtube.deferred.splice(0);
+    assert.ok(one && two);
+    context.youtube.defer = false;
+    const viewerStatus = status === 'config' ? 'unavailable' : status;
+
+    // 1件目の失敗の時点で、通信中の別の動画にも停止を伝える
+    one.release(first);
+    await context.settle();
+    for (const viewer of viewers) assert.equal(statuses(take(viewer)).at(-1), viewerStatus);
+    assert.equal(two.signal.aborted, true);
+
+    two.release(second);
+    await context.settle();
+    for (const viewer of viewers) {
+      const messages = take(viewer);
+      assert.deepEqual(statuses(messages), []);
+      assert.deepEqual(chatItems(messages), []);
+    }
+    const count = context.youtube.calls.length;
+    await context.advance((minutes - 1) * MINUTE);
+    assert.equal(context.youtube.calls.length, count, `${status} ${minutes}`);
+    await context.advance(2 * MINUTE);
+    assert.ok(context.youtube.calls.length > count);
+  }
+});
+
+// 取得実績の有無と、応答の形ごとの判定
+test('終了の判定は、取得実績と応答の形で決める', async (t) => {
+  const video = (details) => ({ items: [{ liveStreamingDetails: details }] });
+  for (const [name, obtained, videoResponse, expected] of [
+    ['取得後に終了日時', true, video({ actualEndTime: at(10) }), 'ended'],
+    ['取得前に終了日時', false, video({ actualEndTime: at(10) }), 'unavailable'],
+    ['終了日時が真偽値', true, video({ actualEndTime: true }), 'error'],
+    ['終了日時が読めない文字列', true, video({ actualEndTime: 'soon' }), 'error'],
+    ['items が無い', true, {}, 'error'],
+    ['動画が無い', true, { items: [] }, 'unavailable'],
+    ['チャット開始前', true, video({}), 'waiting'],
+  ]) {
+    const context = await setup(t, { video: '' });
+    // 取得できた後にチャットが見つからなくなると、チャットの ID を引き直す
+    if (obtained) context.youtube.pages.push({ items: [] }, failure(404, 'liveChatNotFound'));
+    else context.youtube.video = videoResponse;
+    const viewer = await context.viewer();
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(12 * SECOND);
+    context.youtube.video = videoResponse;
+    if (obtained) await context.advance(5 * MINUTE);
+    const messages = take(viewer);
+    assert.equal(statuses(messages).at(-1), expected, name);
+    assert.equal(messages.some((m) => m.type === 'reactionsEnabled' && !m.enabled), expected === 'ended', name);
+  }
+
+  for (const [name, response] of [
+    ['items が無い', {}],
+    ['配列の応答', []],
+    ['items が配列でない', { items: 'x' }],
+    ['offlineAt が数値', { items: [], offlineAt: 1 }],
+    ['offlineAt が読めない文字列', { items: [], offlineAt: 'soon' }],
+  ]) {
+    const context = await setup(t, { video: '' });
+    context.youtube.pages.push(response, failure(403, 'liveChatEnded'));
+    const viewer = await context.viewer();
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(SECOND);
+    assert.equal(statuses(take(viewer)).at(-1), 'error', name);
+    // 正常な取得が一度も無いため、その後の終了の通知は終了と扱わない
+    await context.advance(11 * SECOND);
+    const messages = take(viewer);
+    assert.equal(statuses(messages).at(-1), 'waiting', name);
+    assert.deepEqual(messages.filter((m) => m.type === 'reactionsEnabled'), [], name);
+  }
+});
+
+// 送信の期間を進めずに、動画の確認とチャットの1回目の取得だけを終える
+async function firstFetch(context) {
+  for (let round = 0; round < 3; round += 1) {
+    context.clock.advance(0);
+    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+  await context.broadcaster.sync();
+}
+
+// 削除の通知が1回の送信の期間に収まらない件数
+const manyDeletes = (count) => ({ items: Array.from({ length: count }, (_, i) => deleted(`${'x'.repeat(100)}${i}`)) });
+const removedIds = (messages, videoId) => messages.filter((m) => m.type === 'chatRemove' && m.videoId === videoId).flatMap((m) => m.ids);
+
+test('未送信の削除は、動画の切り替え・接続し直し・ルームの終了で失われない', async (t) => {
+  for (const step of ['switch', 'reconnect', 'end']) {
+    const context = await setup(t, { video: '' });
+    context.youtube.pages.push(manyDeletes(220));
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.broadcaster.sync();
+    await firstFetch(context);
+    assert.ok(removedIds(context.broadcaster.inbox, VIDEO).length < 220, step);
+    let client = context.broadcaster;
+    if (step === 'end') client.send({ type: 'endRoom' });
+    else client.send({ type: 'setVideo', videoId: OTHER });
+    await client.sync();
+    const received = take(client);
+    if (step === 'reconnect') {
+      await context.disconnect(client);
+      client = await context.newBroadcaster();
+      client.send({ type: 'subscribeChat' });
+      client.send({ type: 'joinRoom', roomId: context.roomId });
+    }
+    await context.advance(2 * SECOND);
+    received.push(...take(client));
+    assert.equal(new Set(removedIds(received, VIDEO)).size, 220, step);
+    assert.deepEqual(removedIds(received, OTHER), [], step);
+    if (step === 'end') {
+      assert.ok(received.findIndex((m) => m.type === 'roomClosed') > received.findLastIndex((m) => m.type === 'chatRemove'));
+    }
+  }
+});
+
+test('ルームの終了時に削除が多すぎる場合は、その動画の中継分すべてを消すように伝える', async (t) => {
+  const context = await setup(t, { video: '' });
+  context.youtube.pages.push(manyDeletes(500));
+  context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+  await context.broadcaster.sync();
+  await firstFetch(context);
+  context.broadcaster.send({ type: 'endRoom' });
+  await context.broadcaster.sync();
+  const messages = take(context.broadcaster);
+  assert.deepEqual(messages.filter((m) => m.all), [{ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true }]);
+  assert.equal(context.broadcaster.socket.readyState, context.broadcaster.socket.OPEN);
+});
+
+test('履歴の送信が集中しても他のルームの配信は進み、待った視聴者にも履歴が届く', async (t) => {
+  const limits = { historyBytesPerWindow: 8000, historyRoomBytesPerWindow: 4000 };
+  const context = await setup(t, { limits });
+  const items = Array.from({ length: 30 }, (_, i) => text(`h${i}`));
+  context.youtube.pages.push({ items });
+  await context.advance(SECOND);
+  const other = await context.room(OTHER);
+  await context.advance(SECOND);
+  const live = await context.viewer(other.roomId);
+  await context.advance(SECOND);
+  take(live);
+
+  const crowd = [];
+  for (let i = 0; i < 16; i += 1) crowd.push(await context.viewer());
+  await context.settle();
+  const served = () => crowd.filter((viewer) => chatItems(viewer.inbox).length > 0).length;
+  // 時計を進めていない間は、上限の分だけが届く
+  assert.ok(served() <= 1, String(served()));
+  // 待っている間のコメントは、履歴の後ろに重複なく並ぶ
+  context.youtube.pages.push({ items: [text('now-a')] }, { items: [text('now-b')] });
+  await context.advance(20 * SECOND);
+  assert.equal(chatItems(take(live)).length, 1);
+  for (const viewer of crowd) {
+    const ids = chatItems(take(viewer)).map((item) => item.id);
+    assert.equal(ids.length, new Set(ids).size);
+    assert.deepEqual(ids.slice(0, 30), items.map((item) => item.id));
+    assert.equal(ids.length, 31);
+  }
 });
 
 test('動画の変更・ルームの終了・サーバー停止で、通信とタイマーを止め、古い結果を混ぜない', async (t) => {

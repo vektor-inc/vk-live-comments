@@ -60,6 +60,8 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     logger,
     fetchImpl,
     onEnded: (room, ended) => rooms.setChatEnded(room, ended),
+    historyBytesPerWindow: limits.historyBytesPerWindow,
+    historyRoomBytesPerWindow: limits.historyRoomBytesPerWindow,
   });
   const limiter = createRateLimiter(clock);
   const failures = createFailureLog({ clock, logger, windowMs: limits.authFailureLogWindowMs });

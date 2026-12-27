@@ -8,6 +8,9 @@ const DEFAULT_LIMITS = {
   // 視聴者の接続ごとの受信通数（一度に受ける数と、1秒ごとの回復数）
   messageBurst: 40,
   messagesPerSecond: 5,
+  // 視聴者へ送る直近の一覧（履歴）を、250ms の期間ごとに送り始める量（全体／ルームごと）
+  historyBytesPerWindow: 256 * 1024,
+  historyRoomBytesPerWindow: 64 * 1024,
   // 1通を分割して受け取る数
   maxFragments: 8,
   // 認証失敗のログをまとめる期間

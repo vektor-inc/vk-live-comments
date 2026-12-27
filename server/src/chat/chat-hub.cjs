@@ -1,7 +1,8 @@
 // 動画ごとの YouTube チャットの取得と、ルームへの配信。取り決めは docs/spec.md の「ライブチャット」
 const { send } = require('../send.cjs');
 const { parseItems } = require('./chat-items.cjs');
-const { createOutbox } = require('./chat-outbox.cjs');
+const { createOutbox, historyFrames } = require('./chat-outbox.cjs');
+const { createHistoryGate } = require('./history-gate.cjs');
 const { createYouTubeApi } = require('./youtube-api.cjs');
 
 const SECOND = 1000;
@@ -30,6 +31,9 @@ const LOG = {
   ended: 'ライブ配信の終了を検知しました',
 };
 
+// 省略できる日時の欄。ある場合は、日時として読める文字列だけを受け付ける
+const optionalTime = (value) => value === undefined || (typeof value === 'string' && Number.isFinite(Date.parse(value)));
+
 // 古いものから捨てる
 function remember(collection, limit) {
   while (collection.size > limit) collection.delete(collection.keys().next().value);
@@ -42,13 +46,18 @@ function remember(collection, limit) {
  * @param {Object} options.logger        記録先。固定の文だけを渡す。
  * @param {Function} [options.fetchImpl] fetch。
  * @param {Function} options.onEnded     ルームの配信が終了したかを受け取る（room, ended）。
+ * @param {number} options.historyBytesPerWindow     履歴を送り始める量の上限（全体）。
+ * @param {number} options.historyRoomBytesPerWindow 同じく、ルームごとの上限。
  * @return {Object} enabled / sync / join / leave / stop。
  */
-function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
+function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytesPerWindow, historyRoomBytesPerWindow }) {
   const enabled = Boolean(apiKey);
   const request = createYouTubeApi({ apiKey, fetchImpl });
   const entries = new Map();
   const outboxes = new Map();
+  const gate = createHistoryGate({ clock, totalBytes: historyBytesPerWindow, roomBytes: historyRoomBytesPerWindow });
+  // 配信者の接続が切れた時点で未送信だった削除と追放。同じルームへ戻ったら送る
+  const carried = new WeakMap();
   // ルームが指定している動画と、直近の取得による待ち時間
   const bindings = new Map();
   const roomNotBefore = new WeakMap();
@@ -69,18 +78,35 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
     send(socket, { type: 'chatStatus', status });
   }
 
-  function outbox(socket) {
+  function outbox(socket, room) {
     if (!outboxes.has(socket)) outboxes.set(socket, createOutbox(socket, clock));
-    return outboxes.get(socket);
+    const box = outboxes.get(socket);
+    box.room = room;
+    return box;
+  }
+
+  // 視聴者へ直近の一覧を送る。ほかの配信が滞らないように、順番と量を限る
+  function sendHistory(socket, room) {
+    const box = outbox(socket, room);
+    const entry = bindings.get(room);
+    if (!entry?.buffer.length) return;
+    box.hold();
+    gate.request(room, socket, () => {
+      // 同じ内容は、動画ごとに組み立てたものを使い回す
+      entry.history ??= historyFrames(entry.videoId, entry.buffer);
+      const { bytes, frames } = entry.history;
+      return { bytes, start: () => box.start(frames) };
+    });
   }
 
   // 接続した時と動画が変わった時に送る、直近の一覧。配信者には、切れている間の削除も伝える
   function sendSnapshot(socket, room) {
     const entry = bindings.get(room);
     if (!socket.isBroadcaster) {
-      outbox(socket).push({ reset: true, items: entry?.buffer });
+      sendHistory(socket, room);
     } else if (entry) {
-      outbox(socket).push({
+      outbox(socket, room).push({
+        videoId: entry.videoId,
         ids: [...entry.removed],
         authors: [...entry.banned].map(([by, before]) => ({ by, before })),
         items: entry.buffer,
@@ -88,12 +114,33 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
     }
   }
 
-  function setStatus(entry, status) {
+  function setStatus(entry, status, log = true) {
     if (entry.status === status) return;
     entry.status = status;
-    if (Object.hasOwn(LOG, status)) logger.info(LOG[status]);
+    if (log && Object.hasOwn(LOG, status)) logger.info(LOG[status]);
     for (const room of entry.rooms) {
       for (const socket of subscribers(room)) sendStatus(socket, room);
+    }
+  }
+
+  // 予約と通信中の要求を止める。止めた要求の結果は使わない
+  function halt(entry) {
+    clock.clearTimeout(entry.timer);
+    entry.timer = null;
+    entry.abort?.abort();
+    entry.abort = null;
+  }
+
+  // 全部の動画の取得を止める。重なった場合は、期限が長いほうを残す
+  function block(status, ms) {
+    const until = clock.now() + ms;
+    if (until > blocked.until) blocked = { until, status };
+    logger.info(LOG[blocked.status]);
+    for (const entry of entries.values()) {
+      if (entry.status === 'ended') continue;
+      halt(entry);
+      setStatus(entry, blocked.status, false);
+      schedule(entry);
     }
   }
 
@@ -140,8 +187,9 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
       .filter((message) => !entry.removed.has(message.id) && !(message.at <= entry.banned.get(message.by)))
       .slice(-BUFFER_ITEMS);
     if (ids.length || authors.length || items.length) {
+      entry.history = null;
       for (const room of entry.rooms) {
-        for (const socket of subscribers(room)) outbox(socket).push({ ids, authors, items });
+        for (const socket of subscribers(room)) outbox(socket, room).push({ videoId: entry.videoId, ids, authors, items });
       }
     }
     return ended;
@@ -155,10 +203,10 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
       entry.pageToken = null;
       entry.videoNotBefore = now + ms;
     };
-    if (failure === 'quota' || failure === 'key') {
-      const status = failure === 'quota' ? 'quota' : 'config';
-      blocked = { until: now + (failure === 'quota' ? QUOTA_RETRY_MS : KEY_RETRY_MS), status };
-      setStatus(entry, status);
+    if (failure === 'quota') {
+      block('quota', QUOTA_RETRY_MS);
+    } else if (failure === 'key') {
+      block('config', KEY_RETRY_MS);
     } else if (failure === 'ended' && entry.obtained) {
       end(entry);
     } else if (failure === 'ended') {
@@ -189,9 +237,16 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
       return;
     }
     const details = Array.isArray(data.items) ? data.items[0]?.liveStreamingDetails : undefined;
+    // 形が違う応答は、通信の失敗として再試行する
+    if (!Array.isArray(data.items) || !optionalTime(details?.actualEndTime)) {
+      fail(entry, 'transient');
+      return;
+    }
     const chatId = details?.activeLiveChatId;
     if (typeof chatId === 'string' && /^[\x21-\x7e]{1,256}$/.test(chatId)) {
       entry.chatId = chatId;
+    } else if (details?.actualEndTime && entry.obtained) {
+      end(entry);
     } else if (!details || details.actualEndTime) {
       entry.videoNotBefore = clock.now() + UNAVAILABLE_RETRY_MS;
       setStatus(entry, 'unavailable');
@@ -215,6 +270,11 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
       fail(entry, failure);
       return;
     }
+    // 形が違う応答は、取得できたことにしない
+    if (!Array.isArray(data.items) || !optionalTime(data.offlineAt)) {
+      fail(entry, 'transient');
+      return;
+    }
     entry.failures = 0;
     entry.obtained = true;
     const { nextPageToken, offlineAt } = data;
@@ -226,11 +286,15 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
     else setStatus(entry, 'active');
   }
 
+  // 次に呼び出せる時刻。ルームの指定は予約の後でも変わるため、呼び出しの直前にも確かめる
+  const notBefore = (entry) => (entry.chatId
+    ? Math.max(entry.chatNotBefore, ...[...entry.rooms].map((room) => roomNotBefore.get(room) ?? 0))
+    : entry.videoNotBefore);
+
   async function step(entry) {
     entry.timer = null;
     if (stopped || !active(entry)) return;
-    if (blocked.until > clock.now()) {
-      setStatus(entry, blocked.status);
+    if (blocked.until > clock.now() || notBefore(entry) > clock.now()) {
       schedule(entry);
       return;
     }
@@ -252,17 +316,12 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
   // 取得する相手がいれば次を予約し、いなければ通信とタイマーを止める
   function schedule(entry) {
     if (stopped || entry.status === 'ended' || !active(entry)) {
-      clock.clearTimeout(entry.timer);
-      entry.timer = null;
-      entry.abort?.abort();
-      entry.abort = null;
+      halt(entry);
       return;
     }
     if (entry.timer !== null || entry.abort) return;
-    const notBefore = entry.chatId
-      ? Math.max(entry.chatNotBefore, ...[...entry.rooms].map((room) => roomNotBefore.get(room) ?? 0))
-      : entry.videoNotBefore;
-    entry.timer = clock.setTimeout(() => step(entry), Math.max(0, notBefore - clock.now(), blocked.until - clock.now()));
+    const now = clock.now();
+    entry.timer = clock.setTimeout(() => step(entry), Math.max(0, notBefore(entry) - now, blocked.until - now));
   }
 
   function entryFor(videoId) {
@@ -270,7 +329,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
     if (!entry) {
       entry = {
         videoId, rooms: new Set(), status: 'waiting', chatId: null, pageToken: null, obtained: false,
-        buffer: [], seen: new Set(), removed: new Set(), banned: new Map(),
+        buffer: [], history: null, seen: new Set(), removed: new Set(), banned: new Map(),
         chatNotBefore: 0, videoNotBefore: 0, failures: 0, timer: null, abort: null, expiry: null,
       };
       entries.set(videoId, entry);
@@ -300,13 +359,17 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
       bindings.set(room, entry);
       entry.rooms.add(room);
     }
-    // 破棄したルームの未送信分は、後から届かないようにする
+    // 破棄したルームの追加分は捨て、削除と追放は配信者へ送りきる
     if (closed) {
-      for (const socket of subscribers(room)) leave(socket);
+      for (const socket of subscribers(room)) {
+        if (socket.isBroadcaster) outboxes.get(socket)?.close();
+        leave(socket);
+      }
       return;
     }
     for (const socket of subscribers(room)) {
-      outbox(socket).push({ reset: true });
+      gate.cancel(room, socket);
+      outbox(socket, room).push({ videoId: videoId || '', reset: true });
       sendStatus(socket, room);
       sendSnapshot(socket, room);
     }
@@ -314,7 +377,14 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
   }
 
   function leave(socket) {
-    outboxes.get(socket)?.stop();
+    const box = outboxes.get(socket);
+    if (!box) return;
+    gate.cancel(box.room, socket);
+    if (socket.isBroadcaster) {
+      const pending = box.take();
+      if (pending.length) carried.set(box.room, [...(carried.get(box.room) ?? []), ...pending]);
+    }
+    box.stop();
     outboxes.delete(socket);
   }
 
@@ -339,7 +409,14 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
     // 参加した接続へ、今の状態と直近の一覧を送る
     join(socket, room) {
       sendStatus(socket, room);
-      if (enabled) sendSnapshot(socket, room);
+      if (!enabled) return;
+      if (socket.isBroadcaster) {
+        for (const removal of carried.get(room) ?? []) outbox(socket, room).push(removal);
+        carried.delete(room);
+      } else {
+        outbox(socket, room).push({ videoId: bindings.get(room)?.videoId ?? '', reset: true });
+      }
+      sendSnapshot(socket, room);
     },
 
     stop() {
@@ -350,6 +427,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded }) {
       }
       for (const outbox of outboxes.values()) outbox.stop();
       outboxes.clear();
+      gate.stop();
       entries.clear();
       bindings.clear();
     },
