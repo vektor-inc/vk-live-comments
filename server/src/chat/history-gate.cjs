@@ -15,7 +15,8 @@ function createHistoryGate({ clock, totalBytes, roomBytes }) {
   let used = 0;
   let timer = null;
 
-  // ルームの中の、今送れる最初の接続の1通を送る。送れない接続は飛ばし、終わった接続は外す
+  // ルームの中の、今送れる最初の接続の1通を送る。送れない接続は飛ばし、終わった接続は外す。
+  // 量は、送信を始められた分だけを数える
   function sendOne(room, queue) {
     for (const [socket, job] of queue) {
       const size = job.offer();
@@ -23,9 +24,11 @@ function createHistoryGate({ clock, totalBytes, roomBytes }) {
       if (!size) continue;
       const spent = roomUsed.get(room) ?? 0;
       if (used + size > totalBytes || spent + size > roomBytes) return false;
+      const more = job.send();
+      if (more !== true) queue.delete(socket);
+      if (more === null) continue;
       used += size;
       roomUsed.set(room, spent + size);
-      if (!job.send()) queue.delete(socket);
       return true;
     }
     return false;
@@ -62,7 +65,7 @@ function createHistoryGate({ clock, totalBytes, roomBytes }) {
      * @param {Object} room   接続が参加しているルーム。
      * @param {Object} socket 送り先。同じ接続の前の依頼は置き換える。
      * @param {Object} job    offer()（次の1通の大きさ。今は送れなければ 0、もう無ければ null）と、
-     *                        send()（送って、残りがあれば true）。
+     *                        send()（送って、残りがあれば true、無ければ false。送れなければ null）。
      */
     request(room, socket, job) {
       if (!queues.has(room)) queues.set(room, new Map());

@@ -73,3 +73,14 @@ test('取り消した接続と停止後は送らない', () => {
   assert.deepEqual(t.take(), ['now']);
   assert.equal(t.clock.pending(), 0);
 });
+
+test('送信を始められなかった分は量に数えず、接続を外して同じ期間のうちに次へ進む', () => {
+  const t = setup(100, 100);
+  let offered = 0;
+  t.gate.request('a', 'cut', { offer: () => { offered += 1; return 100; }, send: () => null });
+  t.request('a', 'next');
+  assert.deepEqual(t.take(), ['next']);
+  t.clock.advance(1000);
+  assert.equal(offered, 1);
+  assert.equal(t.clock.pending(), 0);
+});

@@ -6,7 +6,7 @@ const { createModeration } = require('./moderation.cjs');
 const MAX_FRAME_BYTES = 4000;
 const WINDOW_BYTES = 16 * 1024;
 const WINDOW_MS = 250;
-// 送りきれないときに残すコメントの数。古いものから捨てる
+// 送りきれないときに残すコメントの数（直近の一覧の残りと追加分の合計）。古いものから捨てる
 const MAX_QUEUED_ITEMS = 300;
 // ルームの終了時に、削除と追放をまとめて送る量の上限。超える場合は、その動画のコメント全部を消してもらう
 const MAX_CLOSING_BYTES = 32 * 1024;
@@ -99,6 +99,16 @@ function createOutbox(socket, clock) {
     flush();
   }
 
+  // 直近の一覧の残りから外す分があれば、残りだけを組み立て直す
+  function keepHistory(select) {
+    if (!history) return;
+    const rest = history.flatMap((frame) => frame.items);
+    const kept = select(rest);
+    if (kept.length === rest.length) return;
+    history = historyFrames(videoId, kept);
+    if (!history.length) release();
+  }
+
   return {
     stop() {
       clock.clearTimeout(timer);
@@ -135,15 +145,20 @@ function createOutbox(socket, clock) {
       // 消すコメントは、送る前の分からも外す
       if (change.videoId === videoId && (change.ids?.length || change.authors?.length)) {
         items = items.filter((item) => !isRemoved(item, change));
-        const rest = history?.flatMap((frame) => frame.items) ?? [];
-        if (rest.some((item) => isRemoved(item, change))) {
-          history = historyFrames(videoId, rest.filter((item) => !isRemoved(item, change)));
-          if (!history.length) release();
-        }
+        keepHistory((rest) => rest.filter((item) => !isRemoved(item, change)));
       }
       if (change.items?.length) {
         videoId = change.videoId;
-        items = [...items, ...change.items].slice(-MAX_QUEUED_ITEMS);
+        items = [...items, ...change.items];
+        // 上限を超える分は、直近の一覧の残り、追加分の順に古いものから外す
+        const waitingHistory = history?.reduce((sum, frame) => sum + frame.items.length, 0) ?? 0;
+        let excess = waitingHistory + items.length - MAX_QUEUED_ITEMS;
+        if (excess > 0) {
+          const fromHistory = Math.min(excess, waitingHistory);
+          excess -= fromHistory;
+          items = items.slice(excess);
+          if (fromHistory) keepHistory((rest) => rest.slice(fromHistory));
+        }
       }
       flush();
     },
@@ -173,10 +188,10 @@ function createOutbox(socket, clock) {
       return null;
     },
 
-    // offerHistory() で調べた1通を送る。まだ残りがあれば true
+    // offerHistory() で調べた1通を送る。まだ残りがあれば true、無ければ false。送信を始められなければ null
     sendHistory() {
       const frame = history.shift();
-      if (!sendData(socket, frame.data)) return false;
+      if (!sendData(socket, frame.data)) return null;
       spent += frame.bytes;
       if (history.length) {
         flush();
