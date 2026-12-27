@@ -162,6 +162,8 @@
         this.update('reconnecting');
         return;
       }
+      // ここより前の時刻の飛びは、この接続とは関係が無い。後の tick() で数えると、始めたばかりの接続を捨てる
+      this.lastTick = this.clock.wallNow();
       const { generation } = this;
       const current = () => generation === this.generation;
       let socket;

@@ -458,7 +458,7 @@ class RelayClient {
     if (!this.inRoom || this.videoId === null || !VIDEO_ID.test(videoId)) return Promise.resolve(false);
     if (!this.send({ type: 'setVideo', videoId })) return Promise.resolve(false);
     const result = new Promise(resolve => this.videoRequests.push({ videoId, ...this.videoWait(), resolve }));
-    if (this.videoRequests.length === 1) this.expectVideo();
+    this.expectVideo();
     return result;
   }
 
@@ -472,15 +472,15 @@ class RelayClient {
     return sleeps === this.sleeps && this.clock.now() >= deadline;
   }
 
-  // 先頭の指定の期限まで返事を待つ。期限切れは切れたとみなして接続し直し、未反映にする
+  // 待っている指定のうち、最も早い期限まで返事を待つ。期限切れは切れたとみなして接続し直し、未反映にする
   expectVideo() {
     // 待つ間にスリープを挟んだ指定は、ここから待ち直す
     for (const request of this.videoRequests) {
       if (request.sleeps !== this.sleeps) Object.assign(request, this.videoWait());
     }
-    const [first] = this.videoRequests;
-    this.setTimer('video', Math.max(0, first.deadline - this.clock.now()), () => {
-      if (this.videoExpired(first)) this.lost();
+    const earliest = this.videoRequests.reduce((found, request) => (request.deadline < found.deadline ? request : found));
+    this.setTimer('video', Math.max(0, earliest.deadline - this.clock.now()), () => {
+      if (this.videoExpired(earliest)) this.lost();
       else this.expectVideo();
     });
   }

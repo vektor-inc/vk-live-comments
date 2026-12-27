@@ -531,7 +531,8 @@ function createPage({ hidden = false } = {}) {
     document.hidden = value;
     document.dispatchEvent(new Event('visibilitychange'));
   };
-  return { clock, wall, sockets, last, enable, press, setHidden, shown, navigator, window };
+  const retry = () => element('retry').dispatchEvent(new Event('click'));
+  return { clock, wall, sockets, last, enable, press, retry, setHidden, shown, navigator, window };
 }
 
 const NOTICE = '送信しました。映像には少し遅れて表示されます。';
@@ -741,4 +742,85 @@ test('画面側は、切断の通知より先のクリックを受け付けな�
   assert.equal(p.shown.buttons, 'off');
   p.clock.advance(SECOND);
   assert.deepEqual(p.last().sent, []);
+});
+
+// 回線が切れた端末がスリープから戻った場面を、main.js の配線ごと動かす
+const pageLine = (p, online) => {
+  p.navigator.onLine = online;
+  p.window.dispatchEvent(new Event(online ? 'online' : 'offline'));
+};
+// 切断を count 回起こし、そのたびに次の試行を待つ
+const pageRetried = (p, count) => {
+  for (let i = 0; i < count; i++) {
+    p.last().drop();
+    p.clock.advance(31 * SECOND);
+  }
+};
+// 失敗が続いた場合に、あと何回試すか
+const attemptsLeft = (p) => {
+  const before = p.sockets.length;
+  for (let previous = 0; previous !== p.sockets.length;) {
+    previous = p.sockets.length;
+    pageRetried(p, 1);
+  }
+  return p.sockets.length - before;
+};
+// スリープへ入るまでの操作と、復帰で始めた接続が失敗した後に残る再試行の回数
+const BEFORE_SLEEP = {
+  最初の未開始: { reach: (p) => { pageLine(p, false); p.retry(); }, left: 10 },
+  手動の未開始: { reach: (p) => { pageRetried(p, 11); pageLine(p, false); p.retry(); }, left: 10 },
+  再試行9回使用後: { reach: (p) => { pageRetried(p, 9); pageLine(p, false); }, left: 0 },
+  'failed 後の1回': { reach: (p) => { pageRetried(p, 11); pageLine(p, false); }, left: 0 },
+};
+const comeOnline = (p) => pageLine(p, true);
+// 3秒ごとの時刻の確認と、画面へ戻った時の確認
+const loopTick = (p) => p.clock.advance(0);
+const visibleTick = (p) => p.setHidden(false);
+const WAKE_ORDERS = {
+  'online → タイマーの tick': [comeOnline, loopTick],
+  'タイマーの tick → online': [loopTick, comeOnline],
+  'online → visibilitychange の tick': [comeOnline, visibleTick],
+  'visibilitychange の tick → online': [visibleTick, comeOnline],
+  'online → visibilitychange の tick → タイマーの tick': [comeOnline, visibleTick, loopTick],
+};
+
+test('復帰の通知の順にかかわらず、接続は1回だけ始まり、再試行の数え方は変わらない', () => {
+  for (const [state, { reach, left }] of Object.entries(BEFORE_SLEEP)) {
+    for (const [order, events] of Object.entries(WAKE_ORDERS)) {
+      const name = `${state} × ${order}`;
+      const p = createPage();
+      reach(p);
+      p.clock.stall(80 * SECOND);
+      const before = p.sockets.length;
+      for (const event of events) event(p);
+      assert.equal(p.sockets.length, before + 1, name);
+      assert.equal(p.last().readyState, 0, name);
+      assert.equal(attemptsLeft(p), left, name);
+    }
+  }
+});
+
+test('復帰で始めた接続でも、その後のスリープは時刻の飛びで見つけて接続し直す', () => {
+  for (const connected of [false, true]) {
+    for (const [order, check] of Object.entries({ タイマー: loopTick, visibilitychange: visibleTick })) {
+      const name = `${connected ? '接続中' : '試行中'} × ${order}`;
+      const p = createPage();
+      pageLine(p, false);
+      p.clock.stall(80 * SECOND);
+      comeOnline(p);
+      if (connected) p.enable();
+      p.clock.stall(80 * SECOND);
+      const before = p.sockets.length;
+      check(p);
+      assert.equal(p.sockets.length, before + 1, name);
+    }
+  }
+});
+
+test('再試行の待機中のスリープは、期限が来たタイマーから進んでも、接続を1回だけ始める', () => {
+  const t = setup();
+  t.last().drop();
+  t.clock.stall(80 * SECOND);
+  t.clock.advance(0);
+  assert.deepEqual([t.sockets.length, t.connection.retries, t.last().closed], [2, 1, false]);
 });

@@ -387,6 +387,55 @@ test('映像の指定は、指定ごとに送った時点から10秒で打ち切
   assert.equal(await second, false);
 });
 
+// 返事を受ける接続を保ったままのスリープ（回線は戻っていない）
+const shortSleep = (t, ms) => {
+  t.client.suspend('offline');
+  t.client.suspend('sleeping');
+  t.clock.stall(ms);
+  t.client.resume('sleeping');
+};
+
+test('先の指定を待ち直しても、スリープの後に送った指定は送った時点から10秒で打ち切る', async () => {
+  // 2件目の後に送る指定の数 × 打ち切りの前に届く返事の有無
+  for (const later of [0, 1]) {
+    for (const replied of [false, true]) {
+      const name = `${later} ${replied}`;
+      const t = joined({ videoId: '' });
+      const results = [t.client.setVideo(VIDEO)];
+      t.clock.advance(1000);
+      shortSleep(t, 5000);
+      results.push(t.client.setVideo(''));
+      if (later) { t.clock.advance(1000); results.push(t.client.setVideo(VIDEO)); }
+      if (replied) t.deliver({ type: 'video', videoId: VIDEO });
+      // 2件目は6秒の時点で送ったため、16秒が期限
+      t.clock.advance(later ? 8999 : 9999);
+      assert.equal(t.client.status.phase, 'connected', name);
+      t.clock.advance(1);
+      assert.equal(t.client.status.phase, 'reconnecting', name);
+      assert.deepEqual(await Promise.all(results), [replied, false, ...(later ? [false] : [])], name);
+    }
+  }
+});
+
+test('続けて送った指定の間にスリープを挟んでも、残った指定の期限で打ち切る', async () => {
+  const t = joined({ videoId: '' });
+  const first = t.client.setVideo(VIDEO);
+  t.clock.advance(1000);
+  const second = t.client.setVideo('');
+  shortSleep(t, 5000);
+  t.clock.advance(1000);
+  const third = t.client.setVideo(VIDEO);
+  // 3件目を送った7秒の時点で、前の2件も待ち直す
+  t.clock.advance(9000);
+  t.deliver({ type: 'video', videoId: VIDEO });
+  t.deliver({ type: 'video', videoId: '' });
+  t.clock.advance(999);
+  assert.equal(t.client.status.phase, 'connected');
+  t.clock.advance(1);
+  assert.equal(t.client.status.phase, 'reconnecting');
+  assert.deepEqual([await first, await second, await third], [true, true, false]);
+});
+
 test('戻る部屋の有無を、接続の状態で伝える', () => {
   const t = joined({ videoId: '' });
   t.client.disconnect();
