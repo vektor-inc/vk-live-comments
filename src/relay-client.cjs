@@ -54,17 +54,20 @@ class RelayClient {
    * @param {Function} [options.random] 0 以上 1 未満の乱数。
    * @param {Function} [options.onStatus] 状態が変わったときに呼ぶ。
    * @param {Function} [options.onReactions] 種類ごとの回数を受け取る。
-   * @param {Function} [options.isOnline] 呼んだ時点で回線がつながっていれば true を返す。
+   * @param {Function} [options.checkOnline] 回線の監視に今の状態を確かめさせ、つながっていれば true を返す。
+   *   変化があれば、戻る前に suspend('offline') か resume('offline') が呼ばれる。
    * @param {boolean} [options.reactionsEnabled] 保存してある表示の設定。
    * @param {number} [options.probeIntervalMs] 生存確認を送る間隔。
    * @param {number} [options.replyTimeoutMs] 応答を待つ時間。
    */
-  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, isOnline = () => true, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
-    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, isOnline, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
+  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, checkOnline = () => true, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
+    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, checkOnline, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
     this.generation = 0;
     this.socket = null;
     // 利用者の操作で始めた最初の試行の接続のうち、始めた後に中断していないもの
     this.manualSocket = null;
+    // 直近の中断を伝えられた時点の接続。中断の間に届くリアクションは、後から表示しない
+    this.interruptedSocket = null;
     // 切断の応答を待っている接続
     this.closing = null;
     this.endpoint = null;
@@ -256,6 +259,7 @@ class RelayClient {
     this[reason] = true;
     if (reason === 'sleeping') this.sleeps++;
     this.manualSocket = null;
+    this.interruptedSocket = this.socket;
   }
 
   // 両方の中断が解消したら一度だけ、今の接続や試行、待機を捨てて待たずに接続し直す
@@ -272,7 +276,10 @@ class RelayClient {
   // 認証から60秒以後に送った生存確認へ応答が届いた時点で、再試行の記録を消す。時間の経過や、先に送られていた受信では、
   // 無言の通信断と区別できない。回線の監視には間隔があるため、今の状態も確かめる
   confirmStability(sentAt) {
-    if (sentAt < this.stableAt || this.sleeping || this.offline || !this.isOnline()) return;
+    if (sentAt < this.stableAt) return;
+    const { generation } = this;
+    // ここで見つけた回線の変化も、監視を通して中断や復帰になる。復帰で接続を作り直した場合は、古い接続の応答を使わない
+    if (!this.checkOnline() || generation !== this.generation || this.sleeping || this.offline) return;
     this.resetRecord();
   }
 
@@ -335,7 +342,9 @@ class RelayClient {
     // 表示のオン／オフの通知は、保存してある設定が正なので使わない
     if (message.type === 'room') this.enterRoom(message);
     else if (message.type === 'reactions') {
-      const counts = this.inRoom && this.reactionsEnabled && reactionCounts(message.counts);
+      // 中断より前からの接続で、復帰の処理より先に届いた分は捨てる。中断の後に始めた接続の分は表示する
+      const past = (this.sleeping || this.offline) && this.socket === this.interruptedSocket;
+      const counts = !past && this.inRoom && this.reactionsEnabled && reactionCounts(message.counts);
       if (counts) this.onReactions(counts);
     } else if (message.type === 'roomClosed') {
       this.leaveRoom('公開 URL の受付が終了しました。続ける場合は、新しい公開 URL を作ってください。');

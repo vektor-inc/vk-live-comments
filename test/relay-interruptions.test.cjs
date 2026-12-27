@@ -49,6 +49,20 @@ test('監視の間隔を待たずに、回線の状態を伝えられる', () =>
   assert.deepEqual(t.calls, ['suspend:offline']);
 });
 
+test('確かめた状態を返し、監視をやめた後は読みも伝えもしない', () => {
+  const t = setup();
+  assert.equal(t.check(), true);
+  t.net.online = false;
+  assert.equal(t.check(), false);
+  t.net.online = true;
+  assert.equal(t.check(), true);
+  assert.deepEqual(t.calls, ['suspend:offline', 'resume:offline']);
+  t.stop();
+  t.net.isOnline = () => assert.fail('監視をやめた後は読まない');
+  assert.equal(t.check(), false);
+  assert.equal(t.calls.length, 2);
+});
+
 test('オフラインで起動した場合も、回線が戻ったことを伝える', () => {
   const t = setup({ online: false });
   t.net.online = true;

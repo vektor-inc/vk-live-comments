@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { RelayClient, reactionCounts, PROBE_MESSAGE } = require('../src/relay-client.cjs');
+const { watchRelayInterruptions } = require('../src/relay-interruptions.cjs');
 
 const KEY = 'dummy-broadcaster-key-for-unit-test-0001';
 const ENDPOINT = 'wss://relay.example.test/ws/broadcaster';
@@ -261,18 +262,124 @@ test('応答は送った順に対応づけ、後の確認を送った後に届�
   assert.equal(t.client.retries, 0);
 });
 
-test('回線の監視より先に受信を処理しても、回線が切れていれば記録を消さない', () => {
-  let online = true;
-  const t = retried({ isOnline: () => online });
+// 実際の回線の監視と組み合わせる。poll は3秒ごとの監視
+function watched() {
+  const net = { online: true, isOnline() { return this.online; } };
+  let watcher;
+  let poll;
+  const t = retried({ checkOnline: () => watcher?.check() === true });
+  watcher = watchRelayInterruptions({
+    powerMonitor: { on() {} }, net, client: t.client,
+    timers: { setInterval: callback => { poll = callback; return 1; }, clearInterval() {} },
+  });
+  return { ...t, net, watcher, poll: () => poll() };
+}
+
+// 60秒の生存確認を送り、応答をまだ処理していない状態にする
+function awaiting() {
+  const t = watched();
+  t.room();
   t.clock.advance(30000);
   t.last().silent = true;
   t.clock.advance(30000);
-  // 60秒の確認を送った後で回線が切れ、監視が伝える前に、受信待ちだった応答を処理する
-  online = false;
-  t.last().deliver({ type: 'error', code: 'already_in_room' });
-  assert.equal(t.client.offline, false);
+  return t;
+}
+const ALIVE = { type: 'error', code: 'already_in_room' };
+
+test('監視の合間に見つけた切断も中断として扱い、次の監視までに戻れば接続を作り直して記録を残す', () => {
+  const t = awaiting();
+  const first = t.last();
+  t.net.online = false;
+  first.deliver(ALIVE);
+  assert.equal(t.client.offline, true);
   assert.equal(t.client.retries, 1);
+  first.deliver({ type: 'reactions', counts: { heart: 1 } });
+  assert.deepEqual(t.reactions, []);
+
+  t.net.online = true;
+  t.poll();
+  assert.equal(first.terminated, true);
+  assert.equal(t.sockets.length, 3);
+  assert.equal(t.client.retries, 2);
   assert.notEqual(t.client.retryStartedAt, null);
+});
+
+test('応答の処理で回線が戻ったと分かれば接続を作り直し、古い応答で記録を消さない', () => {
+  const t = awaiting();
+  const first = t.last();
+  t.net.online = false;
+  t.poll();
+  t.net.online = true;
+  // 次の監視より先に、切断の前から待っていた応答を処理する
+  first.deliver(ALIVE);
+  assert.equal(first.terminated, true);
+  assert.equal(t.sockets.length, 3);
+  assert.equal(t.client.retries, 2);
+  assert.notEqual(t.client.retryStartedAt, null);
+  t.poll();
+  assert.equal(t.sockets.length, 3);
+});
+
+test('監視をやめた後と、始める前は、応答で記録を消さない', () => {
+  const stopped = awaiting();
+  stopped.watcher.stop();
+  stopped.last().deliver(ALIVE);
+  assert.equal(stopped.client.retries, 1);
+
+  const early = retried({ checkOnline: () => undefined === true });
+  early.clock.advance(60000);
+  assert.equal(early.client.retries, 1);
+});
+
+test('中断より前からの接続で、復帰の処理より先に届いたリアクションは捨て、入り直した後の分を表示する', () => {
+  for (const reason of ['offline', 'sleeping']) {
+    const t = setup();
+    t.join();
+    const first = t.last();
+    t.client.suspend(reason);
+    first.deliver({ type: 'reactions', counts: { heart: 1 } });
+    assert.deepEqual(t.reactions, [], reason);
+    t.client.resume(reason);
+    t.authenticate();
+    t.room();
+    t.last().deliver({ type: 'reactions', counts: { clap: 2 } });
+    assert.deepEqual(t.reactions, [{ clap: 2 }], reason);
+  }
+});
+
+test('中断の後に始めた接続のリアクションは表示し、次の中断からは捨てる', () => {
+  const t = setup();
+  t.client.suspend('offline');
+  t.join();
+  t.last().deliver({ type: 'reactions', counts: { heart: 1 } });
+  assert.deepEqual(t.reactions, [{ heart: 1 }]);
+  t.client.suspend('sleeping');
+  t.last().deliver({ type: 'reactions', counts: { clap: 1 } });
+  assert.deepEqual(t.reactions, [{ heart: 1 }]);
+});
+
+test('中断の最中に部屋の応答・終了・エラーを処理しても、復帰後の接続と部屋を保つ', () => {
+  const cases = {
+    部屋の応答: { send: t => t.room(), sent: [{ type: 'joinRoom', roomId: ROOM }] },
+    部屋の終了: { send: t => { t.room(); t.last().deliver({ type: 'roomClosed' }); }, sent: [] },
+    部屋が無いという応答: { send: t => t.last().deliver({ type: 'error', code: 'no_room' }), sent: [] },
+    受け付けないという応答: { send: t => t.last().deliver({ type: 'error', code: 'dummy' }), sent: [] },
+  };
+  for (const reason of ['offline', 'sleeping']) {
+    for (const [name, { send, sent }] of Object.entries(cases)) {
+      const t = setup();
+      t.connect();
+      t.client.suspend(reason);
+      // 認証と部屋の作成の応答を、中断の最中に処理する
+      t.authenticate();
+      send(t);
+      t.client.resume(reason);
+      assert.equal(t.sockets.length, 2, `${reason} ${name}`);
+      t.authenticate();
+      assert.equal(t.client.status.phase, 'connected', `${reason} ${name}`);
+      assert.deepEqual(t.last().sent, sent, `${reason} ${name}`);
+    }
+  }
 });
 
 test('中断の最中に届いた場合は、60秒以後に送った確認の応答でも記録を消さない', () => {
