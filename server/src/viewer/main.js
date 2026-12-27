@@ -48,7 +48,7 @@
   document.getElementById('buttons').addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button || button.getAttribute('aria-disabled') === 'true') return;
-    if (!connection.checkLine()) return;
+    if (!connection.canSendReaction()) return;
     if (sender.press(button.dataset.type)) view.pressed(button);
   });
   document.getElementById('retry').addEventListener('click', () => {

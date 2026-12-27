@@ -262,13 +262,25 @@
     }
 
     /**
-     * 接続中だけ送る。
+     * 今リアクションを受け付けて送れるか。スリープと回線の切断は、通知やタイマーより先にここで確かめる。
+     *
+     * @return {boolean} 送れる場合は true。今の接続を捨てた場合は、新しい接続の状態にかかわらず false。
+     */
+    canSendReaction() {
+      const { generation } = this;
+      this.tick();
+      return generation === this.generation && this.checkLine()
+        && this.phase === 'connected' && this.enabled && this.socket?.readyState === 1;
+    }
+
+    /**
+     * リアクションを送れる場合だけ送る。
      *
      * @param {Object} message 送る内容。
      * @return {boolean} 送った場合は true。
      */
     send(message) {
-      if (!this.checkLine() || this.phase !== 'connected' || this.socket?.readyState !== 1) return false;
+      if (!this.canSendReaction()) return false;
       this.socket.send(JSON.stringify(message));
       return true;
     }

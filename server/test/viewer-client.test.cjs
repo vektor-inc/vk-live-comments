@@ -498,14 +498,14 @@ function createPage({ hidden = false } = {}) {
   const element = (id) => elements[id] ??= Object.assign(new EventTarget(), { id });
   const document = Object.assign(new EventTarget(), { hidden, getElementById: element });
   const navigator = { onLine: true };
-  const shown = { line: '' };
+  const shown = { line: '', pressed: 0 };
   const window = Object.assign(new EventTarget(), {
     WebSocket: FakeSocket,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     createViewerView: () => ({
       render: (screen) => { shown.line = screen.line.join(''); shown.buttons = screen.buttons; },
-      renderVideo() {}, showUnavailable() {}, announce() {}, pressed() {}, focusBand() {},
+      renderVideo() {}, showUnavailable() {}, announce() {}, pressed: () => { shown.pressed++; }, focusBand() {},
     }),
   });
   const context = vm.createContext({
@@ -814,6 +814,55 @@ test('復帰で始めた接続でも、その後のスリープは時刻の飛�
       check(p);
       assert.equal(p.sockets.length, before + 1, name);
     }
+  }
+});
+
+const reactions = (socket) => JSON.parse(JSON.stringify(socket.sent));
+
+test('スリープの直前に押した分は、復帰後にまとめ送信が先に動いても送らず、送信の案内も連打制限の数にも入れない', () => {
+  const p = createPage();
+  p.enable();
+  p.press();
+  p.clock.stall(80 * SECOND);
+  // 期限の早いまとめ送信のタイマーが、時刻の確認より先に動く
+  p.clock.advance(0);
+  assert.deepEqual([p.sockets.length, reactions(p.sockets[0])], [2, []]);
+  p.enable();
+  assert.doesNotMatch(p.shown.line, /送信しました/);
+  for (let i = 0; i < 10; i++) p.press();
+  p.clock.advance(500);
+  assert.deepEqual(reactions(p.last()), [{ type: 'reaction', counts: { heart: 10 } }]);
+  // 初回の案内は、実際に送れた時点で出る（10回分は制限の文が先）
+  p.clock.advance(5500);
+  assert.equal(p.shown.line, NOTICE);
+});
+
+test('復帰直後のクリックは、時刻の確認より先でも反応を出さず、接続し直した後は押せる', () => {
+  const p = createPage();
+  p.enable();
+  p.clock.stall(80 * SECOND);
+  p.press();
+  assert.deepEqual([p.sockets.length, p.shown.pressed, p.shown.buttons], [2, 0, 'off']);
+  p.clock.advance(500);
+  assert.deepEqual(p.sockets.map(reactions), [[], []]);
+  p.enable();
+  assert.doesNotMatch(p.shown.line, /送信しました/);
+  p.press();
+  p.clock.advance(500);
+  assert.equal(p.shown.pressed, 1);
+  assert.deepEqual(reactions(p.last()), [{ type: 'reaction', counts: { heart: 1 } }]);
+});
+
+test('時刻の飛びが無ければ、押した分をそのまま送る', () => {
+  // 75秒は、スリープとみなさない上限
+  for (const stall of [0, 75 * SECOND]) {
+    const p = createPage();
+    p.enable();
+    p.press();
+    p.clock.stall(stall);
+    p.clock.advance(500);
+    assert.deepEqual([p.sockets.length, p.shown.pressed, p.shown.line], [1, 1, NOTICE], String(stall));
+    assert.deepEqual(reactions(p.last()), [{ type: 'reaction', counts: { heart: 1 } }], String(stall));
   }
 });
 
