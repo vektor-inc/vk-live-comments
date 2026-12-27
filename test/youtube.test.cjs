@@ -28,6 +28,27 @@ test('チャットを取得し、指定された取得間隔を守る。切断�
   assert.equal(cancelled, 7);
 });
 
+test('動画とチャットの取得で、APIキーをヘッダーで送る', async () => {
+  const requests = [];
+  const chat = new YouTubeChat({
+    onComment() {}, onStatus() {}, schedule: () => 1, cancel() {},
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, json: async () => url.pathname.endsWith('/videos')
+        ? { items: [{ liveStreamingDetails: { activeLiveChatId: 'chat' } }] }
+        : { nextPageToken: 'page2', items: [] } };
+    },
+  });
+  await chat.connect({ url: 'abcdefghijk', key: 'dummy-api-key' });
+  assert.deepEqual(requests.map(({ url }) => url.pathname), ['/youtube/v3/videos', '/youtube/v3/liveChat/messages']);
+  for (const { url, options } of requests) {
+    assert.equal(url.href.includes('dummy-api-key'), false);
+    assert.equal(url.searchParams.has('key'), false);
+    assert.equal(options.headers['x-goog-api-key'], 'dummy-api-key');
+  }
+  chat.disconnect();
+});
+
 test('接続待ちの間に切断しても、遅れてコメントを取得しない', async () => {
   let resolve;
   let calls = 0;

@@ -37,10 +37,10 @@ class YouTubeChat {
 
   async request(resource, params) {
     const url = new URL(`https://www.googleapis.com/youtube/v3/${resource}`);
-    url.search = new URLSearchParams({ ...params, key: this.key }).toString();
+    url.search = new URLSearchParams(params).toString();
     let response;
     try {
-      response = await this.fetchImpl(url, { signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(15000)]) });
+      response = await this.fetchImpl(url, { headers: { 'x-goog-api-key': this.key }, signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(15000)]) });
     } catch (error) {
       if (error.name === 'AbortError') throw error;
       throw new Error('YouTubeに接続できません。ネットワークを確認して、再接続してください。');
