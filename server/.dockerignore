@@ -1,0 +1,5 @@
+# 必要なものだけを配置先へ送る
+*
+!package.json
+!package-lock.json
+!src

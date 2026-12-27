@@ -1,0 +1,17 @@
+{
+  "name": "vk-live-comments-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "視聴者ページのリアクションを配信ごとに分けて VK Live Comments へ届ける中継サーバー",
+  "main": "src/index.cjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/index.cjs",
+    "test": "node --test test/*.test.cjs"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}

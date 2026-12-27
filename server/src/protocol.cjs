@@ -1,0 +1,85 @@
+const REACTIONS = ['heart', 'clap', 'surprised', 'cracker', 'hundred'];
+// 1通の中の、1種類あたりの回数の上限
+const MAX_COUNT_PER_MESSAGE = 100;
+
+// 配信者が送れるメッセージと、type 以外の項目の型
+const BROADCASTER_MESSAGES = {
+  auth: { key: 'string' },
+  createRoom: {},
+  joinRoom: { roomId: 'string' },
+  endRoom: {},
+  setReactionsEnabled: { enabled: 'boolean' },
+};
+
+/**
+ * 受信した内容を JSON のオブジェクトとして読む。
+ *
+ * @param {Buffer} data 受信したテキストメッセージ。
+ * @return {Object|null} 読めない場合とオブジェクト以外は null。
+ */
+function parseObject(data) {
+  try {
+    const value = JSON.parse(data.toString('utf8'));
+    return isPlainObject(value) ? value : null;
+  } catch {
+    // 例外の文には受信内容（接続キーを含みうる）が入るため、記録しない
+    return null;
+  }
+}
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 項目が過不足なく指定の名前だけかを判定する。
+ *
+ * @param {Object} value 判定するオブジェクト。
+ * @param {string[]} keys 必要な項目名。
+ * @return {boolean} 一致すれば true。
+ */
+function hasExactKeys(value, keys) {
+  const actual = Object.keys(value);
+  return actual.length === keys.length && actual.every((key) => keys.includes(key));
+}
+
+/**
+ * 配信者のメッセージを検証する。
+ *
+ * @param {Buffer} data 受信したテキストメッセージ。
+ * @return {Object|null} 不正な場合は null。
+ */
+function parseBroadcasterMessage(data) {
+  const message = parseObject(data);
+  if (!message || !Object.hasOwn(BROADCASTER_MESSAGES, message.type)) {
+    return null;
+  }
+  const fields = BROADCASTER_MESSAGES[message.type];
+  const valid = hasExactKeys(message, ['type', ...Object.keys(fields)])
+    && Object.entries(fields).every(([name, type]) => typeof message[name] === type);
+  return valid ? message : null;
+}
+
+/**
+ * 視聴者のリアクションを検証する。
+ *
+ * @param {Buffer} data 受信したテキストメッセージ。
+ * @return {Object|null} 種類ごとの回数。不正な場合は null。
+ */
+function parseReactionMessage(data) {
+  const message = parseObject(data);
+  if (!message || !hasExactKeys(message, ['type', 'counts']) || message.type !== 'reaction') {
+    return null;
+  }
+  const { counts } = message;
+  if (!isPlainObject(counts)) {
+    return null;
+  }
+  const entries = Object.entries(counts);
+  const valid = entries.length > 0 && entries.every(([name, count]) => (
+    REACTIONS.includes(name) && Number.isInteger(count) && count >= 1 && count <= MAX_COUNT_PER_MESSAGE
+  ));
+  return valid ? counts : null;
+}
+
+module.exports = { REACTIONS, parseBroadcasterMessage, parseReactionMessage };
