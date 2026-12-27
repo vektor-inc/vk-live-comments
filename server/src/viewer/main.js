@@ -1,0 +1,89 @@
+// 接続・送信・表示をつなぐ
+(() => {
+  const RECONNECTED = '接続しました。';
+  const SENDABLE = 'また送れます。';
+  const UNAVAILABLE = 'この URL は現在使えません。URL が正しいか、配信者の案内を確認してください。';
+  const clock = {
+    now: () => performance.now(),
+    wallNow: () => Date.now(),
+    setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+    clearTimeout: (timer) => window.clearTimeout(timer),
+  };
+  const roomId = location.pathname.slice('/r/'.length);
+  const view = window.createViewerView();
+  // 最後に接続に成功した後（まだ無ければページを開いた後）に、接続できない状態を通ったか
+  let troubled = false;
+  let wasLimited = false;
+
+  const connection = new window.ViewerConnection({
+    url: `${location.protocol === 'http:' ? 'ws:' : 'wss:'}//${location.host}/ws/rooms/${roomId}`,
+    WebSocketImpl: window.WebSocket,
+    clock,
+    isOnline: () => navigator.onLine,
+    onChange: (state) => {
+      if (state.phase === 'reconnecting' || state.phase === 'failed') troubled = true;
+      const reconnected = state.phase === 'connected' && troubled;
+      // 下の接続の確認で通知が入れ子になるため、先に戻す。確認で接続し直した場合は、その通知で目印がまた立ち、次の成功で読み上げる
+      if (reconnected) troubled = false;
+      // 送れない状態になった時点で、未送信分を捨てる
+      if (state.phase !== 'connected' || !state.enabled) sender.discard();
+      // スリープや回線の切断は通知より先に起きるため、伝える直前に確かめる
+      if (reconnected && connection.checkConnection()) view.announce('band-announce', RECONNECTED);
+      render();
+      // 使えない URL の案内は読み上げの対象ではないため、接続できない状態の後に差し替わった場合はここで伝える
+      if (state.phase === 'unavailable' && troubled) view.announce('page-announce', UNAVAILABLE);
+    },
+  });
+  const sender = new window.ReactionSender({
+    clock,
+    send: (counts) => connection.send({ type: 'reaction', counts }),
+    onChange: () => render(),
+  });
+
+  function render() {
+    // 下の確認で描き直しが入れ子になるため、読み上げが重ならないよう先に記録する
+    const released = wasLimited && !sender.limited;
+    wasLimited = sender.limited;
+    // 切れた通知の処理中に確かめると接続し直しが重なるため、接続中で受け付けている場合だけ確かめる
+    const sendable = released && connection.phase === 'connected' && connection.enabled && connection.canSendReaction();
+    // 確認で接続し直すことがあるため、状態はこの後に読む
+    const { state } = connection;
+    const screen = window.viewerState(state, sender);
+    view.render(screen);
+    // 裏のタブでは読めないため、表示時間を数えない
+    sender.noticeShown(screen.noticeShown && !document.hidden);
+    view.renderVideo(state.videoId, state.phase);
+    view.showUnavailable(state.phase === 'unavailable');
+    // お知らせの内容と違う状態になったら消す
+    if (screen.buttons !== 'ready') view.retract('line-announce', SENDABLE);
+    if (state.phase !== 'connected') view.retract('band-announce', RECONNECTED);
+    if (sendable) view.announce('line-announce', SENDABLE);
+  }
+
+  // 押せないボタンはフォーカスを保つため disabled にせず、ここで無視する
+  document.getElementById('buttons').addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button || button.getAttribute('aria-disabled') === 'true') return;
+    if (!connection.canSendReaction()) return;
+    if (sender.press(button.dataset.type)) view.pressed(button);
+  });
+  document.getElementById('retry').addEventListener('click', () => {
+    if (connection.phase === 'incompatible') {
+      location.reload();
+      return;
+    }
+    view.focusBand();
+    connection.reconnect();
+  });
+
+  // 回線の切断と復帰、画面へ戻った時のスリープの確認
+  window.addEventListener('offline', () => connection.setOffline());
+  window.addEventListener('online', () => connection.setOnline());
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) connection.tick();
+    render();
+  });
+
+  connection.start({ online: navigator.onLine });
+  render();
+})();

@@ -8,6 +8,7 @@ const MAX_RETRY_DELAY_MS = 30000;
 const RETRY_LIMIT_MS = 30 * 60 * 1000;
 const STABLE_MS = 60000;
 const MAX_MESSAGE_LENGTH = 4096;
+const VIDEO_ID = /^(?:[A-Za-z0-9_-]{11})?$/;
 const OPEN = 1;
 const PROBE_INTERVAL_MS = 30000;
 const REPLY_TIMEOUT_MS = 10000;
@@ -79,6 +80,8 @@ class RelayClient {
     this.sleeps = 0;
     this.settleConnect = null;
     this.timers = {};
+    // 返事を待っている映像の指定（送った順）
+    this.videoRequests = [];
     this.resetRecord();
     this.resetSession();
     this.phase = 'idle';
@@ -90,6 +93,10 @@ class RelayClient {
       phase: this.phase,
       message: this.message,
       viewerUrl: this.viewerUrl,
+      inRoom: this.inRoom,
+      // 次に認証できた時、作った部屋へ戻る要求を送るか
+      returnsToRoom: this.returnsTo(this.endpoint),
+      videoId: this.videoId,
       canCreateRoom: this.phase === 'connected' && !this.inRoom && !this.pending,
     };
   }
@@ -98,18 +105,34 @@ class RelayClient {
     return this.room?.roomId ?? null;
   }
 
+  // その接続先で認証した時に、作った部屋へ戻る要求を送るか
+  returnsTo(endpoint) {
+    return this.room !== null && this.room.endpoint === endpoint;
+  }
+
   resetRecord() {
     this.retryStartedAt = null;
     this.retries = 0;
   }
 
   resetSession() {
+    this.failVideoRequests();
     this.authenticated = false;
+    // joinRoom に表示のオン／オフを添えられる中継サーバーか
+    this.joinSettings = false;
     this.inRoom = false;
     this.pending = null;
     // 応答を待っている生存確認の送信時刻（送った順）
     this.probes = [];
     this.viewerUrl = '';
+    // 視聴者ページに映している動画。null は、ルームの外か、中継サーバーが未対応
+    this.videoId = null;
+  }
+
+  // 返事を待っている映像の指定を、未反映として終える
+  failVideoRequests() {
+    this.clearTimer('video');
+    for (const { resolve } of this.videoRequests.splice(0)) resolve(false);
   }
 
   update(phase, message) {
@@ -283,8 +306,11 @@ class RelayClient {
     this.resetRecord();
   }
 
+  // 切断を始めた接続などで送れない場合は false
   send(message) {
-    if (this.socket?.readyState === OPEN) this.socket.send(JSON.stringify(message));
+    if (this.socket?.readyState !== OPEN) return false;
+    this.socket.send(JSON.stringify(message));
+    return true;
   }
 
   // 期限までに応答が無ければ切れたとみなす。待つ間にスリープを挟んだ場合は待ち直す
@@ -334,13 +360,14 @@ class RelayClient {
 
     // 認証の完了までは、ほかのメッセージを受け付けない
     if (message.type === 'authenticated') {
-      if (!this.authenticated) this.accept(createRoom);
+      if (!this.authenticated) this.accept(createRoom, message.joinReactionsEnabled === true);
       return;
     }
     if (!this.authenticated) return;
 
     // 表示のオン／オフの通知は、保存してある設定が正なので使わない
     if (message.type === 'room') this.enterRoom(message);
+    else if (message.type === 'video') this.confirmVideo(message.videoId);
     else if (message.type === 'reactions') {
       // 中断より前からの接続で、復帰の処理より先に届いた分は捨てる。中断の後に始めた接続の分は表示する
       const past = (this.sleeping || this.offline) && this.socket === this.interruptedSocket;
@@ -355,7 +382,10 @@ class RelayClient {
         return;
       }
       // no_room は表示の設定などへの応答で、部屋の作成や復帰の応答ではない。部屋の終了は先に roomClosed で届く
-      if (message.code === 'no_room') return;
+      if (message.code === 'no_room') {
+        this.failVideoRequests();
+        return;
+      }
       const joining = this.pending === 'join';
       this.settleRequest();
       if (message.code === 'room_not_found' && joining) this.leaveRoom('前の公開 URL は使えなくなりました。続ける場合は、新しい公開 URL を作ってください。');
@@ -364,19 +394,22 @@ class RelayClient {
   }
 
   // 認証できたら、部屋へ戻るか、利用者の操作の接続なら部屋を作る
-  accept(createRoom) {
+  accept(createRoom, joinSettings) {
     // 期限を過ぎてから届いた認証は、タイマーより先に処理する場合でも受け付けない
     if (this.expired()) { this.giveUp(); return; }
     if (this.clock.now() >= this.attemptDeadline) { this.lost(); return; }
     this.authenticated = true;
+    this.joinSettings = joinSettings;
     this.finishConnect(true);
     this.clearTimer('attempt');
     this.clearTimer('limit');
     this.stableAt = this.clock.now() + STABLE_MS;
     this.scheduleProbe();
     // 部屋は、作った中継サーバーでだけ戻る。別の接続先の試行では記録を消さない
-    if (this.room?.endpoint === this.endpoint) {
-      this.request('join', { type: 'joinRoom', roomId: this.roomId });
+    if (this.returnsTo(this.endpoint)) {
+      // 対応する中継サーバーには今の表示の設定を添え、受け付けを再開する前に合わせてもらう
+      const settings = this.joinSettings ? { reactionsEnabled: this.reactionsEnabled } : {};
+      this.request('join', { type: 'joinRoom', roomId: this.roomId, ...settings });
       this.update('connected', '中継サーバー 接続中');
     } else if (createRoom) {
       this.phase = 'connected';
@@ -390,12 +423,13 @@ class RelayClient {
     this.update('connected', '公開 URL を作っています…');
   }
 
-  enterRoom({ roomId, viewerUrl, reactionsEnabled }) {
+  enterRoom({ roomId, viewerUrl, reactionsEnabled, videoId }) {
     if (!this.pending || typeof roomId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(roomId)) return;
     if (this.pending === 'join' && roomId !== this.roomId) return;
     this.settleRequest();
     this.inRoom = true;
     this.viewerUrl = validViewerUrl(viewerUrl, roomId) ? viewerUrl : '';
+    this.videoId = typeof videoId === 'string' && VIDEO_ID.test(videoId) ? videoId : null;
     // 公開 URL を使えない応答では、覚えている部屋を置き換えない
     if (this.viewerUrl) this.room = { endpoint: this.endpoint, roomId };
     // 保存してある設定を正として、中継サーバー側の値を合わせる
@@ -404,16 +438,71 @@ class RelayClient {
   }
 
   leaveRoom(message) {
-    if (this.room?.endpoint === this.endpoint) this.room = null;
+    if (this.returnsTo(this.endpoint)) this.room = null;
     this.inRoom = false;
+    this.failVideoRequests();
     this.settleRequest();
     this.viewerUrl = '';
+    this.videoId = null;
     this.update('connected', message);
+  }
+
+  /**
+   * 視聴者ページに映す動画を指定する。未対応の中継サーバーは知らないメッセージで切断するため、送らない。
+   * 中継サーバーが確定した指定を返すまで、videoId は変えない。
+   *
+   * @param {string} videoId 動画 ID。空文字は指定の解除。
+   * @return {Promise<boolean>} 反映を確認できたら true。送れない・切れた・部屋が無い場合は false。
+   */
+  setVideo(videoId) {
+    if (!this.inRoom || this.videoId === null || !VIDEO_ID.test(videoId)) return Promise.resolve(false);
+    if (!this.send({ type: 'setVideo', videoId })) return Promise.resolve(false);
+    const result = new Promise(resolve => this.videoRequests.push({ videoId, ...this.videoWait(), resolve }));
+    this.expectVideo();
+    return result;
+  }
+
+  // 映像の指定1件の、待ち始めの記録
+  videoWait() {
+    return { deadline: this.clock.now() + this.replyTimeoutMs, sleeps: this.sleeps };
+  }
+
+  // 期限切れは、期限を過ぎ、待つ間にスリープを挟んでいない場合だけ。タイマーと返事のどちらが先でも、ここで決める
+  videoExpired({ deadline, sleeps }) {
+    return sleeps === this.sleeps && this.clock.now() >= deadline;
+  }
+
+  // 待っている指定のうち、最も早い期限まで返事を待つ。期限切れは切れたとみなして接続し直し、未反映にする
+  expectVideo() {
+    // 待つ間にスリープを挟んだ指定は、ここから待ち直す
+    for (const request of this.videoRequests) {
+      if (request.sleeps !== this.sleeps) Object.assign(request, this.videoWait());
+    }
+    const earliest = this.videoRequests.reduce((found, request) => (request.deadline < found.deadline ? request : found));
+    this.setTimer('video', Math.max(0, earliest.deadline - this.clock.now()), () => {
+      if (this.videoExpired(earliest)) this.lost();
+      else this.expectVideo();
+    });
+  }
+
+  // 返事は送った順に届く
+  confirmVideo(videoId) {
+    const request = this.videoRequests[0];
+    if (!request || videoId !== request.videoId) return;
+    // タイマーより先に処理した場合も、期限切れの返事は受け付けない
+    if (this.videoExpired(request)) { this.lost(); return; }
+    this.videoRequests.shift();
+    this.clearTimer('video');
+    if (this.videoRequests.length > 0) this.expectVideo();
+    this.videoId = videoId;
+    this.onStatus(this.status);
+    request.resolve(true);
   }
 
   setReactionsEnabled(enabled) {
     this.reactionsEnabled = enabled;
-    if (this.inRoom) this.send({ type: 'setReactionsEnabled', enabled });
+    // 部屋へ戻る応答を待つ間の変更も、続けて送る
+    if (this.inRoom || this.pending === 'join') this.send({ type: 'setReactionsEnabled', enabled });
   }
 }
 

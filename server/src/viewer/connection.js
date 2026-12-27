@@ -1,0 +1,297 @@
+// 中継サーバーとの接続と再接続。取り決めは docs/spec.md の「中継サーバー」
+(() => {
+  const CONNECT_TIMEOUT_MS = 10000;
+  const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
+  const MAX_RETRY_DELAY_MS = 30000;
+  const MAX_RETRIES = 10;
+  const STABLE_MS = 60000;
+  // 60秒のタイマーがこれより遅れた場合は、途中で止まっていたとみなす
+  const STABLE_LATE_MS = 5000;
+  const TICK_MS = 3000;
+  // 時刻がこれ以上飛んだらスリープとみなす。裏のタブはタイマーが約1分間隔になるため、それより長くする
+  const SLEEP_GAP_MS = 75000;
+
+  window.ViewerConnection = class ViewerConnection {
+    /**
+     * @param {Object} options
+     * @param {string} options.url 接続先。
+     * @param {Function} options.WebSocketImpl WebSocket。
+     * @param {Object} options.clock now（端末の時刻の補正に影響されない経過時間）、wallNow（端末の時刻。
+     *   スリープの検知だけに使う）、setTimeout、clearTimeout。
+     * @param {Function} [options.isOnline] 回線がつながっていれば true を返す。
+     * @param {Function} [options.random] 0 以上 1 未満の乱数。
+     * @param {Function} [options.onChange] 状態が変わったときに呼ぶ。
+     */
+    constructor({ url, WebSocketImpl, clock, random = Math.random, onChange = () => {}, isOnline = () => true }) {
+      Object.assign(this, { url, WebSocketImpl, clock, random, onChange, isOnline });
+      // connecting / connected / reconnecting / failed / incompatible / closed / unavailable
+      this.phase = 'connecting';
+      this.everConnected = false;
+      this.enabled = false;
+      // null は、まだ通知が届いていない
+      this.videoId = null;
+      this.retries = 0;
+      this.generation = 0;
+      this.interruptions = 0;
+      this.offline = false;
+      // 回線待ちで、まだ始めていない接続（最初と利用者の操作）。再試行に数えない
+      this.unattempted = false;
+      this.stopped = false;
+      this.socket = null;
+      this.timers = {};
+    }
+
+    get state() {
+      return { phase: this.phase, everConnected: this.everConnected, enabled: this.enabled, videoId: this.videoId };
+    }
+
+    start({ online = true } = {}) {
+      this.offline = !online;
+      this.lastTick = this.clock.wallNow();
+      const loop = () => {
+        this.clock.setTimeout(loop, TICK_MS);
+        this.tick();
+      };
+      this.clock.setTimeout(loop, TICK_MS);
+      this.open();
+    }
+
+    update(phase = this.phase) {
+      this.phase = phase;
+      this.onChange(this.state);
+    }
+
+    // 時刻の飛びでスリープを見つける
+    tick() {
+      const now = this.clock.wallNow();
+      const gap = now - this.lastTick;
+      this.lastTick = now;
+      if (gap <= SLEEP_GAP_MS) return;
+      this.interruptions++;
+      this.resume();
+    }
+
+    /**
+     * 今の回線の状態を読む。切れていれば、通知が届く前でも setOffline() と同じ扱いにする。
+     * 接続、送信、記録の消去、再試行を進める前は、必ずこれを通す。
+     *
+     * @return {boolean} 進めてよければ true。切れているか、通知された切断の復帰の通知がまだなら false。
+     */
+    checkLine() {
+      if (!this.isOnline()) this.setOffline();
+      return !this.offline;
+    }
+
+    // 回線が切れたら、接続と待機を捨てる。戻るまで試行しない
+    setOffline() {
+      this.offline = true;
+      this.interruptions++;
+      if (this.stopped) return;
+      this.discard();
+      this.update('reconnecting');
+    }
+
+    // 回線が戻った通知。再試行を使い切って止まった場合（failed）は、切断の通知が無くても1回だけ試す。
+    // ほかの理由（配信終了、非互換、使えない URL）で止まった場合は動かさない
+    setOnline() {
+      const exhausted = this.phase === 'failed';
+      if (!this.offline && !exhausted) return;
+      this.offline = false;
+      // 通知を処理する前にまた切れていた場合は、次の通知を待つ
+      if (!this.checkLine()) return;
+      if (exhausted) this.stopped = false;
+      if (this.stopped) return;
+      if (this.unattempted) {
+        this.update('connecting');
+        this.open();
+        return;
+      }
+      // 回数を使い切る直前や、使い切った後でも、戻ったら1回は試す
+      this.retries = Math.min(this.retries, MAX_RETRIES - 1);
+      this.resume();
+    }
+
+    // 復帰したら、今の接続や試行、待機を捨てて待たずに接続し直す
+    resume() {
+      if (!this.stopped) this.lost({ immediately: true });
+    }
+
+    // スリープを挟んで期限が来たタイマーは、復帰の処理に任せる
+    setTimer(name, ms, action) {
+      this.clearTimer(name);
+      this.timers[name] = this.clock.setTimeout(() => {
+        const { generation } = this;
+        this.tick();
+        if (generation === this.generation) action();
+      }, ms);
+    }
+
+    clearTimer(name) {
+      if (this.timers[name] !== undefined) this.clock.clearTimeout(this.timers[name]);
+      delete this.timers[name];
+    }
+
+    // 今の接続と待機を捨てる。世代を進めるので、捨てた接続からの通知は無視される
+    discard() {
+      this.generation++;
+      for (const name of Object.keys(this.timers)) this.clearTimer(name);
+      const { socket } = this;
+      this.socket = null;
+      socket?.close(1000);
+    }
+
+    // 再接続をやめる
+    end(phase) {
+      this.stopped = true;
+      this.discard();
+      this.update(phase);
+    }
+
+    // 利用者の操作。記録を消して、最初の接続としてすぐに接続する
+    reconnect() {
+      this.stopped = false;
+      this.retries = 0;
+      this.discard();
+      this.update('connecting');
+      this.open();
+    }
+
+    open() {
+      this.unattempted = !this.checkLine();
+      if (this.unattempted) {
+        this.update('reconnecting');
+        return;
+      }
+      // ここより前の時刻の飛びは、この接続とは関係が無い。後の tick() で数えると、始めたばかりの接続を捨てる
+      this.lastTick = this.clock.wallNow();
+      const { generation } = this;
+      const current = () => generation === this.generation;
+      let socket;
+      try {
+        socket = new this.WebSocketImpl(this.url);
+      } catch {
+        this.lost();
+        return;
+      }
+      this.socket = socket;
+      this.live = false;
+      this.attemptDeadline = this.clock.now() + CONNECT_TIMEOUT_MS;
+      this.setTimer('attempt', CONNECT_TIMEOUT_MS, () => this.lost());
+      socket.addEventListener('message', (event) => {
+        if (current()) this.receive(event.data);
+      });
+      socket.addEventListener('close', (event) => {
+        if (!current()) return;
+        if (event.code === 4000) this.end('closed');
+        else if (event.code === 4404) this.end(this.everConnected ? 'closed' : 'unavailable');
+        else if ([4400, 1008, 1009].includes(event.code)) this.end('incompatible');
+        else this.lost();
+      });
+    }
+
+    // 切れた、または試行に失敗した。上限内なら次の試行を予約する
+    lost({ immediately = false } = {}) {
+      this.discard();
+      // 回線が切れている間は、再試行を予約も加算もしない。戻ったら setOnline() が接続する
+      if (!this.checkLine()) {
+        this.update('reconnecting');
+        return;
+      }
+      if (this.retries >= MAX_RETRIES) {
+        this.end('failed');
+        return;
+      }
+      this.update('reconnecting');
+      const retry = () => {
+        // 回数を加える前に確かめる
+        if (!this.checkLine()) return;
+        if (this.retries >= MAX_RETRIES) {
+          this.end('failed');
+          return;
+        }
+        this.retries++;
+        this.open();
+      };
+      if (immediately) {
+        retry();
+        return;
+      }
+      // 待ち時間は回数で決め、50〜100%の乱数にする
+      const base = RETRY_DELAYS_MS[this.retries] ?? MAX_RETRY_DELAY_MS;
+      this.setTimer('retry', Math.round(base * (0.5 + this.random() * 0.5)), retry);
+    }
+
+    receive(data) {
+      let message;
+      try {
+        message = JSON.parse(data);
+      } catch {
+        return;
+      }
+      if (message?.type === 'reactionsEnabled' && typeof message.enabled === 'boolean') {
+        // 打ち切りのタイマーが遅れていても、期限を過ぎた応答では成功にしない
+        if (!this.live && this.clock.now() >= this.attemptDeadline) {
+          this.lost();
+          return;
+        }
+        this.enabled = message.enabled;
+        // 最初の受け付け状態が届いた時点で、接続の成功とする
+        if (this.live) this.update();
+        else this.succeed();
+      } else if (message?.type === 'video' && /^(?:[A-Za-z0-9_-]{11})?$/.test(message.videoId)) {
+        this.videoId = message.videoId;
+        this.update();
+      } else if (message?.type === 'roomClosed') {
+        this.end('closed');
+      }
+    }
+
+    // 60秒続いたら、再試行の記録を消す
+    succeed() {
+      this.live = true;
+      this.everConnected = true;
+      this.clearTimer('attempt');
+      const since = this.clock.now();
+      const { interruptions } = this;
+      this.setTimer('stable', STABLE_MS, () => {
+        const continued = this.checkLine() && interruptions === this.interruptions
+          && this.clock.now() - since <= STABLE_MS + STABLE_LATE_MS;
+        if (continued) this.retries = 0;
+      });
+      this.update('connected');
+    }
+
+    /**
+     * 今の接続が使えるか。スリープと回線の切断は、通知やタイマーより先にここで確かめる。
+     *
+     * @return {boolean} 使える場合は true。今の接続を捨てた場合は、新しい接続の状態にかかわらず false。
+     */
+    checkConnection() {
+      const { generation } = this;
+      this.tick();
+      return generation === this.generation && this.checkLine()
+        && this.phase === 'connected' && this.socket?.readyState === 1;
+    }
+
+    /**
+     * 今リアクションを受け付けて送れるか。
+     *
+     * @return {boolean} 送れる場合は true。
+     */
+    canSendReaction() {
+      return this.checkConnection() && this.enabled;
+    }
+
+    /**
+     * リアクションを送れる場合だけ送る。
+     *
+     * @param {Object} message 送る内容。
+     * @return {boolean} 送った場合は true。
+     */
+    send(message) {
+      if (!this.canSendReaction()) return false;
+      this.socket.send(JSON.stringify(message));
+      return true;
+    }
+  };
+})();

@@ -7,7 +7,8 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.cjs",
-    "test:smoke": "node test/smoke.cjs"
+    "test:smoke": "node test/smoke.cjs",
+    "test:viewer": "node test/viewer-smoke.cjs"
   },
   "devDependencies": {
     "electron": "45.7.0",

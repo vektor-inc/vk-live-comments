@@ -9,7 +9,7 @@ const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDel
 const { RelayClient } = require('./relay-client.cjs');
 const { RelayConnection } = require('./relay-connection.cjs');
 const { watchRelayInterruptions } = require('./relay-interruptions.cjs');
-const { relayUrlOptions } = require('./relay-url.cjs');
+const { relayUrlOptions, parseRelayUrl } = require('./relay-url.cjs');
 const WebSocket = require('ws');
 const { validLayout } = require('./comment-layout.cjs');
 const { selectStreamComments } = require('./chat-stream.cjs');
@@ -273,6 +273,27 @@ handle('reactions-test', () => showReactions({ heart: 2, clap: 2, surprised: 2, 
 handle('relay-connect', options => relayConnection.connect(options));
 handle('relay-disconnect', () => relayConnection.disconnect());
 handle('relay-create-room', () => relay.createRoom());
+// 入力中の URL へ接続した場合に、作った部屋へ戻るか。URL の読み方は接続と同じ
+handle('relay-returns-to-room', url => {
+  const target = parseRelayUrl(url, relayOptions);
+  return target !== null && relay.returnsTo(target.endpoint);
+});
+// 配信 URL の欄の値を写せるかを確かめる
+handle('viewer-video-parse', value => {
+  try { return { ok: true, videoId: videoIdFrom(value) }; }
+  catch { return { ok: false }; }
+});
+// 視聴者ページに映す動画を指定する。空欄は指定の解除
+handle('viewer-video', async value => {
+  if (typeof value !== 'string') return { ok: false };
+  let videoId = '';
+  if (value.trim()) {
+    try { videoId = videoIdFrom(value); }
+    catch { return { ok: false, invalid: true }; }
+  }
+  // 中継サーバーが反映を返すまで待つ
+  return await relay.setVideo(videoId) ? { ok: true, videoId } : { ok: false };
+});
 // コピーする値はレンダラーから受け取らず、検証済みの公開 URL だけを使う
 handle('relay-copy-url', () => {
   const { viewerUrl } = relay.status;

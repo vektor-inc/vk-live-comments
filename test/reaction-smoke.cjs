@@ -103,6 +103,15 @@ async function createViewer(port, roomId) {
     assert.deepEqual(await overlay.evaluate(() => [...new Set([...document.querySelectorAll('.reaction')].map(el => el.dataset.type))].sort()), ['clap', 'cracker', 'heart', 'hundred', 'surprised']);
     await gone();
 
+    // 映像の欄が空で未編集なら、配信URL の欄の有効な値を写す（送信はしない）
+    const videoMessage = page.locator('#viewer-video-message');
+    const videoText = text => page.waitForFunction(text => document.getElementById('viewer-video-message').textContent.startsWith(text), text, { timeout: 5000 });
+    await page.locator('#video-url').fill('https://youtu.be/dQw4w9WgXcQ');
+    await page.locator('#video-url').press('Tab');
+    await page.waitForFunction(() => document.getElementById('viewer-video').value === 'https://youtu.be/dQw4w9WgXcQ');
+    assert.equal(await videoMessage.textContent(), '接続すると、この映像を視聴者ページに反映します。');
+    assert.equal(await page.locator('#apply-video').isDisabled(), true);
+
     // 通常の平文 URL は拒否し、接続キーが違う場合は再接続しない
     await page.locator('#relay-url').fill('http://127.0.0.1:1');
     await page.locator('#relay-key').fill(KEY);
@@ -152,6 +161,31 @@ async function createViewer(port, roomId) {
 
     // 視聴者のリアクションが配信画面に出る
     viewer = await createViewer(port, roomId);
+
+    // 先に入力した映像は、部屋に入った時点で届く
+    const videos = () => viewer.messages.filter(m => m.type === 'video').map(m => m.videoId);
+    await until(() => videos().at(-1) === 'dQw4w9WgXcQ');
+    await videoText('視聴者ページに反映しました。');
+    // 形式の誤りでは、映している映像を変えない
+    await page.locator('#viewer-video').fill('https://studio.youtube.com/video/abcdefghijk/livestreaming');
+    await videoText('まだ反映していません。');
+    await page.locator('#apply-video').click();
+    await videoText('YouTube の配信 URL として読み取れません。');
+    assert.equal(videos().at(-1), 'dQw4w9WgXcQ');
+    for (const theme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.locator('.viewer-section').screenshot({ path: path.join(output, `viewer-video-invalid-${theme}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: null });
+    // 空で反映すると消え、キーボードの Enter でも反映できる
+    await page.locator('#viewer-video').fill('');
+    await page.locator('#apply-video').click();
+    await videoText('視聴者ページの映像を消しました。');
+    await until(() => videos().at(-1) === '');
+    await page.locator('#viewer-video').fill('https://www.youtube.com/watch?v=abcdefghijk');
+    await page.locator('#viewer-video').press('Enter');
+    await videoText('視聴者ページに反映しました。');
+    await until(() => videos().at(-1) === 'abcdefghijk');
     viewer.react({ heart: 2, clap: 1 });
     await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 3);
     await gone();
@@ -268,6 +302,8 @@ async function createViewer(port, roomId) {
     await until(() => proxy.rooms > joined);
     viewer.react({ cracker: 1 });
     await overlay.waitForFunction(() => globalThis.shown.includes('cracker'));
+    // 同じ部屋へ戻った後も、映像の指定は保たれる
+    await videoText('視聴者ページに反映しました。');
     // 中継サーバーがまとめて送る間隔より長く待ち、遅れて届くものが無いことを確かめる
     await wait(1000);
     assert.deepEqual(await overlay.evaluate(() => globalThis.shown), ['cracker']);
@@ -368,6 +404,37 @@ async function createViewer(port, roomId) {
     assert.equal(saved.includes(KEY), false);
     assert.equal(saved.includes('/r/'), false);
 
+    // 映像欄の返事待ち、確認の失敗、戻る前の案内を撮る。返事はメインプロセス側で差し替える（直後に再起動する）
+    const captureVideo = async (name, text) => {
+      await page.waitForFunction(text => document.getElementById('viewer-video-message').textContent === text, text);
+      for (const theme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator('.viewer-section').screenshot({ path: path.join(output, `viewer-video-${name}-${theme}.png`) });
+      }
+      await page.emulateMedia({ colorScheme: null });
+    };
+    const replaceVideoHandler = result => app.evaluate(({ ipcMain }, result) => {
+      ipcMain.removeHandler('viewer-video');
+      ipcMain.handle('viewer-video', () => result ?? new Promise(() => {}));
+    }, result);
+    await page.locator('#viewer-video').fill('https://youtu.be/abcdefghijk');
+    await replaceVideoHandler({ ok: false });
+    await page.locator('#apply-video').click();
+    await captureVideo('failed', '反映できたか確認できませんでした。「映像を反映」をもう一度押してください。');
+    await replaceVideoHandler(null);
+    await page.locator('#apply-video').click();
+    await captureVideo('sending', '視聴者ページに反映しています…');
+    await page.locator('#viewer-video').fill('https://youtu.be/dQw4w9WgXcQ');
+    await page.locator('#relay-disconnect').click();
+    await captureVideo('returning', '接続したあと「映像を反映」を押すと、視聴者ページに反映します。');
+    // 接続先の欄を別の中継サーバーにすると、そこには戻る部屋が無い。元へ戻すと案内も戻る
+    await page.locator('#relay-url').fill('wss://other.example.test');
+    await videoText('接続すると、この映像を視聴者ページに反映します。');
+    await page.locator('#relay-url').fill(proxyUrl);
+    await videoText('接続したあと「映像を反映」を押すと');
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+
     // 再起動すると URL と保存状態が戻り、キーを入力せずに接続できる
     await page.locator('#reaction-enabled').uncheck();
     await page.waitForFunction(async () => !(await window.liveComments.getState()).reactionsEnabled);
@@ -379,6 +446,47 @@ async function createViewer(port, roomId) {
     assert.equal(await page.locator('#viewer-url-block').isHidden(), true);
     await page.locator('#relay-connect').click();
     await status('接続中');
+    await page.waitForFunction(() => document.getElementById('viewer-url').value.startsWith('https://live.example.test/r/'));
+
+    // 切断中に配信URL の欄から写した値は、同じ部屋へ戻った時に一度だけ送る
+    const rejoined = await createViewer(port, (await page.locator('#viewer-url').inputValue()).split('/').at(-1));
+    const sentVideos = () => rejoined.messages.filter(m => m.type === 'video').map(m => m.videoId);
+    await until(() => sentVideos().length === 1);
+    await page.locator('#relay-disconnect').click();
+    await status('未接続');
+    await page.locator('#video-url').fill('https://youtu.be/dQw4w9WgXcQ');
+    await page.locator('#video-url').press('Tab');
+    await page.waitForFunction(() => document.getElementById('viewer-video').value === 'https://youtu.be/dQw4w9WgXcQ');
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+    await page.waitForFunction(() => document.getElementById('viewer-video-message').textContent === '視聴者ページに反映しました。');
+    await until(() => sentVideos().length === 2);
+    await wait(500);
+    assert.deepEqual(sentVideos(), ['', 'dQw4w9WgXcQ']);
+    rejoined.socket.close();
+
+    // 自動の再接続で映像を送っても、操作していないエラー通知は消さず、送信に失敗した場合は通知する
+    const notice = page.locator('#notice');
+    const reconnectWithVideo = async (url, shown) => {
+      proxy.cut();
+      await status('再接続中…');
+      await page.locator('#viewer-video').fill(url);
+      await page.evaluate(shown);
+      proxy.restore();
+      await status('接続中');
+    };
+    await reconnectWithVideo('https://youtu.be/abcdefghijk', () => notice(new Error('YouTube に接続できませんでした。')));
+    await videoText('視聴者ページに反映しました。');
+    assert.equal(await notice.isVisible(), true);
+    assert.equal(await notice.textContent(), 'YouTube に接続できませんでした。');
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('viewer-video');
+      ipcMain.handle('viewer-video', () => { throw new Error('dummy-video-failure'); });
+    });
+    await reconnectWithVideo('https://youtu.be/dQw4w9WgXcQ', () => { document.getElementById('notice').hidden = true; });
+    await videoText('反映できたか確認できませんでした。');
+    await notice.waitFor();
+    assert.match(await notice.textContent(), /dummy-video-failure/);
 
     // 保存先と違うホストへは、保存した接続キーを送らない
     await page.locator('#relay-disconnect').click();

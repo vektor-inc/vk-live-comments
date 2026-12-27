@@ -61,10 +61,10 @@ test('存在しないルームは拒否する', async (t) => {
   assert.deepEqual(await client.closed, { code: 4404, reason: 'room_not_found' });
 });
 
-test('HTTP は稼働確認だけに応え、画面や内部の情報を返さない', async (t) => {
+test('HTTP は稼働確認と視聴者ページのほかには、内部の情報を返さない', async (t) => {
   const context = await startServer(t);
   const { roomId } = await context.createRoom();
-  for (const [url, status, body] of [['/healthz', 200, 'ok'], [`/r/${roomId}`, 404, 'not found'], ['/', 404, 'not found']]) {
+  for (const [url, status, body] of [['/healthz', 200, 'ok'], [`/r/${roomId}/`, 404, 'not found'], ['/', 404, 'not found']]) {
     const response = await fetch(`http://${context.base}${url}`);
     assert.equal(response.status, status, url);
     assert.equal(await response.text(), body);

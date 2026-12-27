@@ -140,9 +140,13 @@ test('type が文字列でないメッセージは、表示の状態を変えず
   const viewer = await context.viewer(roomId);
   client.send({ type: ['endRoom'] });
   assert.equal((await client.closed).code, 4400);
+  assert.deepEqual(await viewer.next(), { type: 'reactionsEnabled', enabled: false });
   await viewer.sync();
   assert.equal(viewer.inbox.length, 0);
-  assert.equal((await context.viewer(roomId)).state.enabled, true);
+  // 配信者が戻れば、表示の設定はオンのまま
+  const back = await context.broadcaster();
+  back.send({ type: 'joinRoom', roomId });
+  assert.equal((await back.next()).reactionsEnabled, true);
 });
 
 test('30分を過ぎていれば、タイマーより先に戻っても受け付けない', async (t) => {
@@ -150,6 +154,7 @@ test('30分を過ぎていれば、タイマーより先に戻っても受け付
   const { client, roomId } = await context.createRoom();
   const viewer = await context.viewer(roomId);
   await context.disconnect(client);
+  assert.deepEqual(await viewer.next(), { type: 'reactionsEnabled', enabled: false });
   const back = await context.broadcaster();
   context.clock.stall(30 * MINUTE);
   back.send({ type: 'joinRoom', roomId });
@@ -208,6 +213,7 @@ test('配信者の切断から30分で破棄する', async (t) => {
   const { client, roomId } = await context.createRoom();
   const viewer = await context.viewer(roomId);
   await context.disconnect(client);
+  assert.deepEqual(await viewer.next(), { type: 'reactionsEnabled', enabled: false });
 
   await context.elapse(30 * MINUTE - 1);
   assert.equal(context.server.stats().rooms, 1);

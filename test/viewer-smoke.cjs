@@ -1,0 +1,434 @@
+// 視聴者ページをブラウザ（非表示の Chromium）で操作して確かめる。事前に npm ci --prefix server が必要。
+// YouTube の埋め込みは偽物に差し替え、ほかの外部への通信は止める。
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const net = require('node:net');
+const path = require('node:path');
+const AppWebSocket = require('ws');
+const { createRelayServer } = require('../server/src/server.cjs');
+
+const KEY = 'dummy-broadcaster-key-for-viewer-test-0001';
+const MISSING_ROOM = 'abcdefghijklmnopqrstuv';
+const FIRST_VIDEO = 'dQw4w9WgXcQ';
+const SECOND_VIDEO = 'abcdefghijk';
+const PHONE = { width: 390, height: 844 };
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function until(condition, label = '条件が満たされません。') {
+  for (let i = 0; i < 500; i++) {
+    if (await condition()) return;
+    await wait(20);
+  }
+  throw new Error(label);
+}
+
+function freePort() {
+  return new Promise(resolve => {
+    const server = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+async function createBroadcaster(port) {
+  const socket = new AppWebSocket(`ws://127.0.0.1:${port}/ws/broadcaster`, { headers: { Authorization: `Bearer ${KEY}` } });
+  const messages = [];
+  socket.on('message', data => messages.push(JSON.parse(data.toString())));
+  await until(() => messages.length === 1);
+  return {
+    messages,
+    send: message => socket.send(JSON.stringify(message)),
+    close: () => socket.close(),
+    async room(message) {
+      const before = messages.length;
+      socket.send(JSON.stringify(message));
+      await until(() => messages.slice(before).some(m => m.type === 'room'));
+      return messages.slice(before).find(m => m.type === 'room');
+    },
+    reactions: () => messages.filter(m => m.type === 'reactions').map(m => m.counts),
+  };
+}
+
+(async () => {
+  const output = process.env.VK_LIVE_COMMENTS_SCREENSHOTS || path.join(__dirname, '..', 'artifacts');
+  await fs.mkdir(output, { recursive: true });
+  const port = await freePort();
+  const origin = `http://127.0.0.1:${port}`;
+  const relay = createRelayServer({ broadcasterKey: KEY, port, host: '127.0.0.1', allowedOrigin: origin, trustFlyClientIp: false }, { logger: { info() {}, error() {} } });
+  await relay.listen();
+  let browser;
+  const errors = [];
+  const external = [];
+
+  async function open(url, options = {}, prepare = async () => {}) {
+    const context = await browser.newContext({ viewport: PHONE, ...options });
+    await context.route(target => new URL(target).origin !== origin, route => {
+      const target = new URL(route.request().url());
+      if (target.hostname === 'www.youtube-nocookie.com') {
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><meta charset="utf-8"><body style="margin:0;background:#5b6570;color:#fff;font:14px sans-serif;display:grid;place-items:center;height:100vh">埋め込みプレーヤー（偽物）' });
+      }
+      external.push(target.href);
+      return route.abort();
+    });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (/Content Security Policy/i.test(message.text())) errors.push(message.text()); });
+    await prepare(page);
+    await page.goto(url);
+    return page;
+  }
+
+  const pill = (page, text) => page.waitForFunction(text => document.getElementById('pill-text').textContent === text, text, { timeout: 15000 });
+  const line = (page, text) => page.waitForFunction(text => document.getElementById('line-text').textContent === text, text, { timeout: 15000 });
+  const bandText = page => page.locator('#band-text').textContent();
+  const buttons = page => page.locator('#buttons button');
+  const disabled = page => buttons(page).evaluateAll(list => list.map(el => el.getAttribute('aria-disabled')));
+  const all = value => Array(5).fill(value);
+  const box = (page, selector) => page.locator(selector).evaluate(el => el.getBoundingClientRect().toJSON());
+  const noHorizontalScroll = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+  const rows = page => buttons(page).evaluateAll(list => {
+    const rects = list.map(el => el.getBoundingClientRect());
+    const tops = [...new Set(rects.map(rect => Math.round(rect.top)))];
+    return { counts: tops.map(top => rects.filter(rect => Math.round(rect.top) === top).length), width: Math.min(...rects.map(rect => rect.width)), height: Math.min(...rects.map(rect => rect.height)) };
+  });
+  // 後の issue で増える6個目を、ダミーで足す
+  const addDummy = page => page.evaluate(() => {
+    const dummy = document.querySelector('#buttons button').cloneNode(true);
+    dummy.id = 'dummy';
+    document.getElementById('buttons').append(dummy);
+  });
+  const removeDummy = page => page.evaluate(() => document.getElementById('dummy').remove());
+  const shot = (page, name) => page.screenshot({ path: path.join(output, `viewer-${name}.png`), animations: 'disabled' });
+
+  try {
+    browser = await chromium.launch();
+    const broadcaster = await createBroadcaster(port);
+    const room = await broadcaster.room({ type: 'createRoom' });
+    const url = `${origin}/r/${room.roomId}`;
+    const page = await open(url, { colorScheme: 'light', reducedMotion: 'no-preference' });
+
+    // 接続できると受信中になり、映像は未指定
+    await pill(page, '受信中');
+    assert.deepEqual(await disabled(page), all('false'));
+    assert.equal(await bandText(page), '');
+    assert.equal(await page.locator('#video-note').textContent(), '配信の映像は、まだ指定されていません。指定されると、ここに表示されます。');
+    assert.equal(await page.locator('.comment').textContent().then(text => text.trim()), 'このページでは、まだコメントを投稿できません。');
+    assert.equal(await page.locator('.comment a').count(), 0);
+    await shot(page, 'phone-no-video-light');
+
+    // 読み上げの対象は、状態の文とお知らせで分け、ほかの対象やボタンを含めない
+    const regions = await page.locator('[role="status"], [role="alert"], [aria-live]').evaluateAll(list => list.map(el => ({
+      id: el.id, mixed: el.querySelectorAll('button, [role="status"], [role="alert"], [aria-live]').length,
+    })));
+    assert.deepEqual(regions, ['band-text', 'band-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
+    assert.equal(await page.locator('#retry').evaluate(el => el.closest('[role="status"], [role="alert"], [aria-live]')), null);
+
+    // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
+    const sharedSockets = [];
+    const shared = await open(`${url}?fbclid=Shared123&utm_source=sns`, {}, async target => {
+      target.on('websocket', socket => sharedSockets.push(socket.url()));
+    });
+    await pill(shared, '受信中');
+    assert.deepEqual(sharedSockets, [`${origin.replace('http:', 'ws:')}/ws/rooms/${room.roomId}`]);
+    await shared.context().close();
+
+    // 映像の指定と変更
+    const frame = page.locator('#video iframe');
+    broadcaster.send({ type: 'setVideo', videoId: FIRST_VIDEO });
+    await frame.waitFor();
+    assert.equal(await frame.getAttribute('src'), `https://www.youtube-nocookie.com/embed/${FIRST_VIDEO}?playsinline=1&rel=0`);
+    assert.equal(await frame.getAttribute('title'), '配信の映像');
+    assert.equal(await frame.getAttribute('referrerpolicy'), 'strict-origin-when-cross-origin');
+    assert.equal(await page.locator('#video-note').isHidden(), true);
+    broadcaster.send({ type: 'setVideo', videoId: SECOND_VIDEO });
+    await page.waitForFunction(id => document.querySelector('#video iframe')?.src.includes(id), SECOND_VIDEO);
+    assert.equal(await frame.count(), 1);
+    assert.equal(await page.locator('#line-announce').textContent(), '映像が変わりました。');
+    // 受付の状態が変わっても、映像のお知らせは残る
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: false });
+    await line(page, 'いまはリアクションを受け付けていません。');
+    assert.equal(await page.locator('#line-announce').textContent(), '映像が変わりました。');
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+    await page.frameLocator('#video iframe').locator('body').waitFor();
+
+    // 押すと手元に反応が出て、まとめて配信者へ届く。初回だけ案内を出す
+    await page.getByRole('button', { name: 'ハートを送る' }).click();
+    assert.equal(await page.locator('.float').count(), 1);
+    await until(() => broadcaster.reactions().length === 1);
+    assert.deepEqual(broadcaster.reactions()[0], { heart: 1 });
+    await line(page, '送信しました。映像には少し遅れて表示されます。');
+    await shot(page, 'phone-sent-light');
+
+    // 10回目で連打制限になり、数秒で戻る
+    for (let i = 0; i < 9; i++) await page.getByRole('button', { name: '拍手を送る' }).click();
+    await line(page, 'いまは送れません。数秒待つと、また送れます。');
+    assert.deepEqual(await disabled(page), all('true'));
+    assert.equal(await page.locator('#buttons').getAttribute('data-state'), 'limited');
+    await shot(page, 'phone-limited-light');
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready', null, { timeout: 8000 });
+    assert.equal(await page.locator('#line-announce').textContent(), 'また送れます。');
+    await until(() => broadcaster.reactions().reduce((sum, counts) => sum + (counts.clap || 0), 0) === 9);
+    // 解除のお知らせは、残っている間に受付がオフになったら消える
+    assert.equal(await page.locator('#line-announce').textContent(), 'また送れます。');
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: false });
+    await line(page, 'いまはリアクションを受け付けていません。');
+    assert.equal(await page.locator('#line-announce').textContent(), '');
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+
+    // 320 / 375 / 390px で、5個でも6個でも1列に収まり、44px 以上で横スクロールが出ない
+    for (const width of [320, 375, 390]) {
+      await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+      for (const count of [5, 6]) {
+        if (count === 6) await addDummy(page);
+        const layout = await rows(page);
+        assert.deepEqual(layout.counts, [count], `${width}px ${count}個`);
+        assert.ok(layout.width >= 43.99 && layout.height >= 44, `${width}px ${count}個: ${layout.width}x${layout.height}`);
+        assert.equal(await noHorizontalScroll(page), true, `${width}px`);
+        await shot(page, `phone-${width}-${count}`);
+        if (count === 6) await removeDummy(page);
+      }
+      // 映像は 200px 以上で、上から映像・チャット・コメント欄・ボタンの順
+      const video = await box(page, '#video');
+      const [chat, comment, reactions] = [await box(page, '.chat'), await box(page, '.comment'), await box(page, '#buttons')];
+      assert.ok(video.height >= 200);
+      assert.ok(video.bottom <= chat.top + .5 && chat.bottom <= comment.top + .5);
+      assert.ok(comment.top < reactions.top);
+    }
+
+    // 文字サイズ 200% では、1段に3個で折り返す
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    assert.deepEqual((await rows(page)).counts, [3, 2]);
+    await addDummy(page);
+    assert.deepEqual((await rows(page)).counts, [3, 3]);
+    await removeDummy(page);
+    assert.equal(await noHorizontalScroll(page), true);
+    await page.screenshot({ path: path.join(output, 'viewer-phone-320-text200.png'), fullPage: true });
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+
+    // PC は映像の横にチャット、ボタンは映像の下で左寄せ
+    await page.setViewportSize({ width: 1280, height: 720 });
+    let video = await box(page, '#video');
+    let chat = await box(page, '.chat');
+    const first = await box(page, '#buttons button:first-child');
+    assert.ok(chat.left >= video.right - .5);
+    assert.ok(first.top >= video.bottom - .5);
+    assert.deepEqual([first.left, first.width, first.height], [24, 72, 56]);
+    assert.equal(await noHorizontalScroll(page), true);
+    await shot(page, 'pc-light');
+
+    // 横向きは2列で、見出し行を隠しても読み上げには残し、6個が1列に収まる
+    for (const size of [{ width: 568, height: 320 }, { width: 844, height: 390 }]) {
+      await page.setViewportSize(size);
+      await addDummy(page);
+      const layout = await rows(page);
+      assert.deepEqual(layout.counts, [6], `${size.width}px`);
+      assert.ok(layout.width >= 43.99 && layout.height >= 44);
+      await removeDummy(page);
+      video = await box(page, '#video');
+      chat = await box(page, '.chat');
+      assert.ok(chat.left >= video.right - .5 && video.height >= 200);
+      assert.ok((await box(page, '.head')).height <= 1);
+      assert.equal(await page.getByRole('heading', { name: 'ライブ配信' }).count(), 1);
+      assert.equal(await noHorizontalScroll(page), true);
+      await shot(page, `landscape-${size.width}`);
+    }
+
+    // ダーク設定に従う
+    await page.setViewportSize(PHONE);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(20, 24, 27)');
+    await shot(page, 'phone-dark');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await shot(page, 'pc-dark');
+    await page.setViewportSize(PHONE);
+    await page.emulateMedia({ colorScheme: 'light' });
+
+    // 動きを減らす設定では、浮く絵柄を出さず、色の変化だけにする
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.waitForFunction(() => !document.querySelector('.float'));
+    await page.getByRole('button', { name: 'ハートを送る' }).click();
+    assert.equal(await page.locator('.float').count(), 0);
+    assert.equal(await page.locator('[data-type="heart"]').evaluate(el => el.classList.contains('pressed') && getComputedStyle(el).transform), 'none');
+    // 背景の色に加えて、枠と内側の線でも押したことを示す。寸法は変えない
+    const pressed = await page.locator('[data-type="heart"]').evaluate(el => {
+      const style = getComputedStyle(el);
+      const { width, height } = el.getBoundingClientRect();
+      return { border: style.borderTopColor, shadow: style.boxShadow, width: style.borderTopWidth, size: [width, height] };
+    });
+    assert.equal(pressed.border, 'rgb(17, 102, 74)');
+    assert.match(pressed.shadow, /rgb\(17, 102, 74\).*inset/);
+    assert.equal(pressed.width, '1px');
+    assert.deepEqual(pressed.size, await page.locator('[data-type="clap"]').evaluate(el => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]));
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+    // キーボードの順は5個のボタンの並びで、Enter と Space で送れる。名前で読み上げられる
+    const names = ['ハートを送る', '拍手を送る', '驚いている顔を送る', 'クラッカーを送る', '100点を送る'];
+    await page.evaluate(() => document.activeElement.blur());
+    await page.reload();
+    await pill(page, '受信中');
+    const focused = [];
+    for (let i = 0; i < 8 && focused.length < 5; i++) {
+      await page.keyboard.press('Tab');
+      const name = await page.evaluate(() => document.activeElement.getAttribute('aria-label'));
+      if (name) focused.push(name);
+    }
+    assert.deepEqual(focused, names);
+    assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
+    const before = broadcaster.reactions().length;
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    await until(() => broadcaster.reactions().length > before);
+    assert.deepEqual(broadcaster.reactions().at(-1), { hundred: 2 });
+    for (const name of names) assert.equal(await page.getByRole('button', { name }).count(), 1);
+    assert.equal(await page.getByRole('group', { name: 'リアクション' }).count(), 1);
+
+    // オフの間は押せず、押しても送らない。フォーカスは残る
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: false });
+    await line(page, 'いまはリアクションを受け付けていません。');
+    assert.deepEqual(await disabled(page), all('true'));
+    const count = broadcaster.reactions().length;
+    await page.getByRole('button', { name: 'ハートを送る' }).click({ force: true });
+    await page.keyboard.press('Enter');
+    await wait(800);
+    assert.equal(broadcaster.reactions().length, count);
+    await shot(page, 'phone-off-light');
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+
+    // 配信者が切れている間も押せず、戻れば押せる。映像はそのまま
+    broadcaster.close();
+    await line(page, 'いまはリアクションを受け付けていません。');
+    assert.deepEqual(await disabled(page), all('true'));
+    assert.equal(await page.locator('#pill-text').textContent(), '受信中');
+    const back = await createBroadcaster(port);
+    await back.room({ type: 'joinRoom', roomId: room.roomId });
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+    assert.equal(await frame.count(), 1);
+
+    // 受付の終了。ボタンは押せないまま残し、映像も消さない
+    back.send({ type: 'endRoom' });
+    await pill(page, '配信終了');
+    assert.equal(await bandText(page), 'このページでのリアクションの受付は終了しました。');
+    assert.equal(await page.locator('#retry').isHidden(), true);
+    assert.equal(await buttons(page).count(), 5);
+    assert.deepEqual(await disabled(page), all('true'));
+    assert.equal(await page.locator('#line-text').textContent(), '');
+    assert.equal(await frame.count(), 1);
+    await shot(page, 'phone-closed-light');
+
+    // 終了後に開いた URL と、存在しないルームは、同じ案内だけを出す
+    for (const target of [url, `${origin}/r/${MISSING_ROOM}`]) {
+      const missing = await open(target);
+      await missing.locator('#unavailable').waitFor();
+      // 読み上げ先は、使えない URL の画面で隠れる欄の外に置く
+      assert.equal(await missing.locator('.app > #page-announce').count(), 1);
+      for (const selector of ['#video', '.chat', '.comment', '.reactions', '#retry']) assert.equal(await missing.locator(selector).isHidden(), true, selector);
+      assert.equal(await missing.getByRole('heading', { name: 'この URL は現在使えません' }).count(), 1);
+      await shot(missing, 'phone-unavailable');
+      // 文字サイズ 200% の見出しと本文の折り返し
+      for (const width of [320, 375]) {
+        await missing.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+        await missing.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        assert.equal(await noHorizontalScroll(missing), true, `${width}px`);
+        await shot(missing, `unavailable-${width}-text200`);
+      }
+      await missing.context().close();
+    }
+
+    // ここからは、接続の結果を差し替えて確かめる。時刻は進めて待つ
+    let mode = 'fail';
+    let sockets = 0;
+    let live;
+    const mocked = await open(`${origin}/r/${MISSING_ROOM}`, {}, async target => {
+      await target.clock.install();
+      await target.routeWebSocket(/\/ws\/rooms\//, socket => {
+        sockets++;
+        live = socket;
+        if (mode === 'fail') socket.close({ code: 1011 });
+        else if (mode === 'incompatible') socket.close({ code: 4400 });
+        else if (mode === 'ok') socket.send(JSON.stringify({ type: 'reactionsEnabled', enabled: true }));
+      });
+    });
+    const runUntil = async text => {
+      for (let i = 0; i < 40; i++) {
+        if (await mocked.locator('#pill-text').textContent() === text) return;
+        await mocked.clock.runFor(31000);
+        await wait(50);
+      }
+      throw new Error(`${text} になりません。`);
+    };
+    const bandAfterDelay = async text => {
+      await mocked.clock.runFor(2000);
+      await until(async () => await bandText(mocked) === text, text);
+    };
+
+    // 一度もつながらない場合。10回の再試行でやめて、「再接続する」を出す
+    await pill(mocked, '再接続中');
+    await mocked.clock.runFor(2100);
+    assert.equal(await bandText(mocked), '接続できていません。自動でもう一度試しています。');
+    assert.deepEqual(await disabled(mocked), all('true'));
+    await shot(mocked, 'phone-reconnecting');
+    await runUntil('切断');
+    assert.equal(sockets, 11);
+    assert.equal(await bandText(mocked), '接続できませんでした。');
+    assert.equal(await mocked.locator('#line-text').textContent(), '');
+    await shot(mocked, 'phone-failed');
+
+    // 「再接続する」はキーボードでも押せて、フォーカスは帯へ移る
+    mode = 'hold';
+    await mocked.getByRole('button', { name: '再接続する' }).focus();
+    await mocked.keyboard.press('Enter');
+    await pill(mocked, '接続しています…');
+    assert.equal(await mocked.evaluate(() => document.activeElement.id), 'band');
+    assert.deepEqual(await disabled(mocked), all('true'));
+    live.send(JSON.stringify({ type: 'reactionsEnabled', enabled: true }));
+    await pill(mocked, '受信中');
+
+    // 接続後に切れた場合は帯の文が変わり、戻ると読み上げる
+    mode = 'hold';
+    await live.close({ code: 1011 });
+    await pill(mocked, '再接続中');
+    await bandAfterDelay('接続が切れました。自動で再接続しています。');
+    mode = 'ok';
+    await live.close({ code: 1011 }).catch(() => {});
+    await runUntil('受信中');
+    assert.equal(await mocked.locator('#band-announce').textContent(), '接続しました。');
+    mode = 'fail';
+    await live.close({ code: 1011 });
+    await pill(mocked, '再接続中');
+    assert.equal(await mocked.locator('#band-announce').textContent(), '');
+    await runUntil('切断');
+    assert.equal(await bandText(mocked), '接続が切れました。リアクションは送れません。');
+
+    // 内容の食い違いによる切断は、再接続せずに案内する
+    mode = 'incompatible';
+    const attempts = sockets;
+    await mocked.getByRole('button', { name: '再接続する' }).click();
+    await pill(mocked, '切断');
+    await until(async () => (await bandText(mocked)).startsWith('接続できませんでした。再読み込み'));
+    await mocked.clock.runFor(120000);
+    assert.equal(sockets, attempts + 1);
+    await shot(mocked, 'phone-incompatible');
+
+    // 取り決めが合わない場合のボタンは、ページを読み込み直す
+    await mocked.evaluate(() => { window.beforeReload = true; });
+    await mocked.getByRole('button', { name: 'ページを再読み込み' }).click();
+    await mocked.waitForFunction(() => window.beforeReload === undefined);
+    await until(() => sockets === attempts + 2);
+
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
+    console.log(`視聴者ページの操作テストが完了しました。画像: ${output}`);
+  } finally {
+    await browser?.close();
+    await relay.close();
+  }
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
