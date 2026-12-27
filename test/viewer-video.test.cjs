@@ -224,6 +224,8 @@ function reflected() {
   const t = createForm();
   t.form.entered(inside(), '');
   t.form.applied(t.form.sending(VIDEO), VIDEO);
+  // 反映した映像を含む状態が届く
+  t.form.entered(inside(VIDEO), VIDEO);
   return t;
 }
 
@@ -232,7 +234,11 @@ test('部屋の中で欄を変えた後の、要求の状態ごとの案内と�
   const cases = [
     ['要求なし', () => null, () => {}, 'returning', false],
     ['返事待ちで切断', (form, value) => form.sending(value), (form, request) => form.failed(request), 'offline', true],
-    ['成功', (form, value) => form.applied(form.sending(value), value), () => {}, 'returning', false],
+    ['成功', (form, value) => {
+      const request = form.sending(value);
+      form.entered(inside(value), value);
+      form.applied(request, value);
+    }, () => {}, 'offline', false],
     ['失敗の後に切断', (form, value) => form.failed(form.sending(value)), () => {}, 'offline', true],
     ['期限切れ', (form, value) => form.sending(value), (form, request) => form.failed(request), 'offline', true],
   ];
@@ -304,7 +310,56 @@ test('接続すれば送る場合は、接続を案内する', () => {
   // 戻る部屋が無い場合は、新しい部屋へ欄の値を送る
   assert.equal(form.status(outside, VIDEO).message, messages.offline);
   assert.equal(form.status({ ...outside, canCreateRoom: true }, VIDEO).message, messages.roomless);
-  assert.equal(form.status(returning, VIDEO).message, messages.returning);
+  assert.equal(form.status(returning, OTHER).message, messages.returning);
+});
+
+test('欄が反映済みの値と同じまま切断した場合は、「映像を反映」を押すよう案内しない', () => {
+  const { form, messages } = reflected();
+  const message = value => form.status(returning, value).message;
+  form.entered(returning, VIDEO);
+  // 前後の空白は除いて比べる
+  assert.equal(message(VIDEO), messages.offline);
+  assert.equal(message(` ${VIDEO} `), messages.offline);
+  assert.equal(message(OTHER), messages.returning);
+  assert.equal(message(''), messages.returning);
+
+  // 反映後に別の値へ変えて、元の値へ戻した場合
+  form.entered(inside(VIDEO), VIDEO);
+  form.edited(true);
+  form.edited(true);
+  form.entered(returning, VIDEO);
+  assert.equal(message(VIDEO), messages.offline);
+
+  // 映像を消した後の、空の欄
+  form.entered(inside(VIDEO), '');
+  const request = form.sending('');
+  form.entered(inside(''), '');
+  form.applied(request, '');
+  form.entered(returning, '');
+  assert.equal(message(''), messages.offline);
+  assert.equal(message(VIDEO), messages.returning);
+
+  // 反映した値でも、部屋の映像が変わっていた場合は押すよう案内する
+  const changed = reflected().form;
+  changed.entered(inside(OTHER), VIDEO);
+  changed.entered(returning, VIDEO);
+  assert.equal(changed.status(returning, VIDEO).message, messages.returning);
+});
+
+test('反映の記録が無い場合は、欄が空で映像も未指定なら、押すよう案内しない', () => {
+  // [部屋の映像, 欄の値, 切った後の案内]。起動直後で、この起動では反映していない
+  const cases = [
+    ['', '', 'offline'],
+    [null, '', 'offline'],
+    [VIDEO, '', 'returning'],
+    ['', 'x', 'returning'],
+  ];
+  for (const [videoId, value, expected] of cases) {
+    const { form, messages } = createForm();
+    form.entered(inside(videoId), '');
+    form.entered(returning, value);
+    assert.equal(form.status(returning, value).message, messages[expected], `${videoId} ${value}`);
+  }
 });
 
 test('映像の指定は、指定ごとに送った時点から10秒で打ち切る', async () => {

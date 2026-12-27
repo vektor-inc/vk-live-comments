@@ -24,6 +24,8 @@ window.viewerVideoForm = {
     let failed = false;
     let inRoomBefore = false;
     let roomUrl = '';
+    // 部屋の映像。部屋を出た後も、最後に受け取った値を残す
+    let roomVideoId = null;
     // 欄の値を変えた回数。指定を送った後の変更を見分ける
     let revision = 0;
     // 最後に送った指定、返事を待っている指定、反映を確かめられず送り直す指定
@@ -36,6 +38,9 @@ window.viewerVideoForm = {
     const sends = (newRoom, value) => (newRoom
       ? value.trim() !== ''
       : changedOutside || (resend !== null && resend.value === value.trim()));
+    // 欄の値が反映済みか、欄が空で映像も未指定か。部屋の中の文と、部屋の外の案内で使う
+    const reflected = (input, videoId) => applied !== null && applied.videoId === videoId && applied.value === input;
+    const unspecified = (input, videoId) => !input && !videoId;
     const changed = inRoom => {
       revision++;
       invalid = false;
@@ -68,6 +73,7 @@ window.viewerVideoForm = {
       entered({ inRoom, videoId, viewerUrl }, value) {
         const entering = inRoom && !inRoomBefore;
         inRoomBefore = inRoom;
+        if (inRoom) roomVideoId = videoId;
         if (!entering) return false;
         const newRoom = viewerUrl !== roomUrl;
         roomUrl = viewerUrl;
@@ -115,20 +121,22 @@ window.viewerVideoForm = {
        * 部屋の外、サーバー未対応、入力の形式、返事待ち、反映の失敗、入力と反映済みの値の順。
        */
       status({ inRoom, videoId, canCreateRoom, returnsToRoom }, value) {
+        const input = value.trim();
         if (!inRoom) {
           if (canCreateRoom) return { message: messages.roomless, error: false };
-          const manual = returnsToRoom && roomUrl !== '' && !sends(false, value);
+          // 押す必要があるのは、戻っても自動では送らず、欄の値が部屋の映像に反映されていないときだけ
+          const manual = returnsToRoom && roomUrl !== '' && !sends(false, value)
+            && !reflected(input, roomVideoId) && !unspecified(input, roomVideoId);
           return { message: manual ? messages.returning : messages.offline, error: false };
         }
         if (videoId === null) return { message: messages.unsupported, error: true };
         if (invalid) return { message: messages.format, error: true };
         if (waiting && sameDraft(waiting)) return { message: messages.sending, error: false };
         if (failed) return { message: messages.failed, error: true };
-        const input = value.trim();
-        if (applied && applied.videoId === videoId && applied.value === input) {
+        if (reflected(input, videoId)) {
           return { message: videoId ? messages.applied : messages.cleared, error: false };
         }
-        return { message: !input && !videoId ? messages.unspecified : messages.pending, error: false };
+        return { message: unspecified(input, videoId) ? messages.unspecified : messages.pending, error: false };
       },
     };
   },
