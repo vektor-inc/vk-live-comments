@@ -446,6 +446,25 @@ async function createViewer(port, roomId) {
     assert.match(await saveError.textContent(), /保存できませんでした/);
     await page.locator('#relay-disconnect').click();
     await page.waitForFunction(() => document.getElementById('relay-save-error').textContent === '');
+
+    // 保存したキーの読み出し中に切断すると、読み出しの完了を待たずに次の接続を入力できる
+    await app.evaluate(({ safeStorage }) => {
+      const decrypt = safeStorage.decryptStringAsync.bind(safeStorage);
+      const held = new Promise(resolve => { globalThis.release = resolve; });
+      safeStorage.decryptStringAsync = async buffer => { await held; return decrypt(buffer); };
+    });
+    await page.locator('#relay-connect').click();
+    await page.waitForFunction(() => document.getElementById('relay-url').disabled);
+    await page.locator('#relay-disconnect').click();
+    await page.waitForFunction(() => ['relay-url', 'relay-key', 'relay-connect'].every(id => !document.getElementById(id).disabled));
+    await page.locator('#relay-key').fill(KEY);
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+    await app.evaluate(() => globalThis.release());
+    await wait(500);
+    assert.equal(await page.locator('#relay-status').textContent(), '接続中');
+    await page.locator('#relay-disconnect').click();
+    await status('未接続');
     assert.equal(logs.includes(KEY), false);
     console.log('PASS: 中継サーバーへの接続・公開URL・コピー・接続キーの非開示・通常の平文URLの拒否');
     console.log('PASS: リアクションの表示・24個の上限・右端と左端の帯・オフ・動きを減らす設定・OBS用');

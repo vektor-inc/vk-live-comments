@@ -181,7 +181,7 @@ function updateCountdowns() {
 }
 
 let reactionOperation = false;
-let relayOperation = false;
+const relayForm = window.relayForm.create();
 let shownRelayUrl;
 let shownViewerUrl = '';
 
@@ -217,13 +217,13 @@ function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCrea
   if (url !== shownRelayUrl) { $('relay-url').value = url; shownRelayUrl = url; }
   $('relay-status').textContent = { idle: '未接続', connecting: '接続中…', reconnecting: '再接続中…', connected: '接続中', error: '接続エラー' }[phase];
   $('relay-status').classList.toggle('active', phase === 'connected');
-  $('relay-url').disabled = busy || relayOperation;
-  $('relay-key').disabled = busy || relayOperation;
+  $('relay-url').disabled = busy || relayForm.operating;
+  $('relay-key').disabled = busy || relayForm.operating;
   renderRelayKey({ hasSavedKey, keyOrigin });
   $('relay-connect').textContent = phase === 'error' ? '再接続する' : '中継サーバーに接続';
-  $('relay-connect').disabled = busy || relayOperation;
+  $('relay-connect').disabled = busy || relayForm.operating;
   // 保存したキーの読み出し中や保存中も、取り消せるようにする
-  $('relay-disconnect').disabled = !(busy || relayOperation);
+  $('relay-disconnect').disabled = !(busy || relayForm.operating);
   $('relay-message').textContent = error || message;
   $('relay-message').classList.toggle('error', Boolean(error) || phase === 'error');
   // 同じ文を書き直すと読み上げが繰り返されるため、変わった時だけ入れる
@@ -439,15 +439,22 @@ $('relay-form').addEventListener('submit', event => {
   event.preventDefault();
   perform(async () => {
     const options = { url: $('relay-url').value, key: $('relay-key').value };
-    relayOperation = true;
+    const id = relayForm.start();
     render(current);
+    let saved = false;
     try {
-      // 失敗の理由は状態として届く。入力は、保存まで終えた場合だけ消す
-      if ((await api.connectRelay(options)).ok) $('relay-key').value = '';
-    } finally { relayOperation = false; render(current); }
+      // 失敗の理由は状態として届く
+      saved = (await api.connectRelay(options)).ok;
+    } finally { if (relayForm.finish(id, saved, $('relay-key'))) render(current); }
   });
 });
-$('relay-disconnect').addEventListener('click', () => perform(() => api.disconnectRelay()));
+$('relay-disconnect').addEventListener('click', () => perform(() => {
+  // 前の要求の完了を待たずに、次の接続を入力できるようにする
+  relayForm.cancel();
+  const result = api.disconnectRelay();
+  render(current);
+  return result;
+}));
 $('create-room').addEventListener('click', () => perform(() => api.createRoom()));
 $('copy-viewer-url').addEventListener('click', () => perform(async () => {
   const result = await api.copyViewerUrl();

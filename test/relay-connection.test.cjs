@@ -171,6 +171,75 @@ test('保存を待つ間の切断は、従来の設定を残す', async t => {
   assert.equal(s.connection.error, '');
 });
 
+// 切断してから次の接続を始め、前の操作の待ちが後から終わる順序
+function gate() {
+  let release;
+  const promise = new Promise((resolve, reject) => { release = { resolve, reject }; });
+  return { promise, ...release };
+}
+
+test('前の操作のキーの読み出しが後から終わっても、次の接続と保存を変えない', async t => {
+  for (const outcome of ['読み出し成功', '保存先の違い', '読み出し失敗']) {
+    const s = await setup(t);
+    const held = gate();
+    const decrypt = s.encryption.decryptStringAsync;
+    let reading = false;
+    s.encryption.decryptStringAsync = async buffer => { reading = true; await held.promise; return decrypt(buffer); };
+    // 空のキーは保存したキーを読み出す。違う接続先を指定すると、読み出しの後で失敗する
+    const old = s.connection.connect({ url: outcome === '保存先の違い' ? 'https://other.example.test' : OLD_URL, key: '' });
+    await until(() => reading);
+    s.connection.disconnect();
+
+    const next = s.connection.connect({ url: NEW_URL, key: NEW_KEY });
+    (await s.socket(1)).authenticate();
+    // 次の保存は、前の読み出しの後に行う
+    if (outcome === '読み出し失敗') held.reject(new Error('dummy'));
+    else held.resolve();
+    assert.equal((await old).ok, false, outcome);
+    assert.deepEqual(await next, { ok: true }, outcome);
+    assert.equal(s.sockets.length, 1, outcome);
+    assert.equal(s.client.status.phase, 'connected', outcome);
+    assert.equal(s.connection.url, NEW_URL, outcome);
+    assert.equal(s.connection.keyOrigin, NEW_URL, outcome);
+    assert.equal(s.connection.error, '', outcome);
+    assert.equal(s.connection.saveError, '', outcome);
+    await s.assertSaved(NEW_URL, NEW_KEY);
+  }
+});
+
+test('前の操作の保存が後から終わっても、次の接続の組と保存の案内を変えない', async t => {
+  const NEXT_URL = 'https://next.example.test';
+  const NEXT_KEY = 'dummy-broadcaster-key-for-unit-test-next';
+  for (const [oldFails, nextFails] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const name = `前の保存${oldFails ? '失敗' : '成功'}・次の保存${nextFails ? '失敗' : '成功'}`;
+    const s = await setup(t);
+    const held = gate();
+    let calls = 0;
+    s.encryption.encryptStringAsync = async text => {
+      const first = ++calls === 1;
+      if (first) await held.promise;
+      if (first ? oldFails : nextFails) throw new Error('dummy');
+      return Buffer.from(text);
+    };
+    const old = s.connection.connect({ url: NEW_URL, key: NEW_KEY });
+    (await s.socket(1)).authenticate();
+    await until(() => calls === 1);
+    s.connection.disconnect();
+
+    const next = s.connection.connect({ url: NEXT_URL, key: NEXT_KEY });
+    (await s.socket(2)).authenticate();
+    held.resolve();
+    assert.equal((await old).ok, false, name);
+    assert.equal((await next).ok, !nextFails, name);
+    assert.equal(s.client.status.phase, 'connected', name);
+    assert.equal(s.connection.error, '', name);
+    assert.equal(s.connection.saveError !== '', nextFails, name);
+    assert.equal(s.connection.url, nextFails ? OLD_URL : NEXT_URL, name);
+    assert.equal(s.connection.keyOrigin, nextFails ? OLD_URL : NEXT_URL, name);
+    await s.assertSaved(nextFails ? OLD_URL : NEXT_URL, nextFails ? OLD_KEY : NEXT_KEY);
+  }
+});
+
 test('接続の開始前や認証の前に切断した場合は、接続も保存もしない', async t => {
   const s = await setup(t);
   const early = s.connection.connect({ url: OLD_URL, key: '' });
