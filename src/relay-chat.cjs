@@ -2,6 +2,8 @@
 const STATUSES = ['none', 'waiting', 'active', 'quota', 'error', 'config', 'unavailable', 'ended'];
 const MESSAGE_ID = /^[\x21-\x7e]{1,256}$/;
 const AUTHOR_KEY = /^[\w-]{0,32}$/;
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const validVideo = value => typeof value === 'string' && VIDEO_ID.test(value);
 const AVATAR_HOSTS = ['ggpht.com', 'googleusercontent.com'];
 
 const clip = (value, max) => Array.from(value.slice(0, max * 2)).slice(0, max).join('');
@@ -17,17 +19,18 @@ function avatarUrl(value) {
 }
 
 /**
- * @param {*} items 届いた items。
+ * @param {Object} message chat。
  * @return {Object[]} 一覧に追加するコメント。
  */
-function relayComments(items) {
-  if (!Array.isArray(items)) return [];
+function relayComments({ videoId, items }) {
+  if (!validVideo(videoId) || !Array.isArray(items)) return [];
   return items.flatMap(item => {
     if (typeof item?.id !== 'string' || !MESSAGE_ID.test(item.id) || typeof item.text !== 'string' || !item.text) return [];
     const timestamp = new Date(item.at);
     if (typeof item.at !== 'number' || Number.isNaN(timestamp.getTime())) return [];
     return [{
       id: `youtube:${item.id}`,
+      videoId,
       author: typeof item.name === 'string' && item.name ? clip(item.name, 60) : '視聴者',
       avatarUrl: avatarUrl(item.avatar),
       text: clip(item.text, 500),
@@ -40,14 +43,17 @@ function relayComments(items) {
 
 /**
  * @param {Object} message chatRemove。
- * @return {{ids: string[], authors: Object[]}} 消す対象。
+ * @return {{videoId: string, ids: string[], authors: Object[], all: boolean}} 消す対象。all は、その動画の中継分すべて。
  */
-function relayRemovals({ ids, authors }) {
+function relayRemovals({ videoId, ids, authors, all }) {
+  const known = validVideo(videoId);
   return {
+    videoId: known ? videoId : '',
     ids: Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && MESSAGE_ID.test(id)) : [],
-    authors: Array.isArray(authors)
+    authors: known && Array.isArray(authors)
       ? authors.filter(a => typeof a?.by === 'string' && AUTHOR_KEY.test(a.by) && Number.isFinite(a.before)).map(({ by, before }) => ({ by, before }))
       : [],
+    all: known && all === true,
   };
 }
 

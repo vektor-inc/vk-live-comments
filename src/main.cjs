@@ -87,6 +87,12 @@ function removeComments(change) {
   publish();
 }
 
+// 中継サーバーから受け取ったコメントのうち、削除と追放を確かめられなくなった分を外す
+function discardRelayComments(matches) {
+  commentList.discard(c => c.relayRoomId !== undefined && matches(c));
+  publish();
+}
+
 // チャットに対応した中継サーバーへ接続している間は、YouTube から直接は取得しない
 function relayChatActive() {
   return relay.status.phase === 'connected' && relay.status.chatSupported;
@@ -103,7 +109,11 @@ const relay = new RelayClient({
   onStatus: status => { relayConnection.statusChanged(status.phase); directChat.sync(); publish(); },
   onReactions: showReactions,
   onChat: comments => comments.forEach(addComment),
-  onChatRemove: removeComments,
+  onChatRemove: change => {
+    if (change.all) discardRelayComments(c => c.videoId === change.videoId);
+    else removeComments(change);
+  },
+  onRoomLost: roomId => discardRelayComments(c => c.relayRoomId === roomId),
   // 監視を始める前は確かめられないため、つながっているとは扱わない
   checkOnline: () => interruptions?.check() === true,
   reactionsEnabled,

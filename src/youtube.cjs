@@ -73,6 +73,7 @@ class YouTubeChat {
     // ヘッダーで送れない文字があると fetch が送信前に失敗し、ネットワークの案内になるため、先に確かめる
     if (!/^[\x21-\x7e]+$/.test(key.trim())) throw new Error('APIキーを確認してください。');
     this.disconnect();
+    this.videoId = videoId;
     const generation = this.generation;
     this.abort = new AbortController();
     this.key = key.trim();
@@ -93,7 +94,7 @@ class YouTubeChat {
 
   remove(ids) {
     const valid = ids.filter(id => typeof id === 'string' && id);
-    if (valid.length) this.onRemove({ ids: valid });
+    if (valid.length) this.onRemove({ videoId: this.videoId, ids: valid });
   }
 
   async poll(generation, initial = false) {
@@ -108,10 +109,10 @@ class YouTubeChat {
         else if (snippet?.type === 'tombstone') this.remove([item.id]);
         else if (snippet?.type === 'userBannedEvent') {
           const by = authorKey(snippet.userBannedDetails?.bannedUserDetails?.channelId);
-          if (by) this.onRemove({ authors: [{ by, before: Date.parse(snippet.publishedAt) || Date.now() }] });
+          if (by) this.onRemove({ videoId: this.videoId, authors: [{ by, before: Date.parse(snippet.publishedAt) || Date.now() }] });
         } else if (snippet?.type === 'chatEndedEvent') ended = true;
         else if (snippet?.hasDisplayContent && snippet.displayMessage) {
-          this.onComment({ id: `youtube:${item.id}`, author: item.authorDetails?.displayName || '視聴者', avatarUrl: item.authorDetails?.profileImageUrl || '', text: snippet.displayMessage, timestamp: snippet.publishedAt, source: 'youtube', authorKey: authorKey(snippet.authorChannelId || item.authorDetails?.channelId) });
+          this.onComment({ id: `youtube:${item.id}`, videoId: this.videoId, author: item.authorDetails?.displayName || '視聴者', avatarUrl: item.authorDetails?.profileImageUrl || '', text: snippet.displayMessage, timestamp: snippet.publishedAt, source: 'youtube', authorKey: authorKey(snippet.authorChannelId || item.authorDetails?.channelId) });
         }
       }
       if (data.offlineAt || ended) { this.key = null; this.update('idle', 'ライブ配信が終了しました。'); return; }

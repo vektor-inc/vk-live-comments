@@ -13,8 +13,9 @@ const { DirectChat, RELAY_SOURCE } = require('../src/direct-chat.cjs');
 const { selectStreamComments } = require('../src/chat-stream.cjs');
 
 const AT = Date.parse('2026-01-01T00:00:00Z');
-const comment = (id, { key = 'author', seconds = 0 } = {}) => ({
-  id: `youtube:${id}`, author: id, text: id, source: 'youtube', authorKey: key, timestamp: new Date(AT + seconds * 1000).toISOString(),
+const VIDEO = 'abcdefghijk';
+const comment = (id, { key = 'author', seconds = 0, videoId = VIDEO } = {}) => ({
+  id: `youtube:${id}`, videoId, author: id, text: id, source: 'youtube', authorKey: key, timestamp: new Date(AT + seconds * 1000).toISOString(),
 });
 
 function createList() {
@@ -62,7 +63,7 @@ test('追放された投稿者の、追放より前のコメントを消す', ()
   list.add(comment('a1', { key: 'bad', seconds: 1 }));
   list.add(comment('b1', { key: 'good', seconds: 2 }));
   list.add(comment('a2', { key: 'bad', seconds: 3 }));
-  list.remove({ authors: [{ by: 'bad', before: AT + 10000 }] });
+  list.remove({ videoId: VIDEO, authors: [{ by: 'bad', before: AT + 10000 }] });
   assert.deepEqual(ids(list), ['b1']);
   assert.equal(playback.selected.id, 'youtube:b1');
   list.add(comment('a1', { key: 'bad', seconds: 1 }));
@@ -70,9 +71,83 @@ test('追放された投稿者の、追放より前のコメントを消す', ()
   list.add(comment('a4', { key: 'bad', seconds: 20 }));
   assert.deepEqual(ids(list), ['b1', 'a4']);
   // 投稿者の目印が無いコメントは、追放の対象にしない
-  list.remove({ authors: [{ by: '', before: AT + 10000 }] });
+  list.remove({ videoId: VIDEO, authors: [{ by: '', before: AT + 10000 }] });
   list.add({ ...comment('m', { seconds: 1 }), authorKey: undefined });
   assert.equal(ids(list).includes('m'), true);
+});
+
+test('追放は動画と投稿者の組に適用し、同じ動画は取得元を切り替えても続け、別の動画には適用しない', async () => {
+  const OTHER = 'zyxwvutsrqp';
+  const publishedAt = '2026-01-01T00:00:00Z';
+  const item = id => ({ id, name: id, text: id, avatar: '', by: serverAuthorKey('UC-a'), at: AT });
+  const message = id => ({ id, snippet: { type: 'textMessageEvent', hasDisplayContent: true, displayMessage: id, publishedAt, authorChannelId: 'UC-a' } });
+  const ban = { id: 'ban', snippet: { type: 'userBannedEvent', publishedAt: '2026-01-01T00:00:10Z', userBannedDetails: { bannedUserDetails: { channelId: 'UC-a' } } } };
+
+  for (const source of ['direct', 'relay']) {
+    const { list } = createList();
+    relayComments({ videoId: OTHER, items: [item('other-before')] }).forEach(c => list.add(c));
+    let pages = [];
+    const chat = new YouTubeChat({
+      onComment: c => list.add(c), onRemove: change => list.remove(change), onStatus() {}, schedule: () => 1, cancel() {},
+      fetchImpl: async url => ({ ok: true, json: async () => url.pathname.endsWith('/videos')
+        ? { items: [{ liveStreamingDetails: { activeLiveChatId: 'chat' } }] } : { items: pages.shift() ?? [] } }),
+    });
+    if (source === 'direct') {
+      pages = [[message('a'), ban]];
+      await chat.connect({ url: VIDEO, key: 'test-key' });
+      chat.disconnect();
+    } else {
+      relayComments({ videoId: VIDEO, items: [item('a')] }).forEach(c => list.add(c));
+      list.remove(relayRemovals({ videoId: VIDEO, ids: [], authors: [{ by: serverAuthorKey('UC-a'), before: AT + 10000 }] }));
+    }
+    assert.deepEqual(ids(list), ['other-before'], source);
+
+    // 同じ動画は、もう一方の取得元から届いても出さない
+    pages = [[message('same-direct')]];
+    await chat.connect({ url: VIDEO, key: 'test-key' });
+    chat.disconnect();
+    relayComments({ videoId: VIDEO, items: [item('same-relay')] }).forEach(c => list.add(c));
+    assert.deepEqual(ids(list), ['other-before'], source);
+
+    // 別の動画は、どちらの取得元でも出す
+    pages = [[message('other-direct')]];
+    await chat.connect({ url: OTHER, key: 'test-key' });
+    chat.disconnect();
+    relayComments({ videoId: OTHER, items: [item('other-relay')] }).forEach(c => list.add(c));
+    assert.deepEqual(ids(list).sort(), ['other-before', 'other-direct', 'other-relay'], source);
+  }
+});
+
+test('件数の上限で一覧から外れた固定表示のコメントも、削除と追放で消す', () => {
+  for (const change of [{ ids: ['old'] }, { authors: [{ by: 'bad', before: AT + 1000 }] }]) {
+    const { playback, list } = createList();
+    playback.setEnabled(false);
+    list.add(comment('old', { key: 'bad' }));
+    playback.select('youtube:old');
+    for (let i = 0; i < 500; i++) list.add(comment(`n${i}`, { seconds: 10 }));
+    assert.equal(list.comments.some(c => c.id === 'youtube:old'), false);
+    assert.equal(playback.selected.id, 'youtube:old');
+
+    list.remove({ videoId: VIDEO, ...change });
+    assert.equal(playback.selected, null);
+    assert.ok(list.removedIds.includes('youtube:old'));
+    // 削除の記録が後から増えても、再び出さない
+    list.add(comment('old', { key: 'bad' }));
+    assert.equal(list.comments.some(c => c.id === 'youtube:old'), false);
+  }
+});
+
+test('確かめられなくなった中継分は一覧と表示から外し、消した記録には残さない', () => {
+  const { playback, list } = createList();
+  list.add({ ...comment('relay'), relayRoomId: 'room' });
+  list.add(comment('direct'));
+  assert.equal(playback.selected.id, 'youtube:relay');
+  list.discard(c => c.relayRoomId === 'room');
+  assert.deepEqual(ids(list), ['direct']);
+  assert.notEqual(playback.selected?.id, 'youtube:relay');
+  assert.deepEqual(list.removedIds, []);
+  list.add({ ...comment('relay'), relayRoomId: 'next' });
+  assert.deepEqual(ids(list).sort(), ['direct', 'relay']);
 });
 
 test('直接取得と中継で同じ ID になり、二重に出ない', async () => {
@@ -85,7 +160,7 @@ test('直接取得と中継で同じ ID になり、二重に出ない', async (
   });
   await chat.connect({ url: 'abcdefghijk', key: 'test-key' });
   chat.disconnect();
-  relayComments([{ id: 'one', name: 'x', text: '本文', avatar: '', by: serverAuthorKey('UC-a'), at: AT }]).forEach(c => list.add(c));
+  relayComments({ videoId: VIDEO, items: [{ id: 'one', name: 'x', text: '本文', avatar: '', by: serverAuthorKey('UC-a'), at: AT }] }).forEach(c => list.add(c));
   assert.equal(list.comments.length, 1);
   assert.equal(list.comments[0].authorKey, serverAuthorKey('UC-a'));
 });
@@ -120,7 +195,7 @@ test('直接取得でも、削除・追放・終了を反映する', async () =>
 
 test('中継から届いた値は、型・長さ・アイコンの取得先を確かめる', () => {
   const item = { id: 'ok', name: 'n'.repeat(100), text: '😀'.repeat(600), avatar: 'https://example.com/a', by: 'x y', at: AT };
-  const [got, ...rest] = relayComments([item, null, { ...item, id: 'bad id' }, { ...item, id: 'e', text: '' }, { ...item, id: 't', at: 'now' }, { ...item, id: 'h', at: 1e20 }]);
+  const [got, ...rest] = relayComments({ videoId: VIDEO, items: [item, null, { ...item, id: 'bad id' }, { ...item, id: 'e', text: '' }, { ...item, id: 't', at: 'now' }, { ...item, id: 'h', at: 1e20 }] });
   assert.equal(rest.length, 0);
   assert.equal(got.id, 'youtube:ok');
   assert.equal(got.author.length, 60);
@@ -130,14 +205,22 @@ test('中継から届いた値は、型・長さ・アイコンの取得先を�
   for (const url of ['https://yt3.ggpht.com/a', 'https://lh3.googleusercontent.com/a', 'https://ggpht.com.evil.example/a', 'http://yt3.ggpht.com/a', 'javascript:alert(1)']) {
     assert.equal(avatarUrl(url), serverAvatarUrl(url), url);
   }
-  assert.deepEqual(relayRemovals({ ids: ['a', 1, 'b c'], authors: [{ by: 'k', before: 1 }, { by: 'k' }, null] }), { ids: ['a'], authors: [{ by: 'k', before: 1 }] });
-  assert.deepEqual(relayRemovals({}), { ids: [], authors: [] });
+  assert.deepEqual(relayRemovals({ videoId: VIDEO, ids: ['a', 1, 'b c'], authors: [{ by: 'k', before: 1 }, { by: 'k' }, null] }), { videoId: VIDEO, ids: ['a'], authors: [{ by: 'k', before: 1 }], all: false });
+  assert.deepEqual(relayRemovals({}), { videoId: '', ids: [], authors: [], all: false });
+  // 動画が分からないコメントと追放は使わない
+  for (const videoId of [undefined, 'short', 1]) {
+    assert.deepEqual(relayComments({ videoId, items: [item] }), []);
+    assert.deepEqual(relayRemovals({ videoId, authors: [{ by: 'k', before: 1 }], all: true }), { videoId: '', ids: [], authors: [], all: false });
+  }
 });
 
 test('投稿者の目印は中継サーバーと同じで、チャンネル ID を含まない', () => {
   for (const id of ['UC-abc', '', null]) assert.equal(authorKey(id), serverAuthorKey(id));
   assert.equal(authorKey('UC-abc').includes('UC-abc'), false);
 });
+
+const ROOM = 'abcdefghijklmnopqrstuv';
+const enterRoom = socket => socket.deliver({ type: 'room', roomId: ROOM, viewerUrl: `https://relay.example.test/r/${ROOM}`, reactionsEnabled: true, videoId: VIDEO });
 
 function createRelay() {
   const sockets = [];
@@ -153,12 +236,14 @@ function createRelay() {
   }
   const received = [];
   const removed = [];
+  const lost = [];
   const client = new RelayClient({
     WebSocketImpl: FakeSocket, clock: { now: () => 0, setTimeout: () => 1, clearTimeout() {} },
     onChat: comments => received.push(...comments), onChatRemove: change => removed.push(change),
+    onRoomLost: roomId => lost.push(roomId),
   });
   client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
-  return { client, socket: sockets[0], received, removed };
+  return { client, socket: sockets[0], sockets, received, removed, lost };
 }
 
 test('チャットに対応した中継サーバーにだけ、受け取りを希望する（新旧の組み合わせ）', () => {
@@ -180,16 +265,71 @@ test('チャットのメッセージを受け取り、切断すると対応の�
   t.socket.deliver({ type: 'chat', items: [{ id: 'early', name: 'a', text: 'b', at: AT }] });
   assert.equal(t.received.length, 0);
   t.socket.deliver({ type: 'authenticated', chat: true });
+  enterRoom(t.socket);
   t.socket.deliver({ type: 'chatStatus', status: 'quota' });
   t.socket.deliver({ type: 'chatStatus', status: '<b>' });
   assert.equal(t.client.status.chatStatus, 'quota');
-  t.socket.deliver({ type: 'chat', items: [{ id: 'one', name: 'a', text: 'b', at: AT }] });
-  t.socket.deliver({ type: 'chatRemove', ids: ['one'], authors: [] });
+  t.socket.deliver({ type: 'chat', videoId: VIDEO, items: [{ id: 'one', name: 'a', text: 'b', at: AT }] });
+  t.socket.deliver({ type: 'chatRemove', videoId: VIDEO, ids: ['one'], authors: [] });
   assert.deepEqual(t.received.map(c => c.id), ['youtube:one']);
-  assert.deepEqual(t.removed, [{ ids: ['one'], authors: [] }]);
+  assert.deepEqual(t.removed, [{ videoId: VIDEO, ids: ['one'], authors: [], all: false }]);
   t.client.disconnect();
   assert.equal(t.client.status.chatSupported, false);
   assert.equal(t.client.status.chatStatus, null);
+});
+
+const chatMessages = [
+  { type: 'chat', videoId: 'abcdefghijk', items: [{ id: 'one', name: 'a', text: 'b', at: AT }] },
+  { type: 'chatRemove', videoId: 'abcdefghijk', ids: ['one'], authors: [] },
+  { type: 'chatStatus', status: 'active' },
+];
+const ignored = (t, label) => {
+  assert.deepEqual([t.received.length, t.removed.length, t.client.status.chatStatus], [0, 0, null], label);
+};
+
+test('チャットの通知は、受け取りを希望した接続で、部屋に入っている間だけ受け付ける', () => {
+  for (const chat of [undefined, false]) {
+    const t = createRelay();
+    t.socket.deliver({ type: 'authenticated', chat });
+    enterRoom(t.socket);
+    chatMessages.forEach(m => t.socket.deliver(m));
+    ignored(t, `未対応 ${chat}`);
+    // チャットに未対応の版と、API キーが無い版を区別する
+    assert.equal(t.client.status.chatKeyMissing, chat === false);
+  }
+
+  const t = createRelay();
+  t.socket.deliver({ type: 'authenticated', chat: true });
+  chatMessages.forEach(m => t.socket.deliver(m));
+  ignored(t, '入室前');
+  enterRoom(t.socket);
+  chatMessages.forEach(m => t.socket.deliver(m));
+  assert.deepEqual([t.received.length, t.removed.length, t.client.status.chatStatus], [1, 1, 'active']);
+  assert.equal(t.received[0].relayRoomId, ROOM);
+
+  t.socket.deliver({ type: 'roomClosed', reason: 'ended' });
+  // 終了前の取得の状態は残さない
+  assert.equal(t.client.status.chatStatus, null);
+  chatMessages.forEach(m => t.socket.deliver(m));
+  assert.deepEqual([t.received.length, t.removed.length, t.client.status.chatStatus], [1, 1, null]);
+
+  // 次の部屋を作った直後は、届くまで未指定
+  t.client.createRoom();
+  enterRoom(t.socket);
+  assert.equal(t.client.status.chatStatus, null);
+});
+
+test('部屋へ戻れなかった場合は、その部屋の ID を知らせる', () => {
+  const t = createRelay();
+  t.socket.deliver({ type: 'authenticated', chat: true });
+  enterRoom(t.socket);
+  t.client.disconnect();
+  t.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+  const next = t.sockets[1];
+  next.deliver({ type: 'authenticated', chat: true });
+  assert.deepEqual(t.lost, []);
+  next.deliver({ type: 'error', code: 'room_not_found' });
+  assert.deepEqual(t.lost, [ROOM]);
 });
 
 function createDirect() {
