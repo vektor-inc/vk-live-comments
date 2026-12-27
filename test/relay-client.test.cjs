@@ -306,6 +306,33 @@ test('保存してある表示の設定を正として、部屋の値を合わ�
   assert.deepEqual(t.last().sent.at(-1), { type: 'setReactionsEnabled', enabled: true });
 });
 
+test('届いたリアクションは、表示がオンで、今の接続が部屋に入っている場合だけ渡す', () => {
+  const reconnects = {
+    自動: t => { t.last().drop(); t.clock.advance(1000); },
+    手動: t => { t.client.disconnect(); t.connect(); },
+  };
+  for (const [name, reconnect] of Object.entries(reconnects)) {
+    const t = setup();
+    t.join();
+    const react = socket => socket.deliver({ type: 'reactions', counts: { heart: 1 } });
+
+    t.client.setReactionsEnabled(false);
+    react(t.last());
+    assert.deepEqual(t.reactions, [], `${name} 表示オフ`);
+    t.client.setReactionsEnabled(true);
+
+    const old = t.last();
+    reconnect(t);
+    t.authenticate();
+    t.room();
+    assert.notEqual(t.last(), old, name);
+    react(old);
+    assert.deepEqual(t.reactions, [], `${name} 古い接続`);
+    react(t.last());
+    assert.deepEqual(t.reactions, [{ heart: 1 }], `${name} 今の接続`);
+  }
+});
+
 test('サーバーからの値を検証し、不正なものは使わない', () => {
   assert.deepEqual(reactionCounts({ heart: 1e9, clap: -1, surprised: 1.5, cracker: '3', evil: 5 }), { heart: 24 });
   for (const bad of [null, 'heart', {}, { evil: 1 }, { heart: Infinity }]) assert.equal(reactionCounts(bad), null);
