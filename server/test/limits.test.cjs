@@ -153,6 +153,30 @@ test('相手が切断の手順に応じたら、切断待ちの枠が空く', as
   }
 });
 
+test('配信者の切断待ちは枠に数えず、TCP の接続には数える', async (t) => {
+  const context = await startServer(t, {}, { maxClosing: 1, maxTcpConnections: 1 });
+  const silent = await rawClient(t, context.base, '/ws/broadcaster', [`Authorization: ${bearer().Authorization}`]);
+  // 不正な内容で切断を始めさせ、応答を返さない（4400 の切断フレームが届くまで待つ）
+  silent.frame(1, 'x');
+  await until(() => silent.received.includes('\x88\x02\x11\x30'));
+  assert.equal(context.server.stats().closing, 0);
+  assert.equal(context.server.stats().connections, 1);
+
+  const [host, port] = context.base.split(':');
+  const extra = net.connect(Number(port), host);
+  extra.on('error', () => {});
+  t.after(() => extra.destroy());
+  await new Promise((resolve) => extra.on('close', resolve));
+});
+
+test('切断待ちの枠が埋まっていても、認証済みの配信者には切断コードを送る', async (t) => {
+  const context = await startServer(t, {}, { maxClosing: 1 });
+  await stuck(t, context);
+  const client = await context.broadcaster();
+  client.socket.send('x');
+  assert.equal((await client.closed).code, 4400);
+});
+
 test('ルームの終了では、切断待ちの上限を超えた視聴者にも終了の通知が届く', async (t) => {
   const context = await startServer(t, {}, { maxClosing: 2 });
   const { client, roomId } = await context.createRoom();
@@ -165,7 +189,7 @@ test('ルームの終了では、切断待ちの上限を超えた視聴者に�
   assert.deepEqual(codes.sort(), [1006, 1006, 1006, 4000, 4000]);
 });
 
-test('切断待ちの上限と視聴者の上限を足しても、TCP の上限に余裕が残る', () => {
+test('視聴者と切断待ちの上限を引いても、配信者（切断待ちを含む）と受付の余裕が TCP の上限に残る', () => {
   const { maxViewers, maxClosing, maxTcpConnections } = DEFAULT_LIMITS;
   assert.ok(maxTcpConnections - maxViewers - maxClosing >= 300);
 });

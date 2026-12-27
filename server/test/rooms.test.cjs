@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const test = require('node:test');
 const { WebSocket } = require('ws');
-const { KEY, bearer, ORIGIN, flushed, startServer, until } = require('./helpers.cjs');
+const { KEY, bearer, ORIGIN, flushed, rawClient, startServer, until } = require('./helpers.cjs');
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -270,6 +270,24 @@ test('同じルームへの2本目の接続は、後から来た方に置き換�
   // 古い接続の切断で、破棄のタイマーが動き出さない
   await context.elapse(31 * MINUTE);
   assert.equal(context.server.stats().rooms, 1);
+});
+
+test('切断待ちの枠が埋まっていても、置き換えられた接続は 4409 を受け取る', async (t) => {
+  const context = await startServer(t, {}, { maxClosing: 1 });
+  const { client: first, roomId } = await context.createRoom();
+  const viewer = await context.viewer(roomId);
+  // 切断の手順に応えない視聴者で、枠を埋める
+  await rawClient(t, context.base, '/ws/rooms/missing');
+  assert.equal(context.server.stats().closing, 1);
+
+  const second = await context.broadcaster();
+  second.send({ type: 'joinRoom', roomId });
+  assert.equal((await second.next()).type, 'room');
+  assert.equal((await first.closed).code, 4409);
+
+  await viewer.react({ clap: 1 });
+  assert.deepEqual(await flushed(context, second), { type: 'reactions', counts: { clap: 1 } });
+  assert.deepEqual(first.inbox, []);
 });
 
 test('応答の無い配信者を切断して、30分の計測を始める', async (t) => {
