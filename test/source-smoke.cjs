@@ -27,6 +27,7 @@ const SPEED = 20;
   );
   const { port } = await relay.listen();
   let app;
+  const others = [];
   try {
     app = await electron.launch({ args: [root, '--smoke-test'], env: { ...process.env, VK_LIVE_COMMENTS_TEST_DATA: profile } });
     const page = await app.waitForEvent('window', { predicate: p => p.url().endsWith('index.html') });
@@ -74,10 +75,43 @@ const SPEED = 20;
     await text('#connection-status', '未接続');
     assert.equal(await page.locator('#source-lock').isHidden(), true);
     assert.equal(await page.locator('#connect').isDisabled(), false);
+    // 利用枠を超えた場合と、中継サーバーに API キーが無い場合の案内
+    for (const [name, youtubeApiKey] of [['quota', 'dummy-youtube-api-key-for-smoke'], ['no-key', '']]) {
+      const other = createRelayServer(
+        { broadcasterKey: KEY, port: 0, host: '127.0.0.1', allowedOrigin: 'https://live.example.test', trustFlyClientIp: false, youtubeApiKey },
+        { clock, fetchImpl: async () => new Response(JSON.stringify({ error: { errors: [{ reason: 'quotaExceeded' }] } }), { status: 403 }), logger: { info() {}, error() {} } },
+      );
+      others.push(other);
+      const address = await other.listen();
+      await page.locator('#relay-url').fill(`ws://127.0.0.1:${address.port}`);
+      await page.locator('#relay-key').fill(KEY);
+      await page.locator('#relay-connect').click();
+      if (name === 'quota') {
+        // 欄に残っている配信は、新しい部屋へ自動で反映される
+        await text('#connection-status', '取得停止');
+        await text('#connection-message', 'YouTube API の利用枠を使い切りました。利用枠は日本時間の 17 時（夏時間は 16 時）に戻ります。それまでは YouTube でコメントを確認してください。取得は 15 分ごとに自動で試し直します。');
+        assert.equal(await page.locator('#source-lock .help').textContent(), '中継サーバーに接続している間は、YouTube への直接の接続は使えません。直接取得するには、「視聴者ページ」の「切断」を押してください。切断している間は、視聴者のリアクションを受け付けません。');
+        assert.equal(await page.locator('#relay-no-chat').isHidden(), true);
+      } else {
+        await text('#relay-no-chat', '接続中の中継サーバーはチャットを取得しないため、視聴者ページにコメントは表示されません。表示するには、中継サーバーの環境変数 YOUTUBE_API_KEY を設定して起動し直し、接続し直してください。この一覧には「YouTubeに接続」でコメントを取り込めます。');
+        assert.equal(await page.locator('#relay-no-chat').isVisible(), true);
+        assert.equal(await page.locator('#relay-no-chat').getAttribute('role'), 'status');
+        assert.equal(await page.locator('#source-lock').isHidden(), true);
+      }
+      await page.locator('#connection-status').scrollIntoViewIfNeeded();
+      for (const theme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator('.connection-section:not(.viewer-section)').screenshot({ path: path.join(output, `manager-source-${name}-${theme}.png`) });
+      }
+      await page.locator('#relay-disconnect').click();
+      await text('#connection-status', '未接続');
+      assert.equal(await page.locator('#relay-no-chat').isHidden(), true);
+    }
     console.log('source smoke: OK');
   } finally {
     await app?.close();
     await relay.close();
+    for (const other of others) await other.close();
     await fs.rm(profile, { recursive: true, force: true });
   }
 })().catch(error => {

@@ -193,11 +193,17 @@ const RELAY_CHAT = {
   none: ['配信未指定', '「視聴者ページ」の欄で映す配信を指定すると、コメントを取得します。'],
   waiting: ['配信待ち', 'ライブチャットの開始を待っています。'],
   active: ['中継で受信中', '中継サーバー経由でコメントを受け取っています。'],
-  quota: ['取得停止', 'YouTube API の利用枠の上限に達しました。時間を置いて自動で取得し直します。', true],
+  quota: ['取得停止', 'YouTube API の利用枠を使い切りました。利用枠は日本時間の 17 時（夏時間は 16 時）に戻ります。それまでは YouTube でコメントを確認してください。取得は 15 分ごとに自動で試し直します。', true],
   error: ['取得停止', 'YouTube から取得できません。自動で取得し直します。', true],
   config: ['取得停止', '中継サーバーの YouTube API の設定に問題があります。API キーと API の有効化を確認してください。', true],
   unavailable: ['取得停止', 'この配信のチャットは取得できません。映像の指定と、配信のチャットの設定を確認してください。', true],
   ended: ['配信終了', 'ライブ配信が終了しました。'],
+};
+
+// 中継サーバーがチャットを配らないときの案内
+const RELAY_NO_CHAT = {
+  keyMissing: '接続中の中継サーバーはチャットを取得しないため、視聴者ページにコメントは表示されません。表示するには、中継サーバーの環境変数 YOUTUBE_API_KEY を設定して起動し直し、接続し直してください。この一覧には「YouTubeに接続」でコメントを取り込めます。',
+  unsupported: '接続中の中継サーバーはチャットに対応していないため、視聴者ページにコメントは表示されません。表示するには、中継サーバーを最新版にし、環境変数 YOUTUBE_API_KEY を設定して起動し直してから、接続し直してください。この一覧には「YouTubeに接続」でコメントを取り込めます。',
 };
 
 // コメントの取得元の状態。中継サーバーが配る間は、直接の接続を始められない
@@ -213,6 +219,9 @@ function renderSource({ connection, relay }) {
   if ($('connection-message').textContent !== message) $('connection-message').textContent = message;
   $('connection-message').classList.toggle('error', Boolean(failed));
   $('source-lock').hidden = !relayed;
+  const noChat = relay.phase === 'connected' && !relay.chatSupported;
+  const noChatText = noChat ? RELAY_NO_CHAT[relay.chatKeyMissing ? 'keyMissing' : 'unsupported'] : '';
+  if ($('relay-no-chat').textContent !== noChatText) $('relay-no-chat').textContent = noChatText;
   if (relayed) $('connect').disabled = true;
 }
 
