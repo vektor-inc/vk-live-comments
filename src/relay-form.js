@@ -21,8 +21,8 @@ window.relayForm = {
     const value = text.replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).trim();
     // '' にするのはこの形だけ。ほかは必ず接続先か '?' を返す（'' の入力で入れたキーは、接続先に結び付かない）
     if (['https://', 'wss://', 'ws://', 'http://'].some(opening => opening.startsWith(value.toLowerCase()))) return '';
-    // スキームとして読むのは :// が付いた形だけ
-    const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value);
+    // スキームとして読むのは、この 4 つに :// が付いた形だけ。ほかの名前に :// が続く形は、下の条件で '?' になる
+    const scheme = /^(https?|wss?):\/\//i.exec(value);
     const rest = value.slice(scheme ? scheme[0].length : 0);
     const [authority] = rest.split(/[\/\\?#]/, 1);
     // ホストが無い形、ユーザー情報・%・空白がある形、末尾が : の形、ドットだけの形、スキームの区切りを誤った形は、どのホストに向けたのか決められない

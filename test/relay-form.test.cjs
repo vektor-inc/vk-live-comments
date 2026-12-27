@@ -47,13 +47,16 @@ const SHAPES = [
   ['https://a.example.', 'https://a.example.'],
   // パス・クエリ・フラグメント
   [`${A}/path`, A], [`${A}?q=1`, A], [`${A}#f`, A], [`${A}\\path`, A], ['a.example/path', A], [`${A}//path`, A],
-  // 別のスキーム、区切りの欠け
-  ['http://a.example', A], ['ftp://a.example', A], ['http://a.example:80', `${A}:80`],
+  // スキームの違い
+  ['http://a.example', A], ['Http://a.example', A], ['WS://a.example', 'ws://a.example'], ['http://a.example:80', `${A}:80`],
+  // 読むスキーム以外の名前に :// が続く形
+  ['localhost://8443', '?'], ['relay://8443', '?'], ['ftp://a.example', '?'], ['htps://a.example', '?'],
+  ['ftp:', '?'], ['a.example://', '?'], ['https://ftp://a.example', '?'], ['localhost:8443://a.example', '?'],
   // :// の無いスキーム名の形
   ['https:8443', '?'], ['http:8443', '?'], ['wss:8443', '?'], ['ws:8443', '?'], ['HTTPS:8443', '?'], ['https：8443', '?'],
   ['https:a.example', '?'], ['https:/a.example', '?'], ['https:\\\\a.example', '?'],
   // 先頭の区切り、末尾の :、%、空白、ドットだけの形
-  ['//a.example', '?'], ['/a.example', '?'], ['https:///a.example', '?'], ['a.example:', '?'], ['ftp:', '?'], ['htps:/a.example', '?'],
+  ['//a.example', '?'], ['/a.example', '?'], ['https:///a.example', '?'], ['a.example:', '?'], ['htps:/a.example', '?'],
   ['a%2eexample', '?'], ['https://a%2eexample', '?'], ['https://a.exa\tmple', '?'], ['a.example /', '?'], ['..', '?'],
   // どこに向けたのか決められない形
   ['https://user@a.example', '?'], ['https://a.example@b.example', '?'], ['https//a.example', '?'], ['https;//a.example', '?'],
@@ -153,6 +156,29 @@ test('スキーム名と : と数字の URL を確定して入れた接続キー
       assert.equal(s.submit().key, '', `${name} → ${to}`);
     }
   }
+});
+
+test('読むスキーム以外の名前に :// が続く URL で入れた接続キーは、完全な URL へ直すと入れ直す', () => {
+  for (const [before, to] of [
+    ['localhost://8443', 'https://localhost:8443'], ['relay://8443', 'https://relay:8443'],
+    ['ftp://a.example', A], ['htps://a.example', A],
+  ]) {
+    const s = createFields();
+    s.changeUrl(before);
+    s.typeKey(KEY);
+    s.changeUrl(to);
+    assert.equal(s.keyInput.value, '', before);
+    assert.equal(s.needsKey(), true, before);
+    assert.equal(s.submit().key, '', before);
+  }
+});
+
+test('http:// の URL を https:// へ直しても、接続キーは残る', () => {
+  const s = createFields();
+  s.changeUrl('http://a.example');
+  s.typeKey(KEY);
+  s.changeUrl(A);
+  assert.equal(s.submit().key, KEY);
 });
 
 test('閉じていない IPv6 で入れた接続キーは、別の接続先への接続で入れ直す', () => {
