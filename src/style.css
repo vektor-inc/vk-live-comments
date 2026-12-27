@@ -138,6 +138,8 @@ input[type='range'] { accent-color: var(--accent); padding: 0; height: 24px; cur
 .key-actions button { font-size: 12px; }
 .connection-message { margin-top: var(--s); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .error { color: var(--danger); }
+/* 読み上げの対象は文が出る前から置き、空の間は余白だけを消す。.connection-message より後に置くこと */
+.connection-message.save-error:empty { margin: 0; }
 .create-room { width: 100%; margin-top: var(--s); }
 .viewer-url-block { margin-top: var(--m); padding-top: var(--m); border-top: 1px solid var(--line); }
 .viewer-url-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--xs); }

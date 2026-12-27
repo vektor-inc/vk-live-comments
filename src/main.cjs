@@ -62,7 +62,7 @@ function showReactions(counts) {
 }
 
 function state() {
-  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error, saveError: relayConnection.saveError }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {

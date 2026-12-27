@@ -22,6 +22,8 @@ class RelayConnection {
     // 画面の案内に使う、接続キーの保存先。送ってよいかは接続のたびに暗号化した中身で判定する
     this.keyOrigin = saved?.origin || '';
     this.error = '';
+    // 保存できていないことは通信の状態と別に持ち、手動の切断か次の保存の成功まで残す
+    this.saveError = '';
     this.phase = client.status.phase;
     this.request = 0;
   }
@@ -69,8 +71,14 @@ class RelayConnection {
       if (enteredKey || target.url !== this.url) {
         let saved;
         try { saved = await this.store.save(target.url, target.origin, key, current); }
-        catch { return current() ? this.fail(SAVE_FAILED) : cancelled; }
+        catch {
+          if (!current()) return cancelled;
+          this.saveError = SAVE_FAILED;
+          this.onChange();
+          return { ok: false, error: SAVE_FAILED };
+        }
         if (!saved) return cancelled;
+        this.saveError = '';
         // 保存先はファイルの内容なので、操作の結果とは別に合わせる
         this.url = target.url;
         this.keyOrigin = target.origin;
@@ -88,6 +96,7 @@ class RelayConnection {
   disconnect() {
     this.request++;
     this.error = '';
+    this.saveError = '';
     this.client.disconnect();
     this.onChange();
   }

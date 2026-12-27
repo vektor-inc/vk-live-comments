@@ -48,6 +48,7 @@ async function setup(t) {
   encryption.encrypting = false;
 
   const sockets = [];
+  const timers = [];
   class FakeSocket extends EventTarget {
     constructor(url, options) {
       super();
@@ -57,12 +58,14 @@ async function setup(t) {
     send() {}
     close() {}
     terminate() {}
-    authenticate() { this.readyState = 1; this.dispatchEvent(Object.assign(new Event('message'), { data: '{"type":"authenticated"}' })); }
+    deliver(data) { this.readyState = 1; this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(data) })); }
+    authenticate() { this.deliver({ type: 'authenticated' }); }
+    drop() { this.dispatchEvent(Object.assign(new Event('close'), { code: 1006 })); }
     reject() { this.dispatchEvent(Object.assign(new Event('close'), { code: 4401 })); }
   }
   const client = new RelayClient({
     WebSocketImpl: FakeSocket,
-    clock: { now: () => 0, setTimeout: () => 1, clearTimeout: () => {} },
+    clock: { now: () => 0, setTimeout: (callback, ms) => { timers.push({ callback, ms }); return timers.length; }, clearTimeout: () => {} },
     onStatus: status => connection.statusChanged(status.phase),
   });
   const store = new RelayKey(file, encryption);
@@ -80,7 +83,7 @@ async function setup(t) {
     assert.equal(await reopened.load(url), key);
   };
   const socket = async count => { await until(() => sockets.length === count); return sockets.at(-1); };
-  return { connection, client, store, encryption, sockets, socket, assertSaved, net, poll: () => poll() };
+  return { connection, client, store, encryption, sockets, socket, assertSaved, net, retry: () => timers.filter(timer => timer.ms <= 1000).at(-1).callback(), poll: () => poll() };
 }
 
 test('認証できるまで保存せず、認証できたら接続先とキーを一組で保存する', async t => {
@@ -116,13 +119,41 @@ test('認証後の保存に失敗した場合は、接続を続けて理由を�
   assert.equal(ok, false);
   assert.match(error, /保存できませんでした/);
   assert.equal(error.includes(NEW_KEY), false);
-  assert.equal(s.connection.error, error);
+  assert.equal(s.connection.saveError, error);
+  assert.equal(s.connection.error, '');
   assert.equal(s.client.status.phase, 'connected');
   assert.equal(s.connection.url, OLD_URL);
   await s.assertSaved(OLD_URL, OLD_KEY);
 
   s.connection.disconnect();
-  assert.equal(s.connection.error, '');
+  assert.equal(s.connection.saveError, '');
+});
+
+test('保存できていない案内は、自動の再接続と部屋の終了の後も残り、次の保存の成功で消える', async t => {
+  const s = await setup(t);
+  s.encryption.fail = true;
+  const result = s.connection.connect({ url: NEW_URL, key: NEW_KEY });
+  const first = await s.socket(1);
+  first.authenticate();
+  const { error } = await result;
+
+  first.drop();
+  assert.equal(s.client.status.phase, 'reconnecting');
+  assert.equal(s.connection.saveError, error);
+  s.retry();
+  (await s.socket(2)).authenticate();
+  assert.equal(s.client.status.phase, 'connected');
+  assert.equal(s.connection.saveError, error);
+  // 通信の状態の文は、保存の案内と別に持つ
+  s.sockets[1].deliver({ type: 'roomClosed' });
+  assert.match(s.client.status.message, /受付が終了しました/);
+  assert.equal(s.connection.saveError, error);
+
+  s.encryption.fail = false;
+  const again = s.connection.connect({ url: NEW_URL, key: NEW_KEY });
+  (await s.socket(3)).authenticate();
+  assert.equal((await again).ok, true);
+  assert.equal(s.connection.saveError, '');
 });
 
 test('保存を待つ間の切断は、従来の設定を残す', async t => {

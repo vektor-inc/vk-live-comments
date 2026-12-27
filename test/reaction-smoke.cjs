@@ -361,6 +361,38 @@ async function createViewer(port, roomId) {
     assert.equal(await page.locator('#relay-key-status').textContent(), '保存済み');
     await page.locator('#relay-connect').click();
     await status('接続中');
+
+    // 認証後の保存に失敗した案内は、接続の状態の文と別の行に出し、再接続を挟んでも残す
+    await page.locator('#relay-disconnect').click();
+    await status('未接続');
+    await app.evaluate(({ safeStorage }) => { safeStorage.encryptStringAsync = async () => { throw new Error('dummy'); }; });
+    const saveError = page.locator('#relay-save-error');
+    // 文が出る前から、読み上げの対象を置いておく
+    assert.equal(await saveError.evaluate(el => getComputedStyle(el).display), 'block');
+    await page.locator('#relay-key').fill(KEY);
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+    await page.waitForFunction(() => document.getElementById('relay-save-error').textContent !== '');
+    assert.match(await saveError.textContent(), /保存できませんでした/);
+    const captureSaveError = async phase => {
+      assert.equal(await saveError.isVisible(), true);
+      assert.equal(await page.locator('#relay-message').isVisible(), true);
+      for (const theme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator('.viewer-section').screenshot({ path: path.join(output, `viewer-section-save-error-${phase}-${theme}.png`) });
+      }
+      await page.emulateMedia({ colorScheme: null });
+    };
+    await captureSaveError('connected');
+    proxy.cut();
+    await status('再接続中…');
+    assert.match(await page.locator('#relay-message').textContent(), /通信が切れています/);
+    await captureSaveError('reconnecting');
+    proxy.restore();
+    await status('接続中');
+    assert.match(await saveError.textContent(), /保存できませんでした/);
+    await page.locator('#relay-disconnect').click();
+    await page.waitForFunction(() => document.getElementById('relay-save-error').textContent === '');
     assert.equal(logs.includes(KEY), false);
     console.log('PASS: 中継サーバーへの接続・公開URL・コピー・接続キーの非開示・通常の平文URLの拒否');
     console.log('PASS: リアクションの表示・24個の上限・右端と左端の帯・オフ・動きを減らす設定・OBS用');
