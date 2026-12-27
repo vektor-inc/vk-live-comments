@@ -271,7 +271,7 @@ test('切断後の接続は同じ部屋へ戻り、接続先が違えば部屋�
   t.authenticate();
   assert.deepEqual(t.last().sent, [{ type: 'createRoom' }]);
   assert.equal(t.client.roomId, ROOM);
-  t.room({ roomId: 'ABCDEFGHIJKLMNOPQRSTUV' });
+  t.room({ roomId: 'ABCDEFGHIJKLMNOPQRSTUV', viewerUrl: 'https://live.example.test/r/ABCDEFGHIJKLMNOPQRSTUV' });
   t.connect();
   t.authenticate();
   assert.deepEqual(t.last().sent, [{ type: 'createRoom' }]);
@@ -294,6 +294,51 @@ test('roomClosed と room_not_found で roomId を捨て、部屋を勝手に作
   assert.equal(missing.client.roomId, null);
   assert.equal(missing.client.status.canCreateRoom, true);
   assert.deepEqual(missing.last().sent, [{ type: 'joinRoom', roomId: ROOM }]);
+});
+
+test('公開 URL を使えない部屋は戻る先にせず、別の接続先で覚えた部屋を残す', () => {
+  const other = 'wss://other.example.test/ws/broadcaster';
+  const otherRoom = 'ABCDEFGHIJKLMNOPQRSTUV';
+  // 部屋の ID は正しいが、公開 URL が使えない応答
+  for (const viewerUrl of [`http://live.example.test/r/${otherRoom}`, VIEWER_URL, '', undefined]) {
+    const t = setup();
+    t.join();
+    t.client.connect({ endpoint: other, key: KEY });
+    t.authenticate();
+    t.room({ roomId: otherRoom, viewerUrl });
+    assert.equal(t.client.status.viewerUrl, '', viewerUrl);
+    assert.match(t.client.status.message, /公開 URL を受け取れません/, viewerUrl);
+    // 入室はしているので、重ねて部屋を作らせない
+    assert.equal(t.client.status.canCreateRoom, false, viewerUrl);
+    t.connect();
+    t.authenticate();
+    assert.deepEqual(t.last().sent, [{ type: 'joinRoom', roomId: ROOM }], viewerUrl);
+  }
+});
+
+test('同じ接続先で公開 URL を使えない応答が続く場合、自動の再接続では作らず、利用者の接続で1回だけ作る', () => {
+  const t = setup();
+  t.connect();
+  t.authenticate();
+  t.room({ viewerUrl: '' });
+  t.last().drop();
+  t.clock.advance(1000);
+  t.authenticate();
+  assert.deepEqual(t.last().sent, []);
+  assert.equal(t.client.status.canCreateRoom, true);
+  t.connect();
+  t.authenticate();
+  assert.deepEqual(t.last().sent, [{ type: 'createRoom' }]);
+
+  // 覚えている部屋へ戻った応答の公開 URL が使えない場合は、記録を残して次も同じ部屋へ戻る
+  const joined = setup();
+  joined.join();
+  for (let i = 0; i < 2; i++) {
+    joined.connect();
+    joined.authenticate();
+    assert.deepEqual(joined.last().sent, [{ type: 'joinRoom', roomId: ROOM }]);
+    joined.room({ viewerUrl: '' });
+  }
 });
 
 test('保存してある表示の設定を正として、部屋の値を合わせる', () => {

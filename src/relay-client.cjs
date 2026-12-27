@@ -68,7 +68,7 @@ class RelayClient {
     this.closing = null;
     this.endpoint = null;
     this.key = null;
-    // 最後に確認した部屋と、その接続先
+    // 戻る先の部屋（公開 URL を確認できた部屋）と、その接続先。入室しているかは inRoom で持つ
     this.room = null;
     this.sleeping = false;
     this.offline = false;
@@ -389,8 +389,9 @@ class RelayClient {
     if (this.pending === 'join' && roomId !== this.roomId) return;
     this.settleRequest();
     this.inRoom = true;
-    this.room = { endpoint: this.endpoint, roomId };
     this.viewerUrl = validViewerUrl(viewerUrl, roomId) ? viewerUrl : '';
+    // 公開 URL を使えない応答では、覚えている部屋を置き換えない
+    if (this.viewerUrl) this.room = { endpoint: this.endpoint, roomId };
     // 保存してある設定を正として、中継サーバー側の値を合わせる
     if (reactionsEnabled !== this.reactionsEnabled) this.send({ type: 'setReactionsEnabled', enabled: this.reactionsEnabled });
     this.update('connected', this.viewerUrl ? '中継サーバー 接続中' : '公開 URL を受け取れませんでした。中継サーバーの設定を確認してください。');
