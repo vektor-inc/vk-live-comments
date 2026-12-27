@@ -28,6 +28,29 @@ test('チャットを取得し、指定された取得間隔を守る。切断�
   assert.equal(cancelled, 7);
 });
 
+test('動画とチャットの取得で、APIキーをヘッダーで送る', async () => {
+  const requests = [];
+  const chat = new YouTubeChat({
+    onComment() {}, onStatus() {}, schedule: () => 1, cancel() {},
+    fetchImpl: async (url, options) => {
+      requests.push({ url, options });
+      return { ok: true, json: async () => url.pathname.endsWith('/videos')
+        ? { items: [{ liveStreamingDetails: { activeLiveChatId: 'chat' } }] }
+        : { nextPageToken: 'page2', items: [] } };
+    },
+  });
+  await chat.connect({ url: 'abcdefghijk', key: 'dummy-api-key' });
+  assert.deepEqual(requests.map(({ url }) => url.pathname), ['/youtube/v3/videos', '/youtube/v3/liveChat/messages']);
+  for (const { url, options } of requests) {
+    assert.equal(url.href.includes('dummy-api-key'), false);
+    assert.equal(url.searchParams.has('key'), false);
+    assert.equal(options.headers['x-goog-api-key'], 'dummy-api-key');
+    // YouTube への要求で転送を受け付けない
+    assert.equal(options.redirect, 'error');
+  }
+  chat.disconnect();
+});
+
 test('接続待ちの間に切断しても、遅れてコメントを取得しない', async () => {
   let resolve;
   let calls = 0;
@@ -47,4 +70,32 @@ test('利用上限エラーでは取得を止め、APIキーをエラーへ出�
   assert.equal(chat.status.phase, 'error');
   assert.equal(chat.key, null);
   assert.doesNotMatch(chat.status.message, /SECRET/);
+});
+
+test('ヘッダーで送れない文字を含むAPIキーは、要求を送らずにキーの確認を案内する', async () => {
+  let statusChanges = 0;
+  const chat = new YouTubeChat({ onComment() {}, onStatus() { statusChanges++; }, fetchImpl: () => assert.fail('要求の送信') });
+  // ゼロ幅スペース、全角文字、途中の改行
+  for (const key of ['dummy\u200b-api-key', 'dummy-ａｐｉ-key', 'dummy-api\nkey']) {
+    await assert.rejects(chat.connect({ url: 'abcdefghijk', key }), { message: 'APIキーを確認してください。' });
+  }
+  // 空のキーの場合と同じく、接続の状態は変えない
+  assert.equal(statusChanges, 0);
+  assert.equal(chat.status.phase, 'idle');
+});
+
+test('前後に空白や改行があるAPIキーは、除いて送る', async () => {
+  const sent = [];
+  const chat = new YouTubeChat({
+    onComment() {}, onStatus() {}, schedule: () => 1, cancel() {},
+    fetchImpl: async (url, options) => {
+      sent.push(options.headers['x-goog-api-key']);
+      return { ok: true, json: async () => url.pathname.endsWith('/videos')
+        ? { items: [{ liveStreamingDetails: { activeLiveChatId: 'chat' } }] }
+        : { items: [] } };
+    },
+  });
+  await chat.connect({ url: 'abcdefghijk', key: ' \u3000dummy-api-key\r\n' });
+  assert.deepEqual(sent, ['dummy-api-key', 'dummy-api-key']);
+  chat.disconnect();
 });

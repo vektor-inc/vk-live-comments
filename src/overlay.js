@@ -1,6 +1,8 @@
 let desiredSize = 32;
 let currentLayout = window.commentLayoutView.defaults;
 const streamView = window.chatStreamView.create(document.getElementById('chat-stream'));
+const reactions = window.reactionsView.create(document.getElementById('reactions'));
+window.liveComments.onReactions(counts => reactions.show(counts));
 function fitText() {
   window.commentLayoutView.apply(document.getElementById('card'), currentLayout, 1, desiredSize);
 }
@@ -12,7 +14,8 @@ const transition = window.commentTransition.create({ element: document.getElemen
   document.getElementById('message').textContent = selected?.text || '';
   if (selected) fitText();
 } });
-window.liveComments.onOverlay(({ selected, fontSize, blockedIds, entranceEffect, chatStream, commentLayout, accentColor }) => {
+window.liveComments.onOverlay(({ selected, fontSize, blockedIds, entranceEffect, chatStream, commentLayout, accentColor, reactions: lane }) => {
+  reactions.update(lane);
   window.colorTheme.apply(accentColor);
   desiredSize = fontSize;
   currentLayout = commentLayout || window.commentLayoutView.defaults;

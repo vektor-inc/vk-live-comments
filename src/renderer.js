@@ -180,6 +180,57 @@ function updateCountdowns() {
   }
 }
 
+let reactionOperation = false;
+const relayForm = window.relayForm.create();
+let shownRelayUrl;
+let shownViewerUrl = '';
+
+function renderReactions(state) {
+  if (!reactionOperation) $('reaction-enabled').checked = state.reactionsEnabled;
+  $('reaction-status').textContent = state.reactionsEnabled ? '表示中' : '非表示';
+  $('reaction-status').classList.toggle('active', state.reactionsEnabled);
+  $('test-reactions').disabled = !state.reactionsEnabled;
+  $('open-viewer-settings').hidden = state.relay.phase === 'connected';
+}
+
+function renderRelayKey({ hasSavedKey, keyOrigin }) {
+  const url = $('relay-url').value.trim();
+  const savedMatches = hasSavedKey && window.relayForm.origin(url) === keyOrigin;
+  // 保存したキー、または入力して消したキーと、接続先が違う
+  const changed = !savedMatches && ((hasSavedKey && url !== '') || relayForm.needsKey(url, $('relay-key').value));
+  $('relay-key').required = !hasSavedKey || changed;
+  $('relay-key').placeholder = changed
+    ? '接続先が変わったため、接続キーを入力'
+    : hasSavedKey ? '保存済みのキーを使用（変更するときだけ入力）' : '接続キーを入力';
+  $('relay-key-status').textContent = changed ? '再入力が必要' : hasSavedKey ? '保存済み' : '未保存';
+}
+
+function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin }) {
+  const busy = ['connecting', 'reconnecting', 'connected'].includes(phase);
+  // 入力中の URL は上書きせず、保存された値が変わったときだけ反映する
+  if (url !== shownRelayUrl) {
+    $('relay-url').value = url;
+    shownRelayUrl = url;
+    relayForm.discardMovedKey(url, $('relay-key'));
+  }
+  $('relay-status').textContent = { idle: '未接続', connecting: '接続中…', reconnecting: '再接続中…', connected: '接続中', error: '接続エラー' }[phase];
+  $('relay-status').classList.toggle('active', phase === 'connected');
+  $('relay-url').disabled = busy || relayForm.operating;
+  $('relay-key').disabled = busy || relayForm.operating;
+  renderRelayKey({ hasSavedKey, keyOrigin });
+  $('relay-connect').textContent = phase === 'error' ? '再接続する' : '中継サーバーに接続';
+  $('relay-connect').disabled = busy || relayForm.operating;
+  // 保存したキーの読み出し中や保存中も、取り消せるようにする
+  $('relay-disconnect').disabled = !(busy || relayForm.operating);
+  $('relay-message').textContent = error || message;
+  $('relay-message').classList.toggle('error', Boolean(error) || phase === 'error');
+  // 同じ文を書き直すと読み上げが繰り返されるため、変わった時だけ入れる
+  if ($('relay-save-error').textContent !== (saveError || '')) $('relay-save-error').textContent = saveError || '';
+  $('create-room').hidden = !canCreateRoom;
+  $('viewer-url-block').hidden = !viewerUrl;
+  if (viewerUrl !== shownViewerUrl) { $('viewer-url').value = viewerUrl; $('copy-status').textContent = ''; shownViewerUrl = viewerUrl; }
+}
+
 function render(state) {
   current = state;
   if (!outputOperation) $('output-mode').value = state.outputMode || 'desktop';
@@ -247,6 +298,8 @@ function render(state) {
   $('delete-key').disabled = busy || keyOperation || !state.hasSavedKey;
   $('connection-message').textContent = message;
   $('connection-message').classList.toggle('error', phase === 'error');
+  renderReactions(state);
+  renderRelay(state.relay);
   renderList();
 }
 
@@ -365,6 +418,58 @@ async function changeKey(action) {
 $('save-key').addEventListener('click', () => perform(() => changeKey(() => api.saveKey($('api-key').value))));
 $('delete-key').addEventListener('click', () => perform(() => changeKey(() => api.deleteKey())));
 $('disconnect').addEventListener('click', () => perform(() => api.disconnect()));
+$('reaction-enabled').addEventListener('change', () => perform(async () => {
+  reactionOperation = true;
+  $('reaction-enabled').disabled = true;
+  try {
+    const result = await api.setReactionsEnabled($('reaction-enabled').checked);
+    if (!result.ok) throw new Error(result.error);
+  } finally { reactionOperation = false; $('reaction-enabled').disabled = false; render(current); }
+}));
+$('test-reactions').addEventListener('click', () => perform(() => api.testReactions()));
+$('open-viewer-settings').addEventListener('click', () => {
+  $('viewer-title').scrollIntoView({ block: 'start' });
+  const target = $('relay-url').disabled ? $('relay-disconnect') : $('relay-url');
+  target.focus({ preventScroll: true });
+});
+$('relay-url').addEventListener('input', () => current && renderRelayKey(current.relay));
+// 打っている途中では消さず、URL の入力を確定した時に確かめる
+$('relay-url').addEventListener('change', () => {
+  relayForm.discardMovedKey($('relay-url').value, $('relay-key'));
+  if (current) renderRelayKey(current.relay);
+});
+$('relay-key').addEventListener('input', () => {
+  relayForm.keyEntered($('relay-url').value, $('relay-key').value);
+  if (current) renderRelayKey(current.relay);
+});
+$('relay-form').addEventListener('submit', event => {
+  event.preventDefault();
+  perform(async () => {
+    // 接続先を変えた後の入力は送らず、入れ直しを求める
+    if (relayForm.discardMovedKey($('relay-url').value, $('relay-key'))) return renderRelayKey(current.relay);
+    const options = { url: $('relay-url').value, key: $('relay-key').value };
+    const id = relayForm.start(options.url, options.key);
+    render(current);
+    let saved = false;
+    try {
+      // 失敗の理由は状態として届く
+      saved = (await api.connectRelay(options)).ok;
+    } finally { if (relayForm.finish(id, saved, $('relay-key'))) render(current); }
+  });
+});
+$('relay-disconnect').addEventListener('click', () => perform(() => {
+  // 前の要求の完了を待たずに、次の接続を入力できるようにする
+  relayForm.cancel();
+  const result = api.disconnectRelay();
+  render(current);
+  return result;
+}));
+$('create-room').addEventListener('click', () => perform(() => api.createRoom()));
+$('copy-viewer-url').addEventListener('click', () => perform(async () => {
+  const result = await api.copyViewerUrl();
+  if (!result.ok) throw new Error(result.error);
+  $('copy-status').textContent = 'コピーしました';
+}));
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') perform(() => api.hide());
 });

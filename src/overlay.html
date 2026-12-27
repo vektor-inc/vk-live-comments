@@ -9,12 +9,14 @@
   <link rel="stylesheet" href="avatar.css">
   <link rel="stylesheet" href="chat-stream.css">
   <link rel="stylesheet" href="comment-layout.css">
+  <link rel="stylesheet" href="reactions.css">
   <script src="color-theme.js" defer></script>
   <script src="avatar.js" defer></script>
   <script src="comment-transition.js" defer></script>
   <script src="chat-stream-view.js" defer></script>
   <script src="comment-layout-view.js" defer></script>
+  <script src="reactions-view.js" defer></script>
   <script src="overlay.js" defer></script>
 </head>
-<body><section id="chat-stream" class="chat-stream" aria-label="チャットストリーム" hidden></section><section id="card" class="overlay-card single-comment" hidden><span id="avatar" class="avatar overlay-avatar single-avatar" aria-hidden="true"></span><p id="name" class="overlay-name single-name"></p><p id="message" class="overlay-text single-text"></p></section></body>
+<body><div id="reactions" class="reactions" data-side="right" aria-hidden="true"></div><section id="chat-stream" class="chat-stream" aria-label="チャットストリーム" hidden></section><section id="card" class="overlay-card single-comment" hidden><span id="avatar" class="avatar overlay-avatar single-avatar" aria-hidden="true"></span><p id="name" class="overlay-name single-name"></p><p id="message" class="overlay-text single-text"></p></section></body>
 </html>

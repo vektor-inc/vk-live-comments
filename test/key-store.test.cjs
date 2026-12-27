@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
@@ -24,6 +25,29 @@ function encryption() {
     },
   };
 }
+
+test('取り消しの確認の直後に、待ち時間なしで置き換える', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lc-key-commit-test-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'key.enc');
+  const store = new KeyStore(file, encryption());
+  await store.save('first-test-key');
+  const before = await fs.readFile(file);
+
+  let seen;
+  // 確認の後に最初に割り込める時点では、置き換えが終わっている
+  assert.equal(await store.save('second-test-key', undefined, () => {
+    process.nextTick(() => { seen = readFileSync(file); });
+    return true;
+  }), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(seen.equals(before), false);
+  assert.equal(await store.load(), 'second-test-key');
+
+  assert.equal(await store.save('third-test-key', undefined, () => false), false);
+  assert.equal(await store.load(), 'second-test-key');
+  assert.deepEqual(await fs.readdir(directory), ['key.enc']);
+});
 
 test('キーを暗号化して保存し、新しいインスタンスから復元・削除できる', async t => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lc-key-test-'));

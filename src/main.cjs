@@ -1,20 +1,30 @@
-const { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, screen, globalShortcut, Menu, safeStorage, clipboard, powerMonitor, net } = require('electron');
+const os = require('node:os');
 const path = require('node:path');
 const { YouTubeChat, videoIdFrom } = require('./youtube.cjs');
 const { KeyStore } = require('./key-store.cjs');
+const { RelayKey } = require('./relay-key.cjs');
 const { CommentPlayback } = require('./comment-playback.cjs');
-const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout } = require('./preferences.cjs');
+const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout, loadReactionsEnabled, saveReactionsEnabled } = require('./preferences.cjs');
+const { RelayClient } = require('./relay-client.cjs');
+const { RelayConnection } = require('./relay-connection.cjs');
+const { watchRelayInterruptions } = require('./relay-interruptions.cjs');
+const { relayUrlOptions } = require('./relay-url.cjs');
+const WebSocket = require('ws');
 const { validLayout } = require('./comment-layout.cjs');
 const { selectStreamComments } = require('./chat-stream.cjs');
 
 const hiddenTest = process.argv.includes('--smoke-test');
 if (hiddenTest) {
   const fs = require('node:fs');
-  const os = require('node:os');
   app.setPath('userData', process.env.VK_LIVE_COMMENTS_TEST_DATA || fs.mkdtempSync(path.join(os.tmpdir(), 'vk-live-comments-test-')));
 }
 const keyStore = new KeyStore(path.join(app.getPath('userData'), 'youtube-api-key.enc'), safeStorage);
 const preferencesFile = path.join(app.getPath('userData'), 'preferences.json');
+const relayKey = new RelayKey(path.join(app.getPath('userData'), 'relay-connection.enc'), safeStorage);
+const relayOptions = relayUrlOptions(process.argv);
+let reactionsEnabled = loadReactionsEnabled(preferencesFile);
+let interruptions;
 let outputMode = loadOutputMode(preferencesFile);
 let accentColor = loadColor(preferencesFile);
 let entranceEffect = loadEffect(preferencesFile);
@@ -41,14 +51,24 @@ function streamState() {
   return { ...settings, comments: selectStreamComments(comments, settings, playback.delayMs) };
 }
 
+// チャットストリームが右側にあるときは、リアクションを左端に出す
+function reactionLane() {
+  return { enabled: reactionsEnabled, side: streamSettings.enabled && streamSettings.position.endsWith('right') ? 'left' : 'right' };
+}
+
+function showReactions(counts) {
+  if (quitting || !reactionsEnabled || !overlay || overlay.isDestroyed()) return;
+  overlay.webContents.send('reactions', counts);
+}
+
 function state() {
-  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error, saveError: relayConnection.saveError }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {
   if (quitting) return;
   if (manager && !manager.isDestroyed()) manager.webContents.send('state', state());
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedIds: comments.filter(c => c.blocked).map(c => c.id), entranceEffect, chatStream: streamState(), commentLayout, accentColor });
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedIds: comments.filter(c => c.blocked).map(c => c.id), entranceEffect, chatStream: streamState(), commentLayout, accentColor, reactions: reactionLane() });
   clearTimeout(streamTimer);
   if (streamSettings.enabled && !streamSuppressed) {
     const now = Date.now();
@@ -71,6 +91,17 @@ function addComment(comment) {
 
 const playback = new CommentPlayback({ onChange: publish, delaySeconds: loadDelay(preferencesFile) });
 const youtube = new YouTubeChat({ onComment: addComment, onStatus: publish });
+const relay = new RelayClient({
+  WebSocketImpl: WebSocket,
+  // macOS の performance.now はスリープ中も進み、端末の時刻の変更に影響されない
+  clock: { now: () => performance.now(), setTimeout, clearTimeout },
+  onStatus: status => { relayConnection.statusChanged(status.phase); publish(); },
+  onReactions: showReactions,
+  // 監視を始める前は確かめられないため、つながっているとは扱わない
+  checkOnline: () => interruptions?.check() === true,
+  reactionsEnabled,
+});
+const relayConnection = new RelayConnection({ client: relay, store: relayKey, urlOptions: relayOptions, onChange: publish, beforeConnect: () => interruptions?.check() });
 
 function hideOutputs() {
   streamSuppressed = true;
@@ -118,6 +149,7 @@ async function createWindows() {
   ]));
   globalShortcut.register('CommandOrControl+Shift+Backspace', hideOutputs);
   for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(name, () => { placeOverlay(); publish(); });
+  interruptions = watchRelayInterruptions({ powerMonitor, net, client: relay });
 }
 
 function handle(channel, action) {
@@ -227,6 +259,28 @@ handle('delete-key', async () => {
   catch (error) { return { ok: false, error: error.message }; }
 });
 
+handle('reactions-enabled', async enabled => {
+  try {
+    await saveReactionsEnabled(preferencesFile, enabled);
+    reactionsEnabled = enabled;
+    relay.setReactionsEnabled(enabled);
+    publish();
+    return { ok: true };
+  } catch (error) { return { ok: false, error: error.message }; }
+});
+// 中継サーバーを使わずに、5種類を2つずつ表示する
+handle('reactions-test', () => showReactions({ heart: 2, clap: 2, surprised: 2, cracker: 2, hundred: 2 }));
+handle('relay-connect', options => relayConnection.connect(options));
+handle('relay-disconnect', () => relayConnection.disconnect());
+handle('relay-create-room', () => relay.createRoom());
+// コピーする値はレンダラーから受け取らず、検証済みの公開 URL だけを使う
+handle('relay-copy-url', () => {
+  const { viewerUrl } = relay.status;
+  if (!viewerUrl) return { ok: false, error: 'コピーできる公開 URL がありません。' };
+  clipboard.writeText(viewerUrl);
+  return { ok: true };
+});
+
 app.whenReady().then(createWindows);
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { quitting = true; clearTimeout(streamTimer); playback.dispose(); youtube.disconnect(); globalShortcut.unregisterAll(); });
+app.on('will-quit', () => { quitting = true; clearTimeout(streamTimer); playback.dispose(); youtube.disconnect(); interruptions?.stop(); relay.disconnect(); globalShortcut.unregisterAll(); });

@@ -37,10 +37,11 @@ class YouTubeChat {
 
   async request(resource, params) {
     const url = new URL(`https://www.googleapis.com/youtube/v3/${resource}`);
-    url.search = new URLSearchParams({ ...params, key: this.key }).toString();
+    url.search = new URLSearchParams(params).toString();
     let response;
     try {
-      response = await this.fetchImpl(url, { signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(15000)]) });
+      // YouTube への要求で転送を受け付けない
+      response = await this.fetchImpl(url, { headers: { 'x-goog-api-key': this.key }, redirect: 'error', signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(15000)]) });
     } catch (error) {
       if (error.name === 'AbortError') throw error;
       throw new Error('YouTubeに接続できません。ネットワークを確認して、再接続してください。');
@@ -67,6 +68,8 @@ class YouTubeChat {
   async connect({ url, key }) {
     const videoId = videoIdFrom(url);
     if (typeof key !== 'string' || !key.trim()) throw new Error('APIキーを入力してください。');
+    // ヘッダーで送れない文字があると fetch が送信前に失敗し、ネットワークの案内になるため、先に確かめる
+    if (!/^[\x21-\x7e]+$/.test(key.trim())) throw new Error('APIキーを確認してください。');
     this.disconnect();
     const generation = this.generation;
     this.abort = new AbortController();

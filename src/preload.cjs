@@ -24,6 +24,13 @@ contextBridge.exposeInMainWorld('liveComments', {
   disconnect: () => ipcRenderer.invoke('youtube-disconnect'),
   saveKey: key => ipcRenderer.invoke('save-key', key),
   deleteKey: () => ipcRenderer.invoke('delete-key'),
+  setReactionsEnabled: enabled => ipcRenderer.invoke('reactions-enabled', enabled),
+  testReactions: () => ipcRenderer.invoke('reactions-test'),
+  connectRelay: options => ipcRenderer.invoke('relay-connect', options),
+  disconnectRelay: () => ipcRenderer.invoke('relay-disconnect'),
+  createRoom: () => ipcRenderer.invoke('relay-create-room'),
+  copyViewerUrl: () => ipcRenderer.invoke('relay-copy-url'),
   onState: subscribe('state'),
+  onReactions: subscribe('reactions'),
   onOverlay: subscribe('overlay'),
 });

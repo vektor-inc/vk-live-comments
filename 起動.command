@@ -6,7 +6,7 @@ if ! command -v npm >/dev/null 2>&1; then
   read -r '?Enterキーで閉じます。'
   exit 1
 fi
-if [[ ! -d node_modules/electron ]]; then
+if [[ ! -d node_modules/electron || ! -d node_modules/ws ]]; then
   npm install || exit 1
 fi
 npm start
