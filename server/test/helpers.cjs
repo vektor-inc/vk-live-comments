@@ -8,6 +8,9 @@ const ORIGIN = 'https://live.vektor-inc.co.jp';
 // ほかの文字列と偶然一致しない、テスト専用のキー
 const KEY = 'test-broadcaster-key-7f3a9c-0123456789';
 
+// 配信者の接続要求に付けるヘッダー
+const bearer = (key = KEY) => ({ Authorization: `Bearer ${key}` });
+
 /**
  * advance() で進める時計。期限の来たタイマーを期限順に実行する。
  */
@@ -160,9 +163,8 @@ async function startServer(t, config = {}, limits = {}) {
     return client;
   }
 
-  async function broadcaster() {
-    const client = await connect('/ws/broadcaster');
-    client.send({ type: 'auth', key: config.broadcasterKey || KEY });
+  async function broadcaster(headers = {}) {
+    const client = await connect('/ws/broadcaster', { headers: { ...bearer(config.broadcasterKey), ...headers } });
     assert.equal((await client.next()).type, 'authenticated');
     return client;
   }
@@ -218,4 +220,4 @@ async function rejectedStatus(url, options) {
   return response.statusCode;
 }
 
-module.exports = { KEY, ORIGIN, createClient, createFakeClock, flushed, rawClient, rejectedStatus, startServer, until };
+module.exports = { KEY, ORIGIN, bearer, createClient, createFakeClock, flushed, rawClient, rejectedStatus, startServer, until };

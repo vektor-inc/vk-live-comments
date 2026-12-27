@@ -3,13 +3,13 @@ const http = require('node:http');
 const { WebSocket, WebSocketServer } = require('ws');
 const { createFailureLog } = require('./failure-log.cjs');
 const { resolveClientAddress } = require('./client-address.cjs');
+const { createClosingLimit } = require('./closing-limit.cjs');
 const { DEFAULT_LIMITS } = require('./limits.cjs');
 const { MAX_PAYLOAD_BYTES, parseBroadcasterMessage, parseReactionMessage } = require('./protocol.cjs');
 const { createRateLimiter } = require('./rate-limiter.cjs');
 const { createRoomStore } = require('./room-store.cjs');
 const { send, sendPing, sendPong } = require('./send.cjs');
 
-const AUTH_TIMEOUT_MS = 5000;
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const SHUTDOWN_GRACE_MS = 1000;
 const FLOOD_CLOSE_GRACE_MS = 1000;
@@ -25,7 +25,6 @@ const CLOSE = {
   invalidMessage: 4400,
   unauthorized: 4401,
   roomNotFound: 4404,
-  authTimeout: 4408,
   replaced: 4409,
   tooMany: 4429,
 };
@@ -54,23 +53,25 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
   const rooms = createRoomStore({ clock, logger });
   const limiter = createRateLimiter(clock);
   const failures = createFailureLog({ clock, logger, windowMs: limits.authFailureLogWindowMs });
+  const closing = createClosingLimit(limits.maxClosing);
   // pong は送信待ちの上限を確かめてから送るため、ws の自動応答は使わない
   const webSockets = new WebSocketServer({
     noServer: true,
+    WebSocket: closing.WebSocket,
     maxPayload: MAX_PAYLOAD_BYTES,
     maxFragments: limits.maxFragments,
     closeTimeout: limits.closeTimeoutMs,
     autoPong: false,
     perMessageDeflate: false,
   });
-  // 上限を数える接続。どちらも受け付けた順に並ぶ
-  const pendingAuth = new Set();
+  // 上限を数える、参加中の視聴者
   const viewers = new Set();
   let heartbeatTimer = null;
 
-  // 長さに関係なく一定の手順で比べる
-  function isBroadcasterKey(key) {
-    return crypto.timingSafeEqual(digest(key), keyDigest);
+  // Authorization ヘッダーのキーを、長さに関係なく一定の手順で比べる。ヘッダーの値は記録しない
+  function hasBroadcasterKey(request) {
+    const key = request.headers.authorization?.match(/^Bearer ([\x21-\x7e]+)$/)?.[1];
+    return key !== undefined && crypto.timingSafeEqual(digest(key), keyDigest);
   }
 
   // 1件の例外でサーバー全体を止めない。例外の文は受信内容を含みうるので種類だけ記録する
@@ -87,9 +88,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
 
   // 接続に結び付いた状態を片付ける（何度呼んでもよい）
   function release(socket) {
-    clock.clearTimeout(socket.authTimer);
     clock.clearTimeout(socket.floodTimer);
-    pendingAuth.delete(socket);
     viewers.delete(socket);
     if (!socket.room) {
       return;
@@ -122,34 +121,6 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     send(socket, { type: 'error', code });
   }
 
-  // 認証前の失敗を記録して切断する
-  function failAuth(socket, code) {
-    failures.record();
-    drop(socket, code);
-  }
-
-  // 認証前の接続。正しい認証メッセージ以外は切断する
-  function authenticate(socket, message) {
-    if (clock.now() >= socket.authDeadline) {
-      drop(socket, CLOSE.authTimeout);
-    } else if (!message) {
-      failAuth(socket, CLOSE.invalidMessage);
-    } else if (message.type !== 'auth' || !isBroadcasterKey(message.key)) {
-      failAuth(socket, CLOSE.unauthorized);
-    } else {
-      clock.clearTimeout(socket.authTimer);
-      pendingAuth.delete(socket);
-      socket.authenticated = true;
-      // 接続元は、配置後の確認（scripts/check-client-ip.cjs）が使う
-      send(socket, {
-        type: 'authenticated',
-        clientAddress: socket.source,
-        clientAddressFromHeader: socket.sourceFromHeader,
-        trustFlyClientIp: config.trustFlyClientIp,
-      });
-    }
-  }
-
   // 新しいルームを作るか、既存のルームへ戻る（1接続で扱うルームは1つ）
   function enterRoom(socket, message) {
     const joining = message.type === 'joinRoom';
@@ -172,11 +143,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
 
   function handleBroadcasterMessage(socket, data) {
     const message = parseBroadcasterMessage(data);
-    if (!socket.authenticated) {
-      authenticate(socket, message);
-      return;
-    }
-    if (!message || message.type === 'auth') {
+    if (!message) {
       drop(socket, CLOSE.invalidMessage);
       return;
     }
@@ -217,9 +184,9 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     }
   }
 
-  // 認証済みの配信者以外は、受信した通数を数える
+  // 視聴者は、受信した通数を数える
   function allowFrame(socket) {
-    if (socket.authenticated) {
+    if (socket.isBroadcaster) {
       return true;
     }
     const now = clock.now();
@@ -267,8 +234,6 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     onFrame('message', (data, isBinary) => {
       if (!isBinary) {
         handleMessage(socket, data);
-      } else if (socket.isBroadcaster && !socket.authenticated) {
-        failAuth(socket, CLOSE.invalidMessage);
       } else {
         drop(socket, CLOSE.invalidMessage);
       }
@@ -280,29 +245,23 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
 
   function acceptBroadcaster(socket, client) {
     socket.isBroadcaster = true;
-    socket.authenticated = false;
-    socket.source = client.address;
-    socket.sourceFromHeader = client.fromHeader;
-    socket.acceptedAt = clock.now();
-    socket.authDeadline = socket.acceptedAt + AUTH_TIMEOUT_MS;
-    pendingAuth.add(socket);
     setUp(socket, handleBroadcasterMessage);
-    socket.authTimer = clock.setTimeout(guard(socket, () => drop(socket, CLOSE.authTimeout)), AUTH_TIMEOUT_MS);
+    // 接続元は、配置後の確認（scripts/check-client-ip.cjs）が使う
+    send(socket, {
+      type: 'authenticated',
+      clientAddress: client.address,
+      clientAddressFromHeader: client.fromHeader,
+      trustFlyClientIp: config.trustFlyClientIp,
+    });
   }
 
-  function acceptViewer(socket, roomId, source) {
+  function acceptViewer(socket, room, source) {
     socket.isBroadcaster = false;
-    socket.authenticated = false;
     socket.source = source;
     socket.hits = [];
     setUp(socket, handleViewerMessage);
 
-    // ルームに加えて、現在のオン／オフを伝える。ルームが無ければ枠に入れない
-    const room = rooms.get(roomId);
-    if (!room) {
-      socket.close(CLOSE.roomNotFound, 'room_not_found');
-      return;
-    }
+    // ルームに加えて、現在のオン／オフを伝える
     socket.room = room;
     room.viewers.add(socket);
     viewers.add(socket);
@@ -339,53 +298,51 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     response.end(healthy ? 'ok' : 'not found');
   });
 
-  // 切断を始めた接続を枠から外して、残りを受け付けた順に返す
-  function removeClosing(sockets) {
-    for (const socket of sockets) {
+  // 切断を始めた接続を枠から外して、参加中の視聴者を返す
+  function joinedViewers() {
+    for (const socket of viewers) {
       if (socket.readyState !== WebSocket.OPEN) {
-        sockets.delete(socket);
+        viewers.delete(socket);
       }
     }
-    return [...sockets];
+    return [...viewers];
   }
 
-  // 同じ接続元の接続。接続元を区別できない設定では数えない
-  function sameSource(sockets, source) {
-    return config.trustFlyClientIp ? sockets.filter((socket) => socket.source === source) : [];
-  }
-
-  // 認証待ちの枠が埋まっていれば、猶予を過ぎた最も古い接続と入れ替える
-  function upgradeBroadcaster(request, socket, head, client) {
-    const pending = removeClosing(pendingAuth);
-    const mine = sameSource(pending, client.address);
-    let oldest = null;
-    if (mine.length >= limits.maxPendingAuthPerSource) {
-      [oldest] = mine;
-    } else if (pending.length >= limits.maxPendingAuth) {
-      [oldest] = pending;
-    }
-    if (oldest && clock.now() - oldest.acceptedAt < limits.pendingAuthGraceMs) {
-      reject(socket, '503 Service Unavailable');
+  // WebSocket で理由を伝えて閉じる。切断待ちの枠が埋まっていれば、成立させずに HTTP で断る
+  function refuse(request, socket, head, { status, code, reason }) {
+    if (closing.isFull()) {
+      reject(socket, status);
       return;
     }
-    // 打ち切りは WebSocket が成立してから。不成立の接続要求では、待っている接続を切らない
     webSockets.handleUpgrade(request, socket, head, guard(null, (webSocket) => {
-      if (oldest) {
-        release(oldest);
-        oldest.terminate();
-      }
-      acceptBroadcaster(webSocket, client);
+      webSocket.on('error', () => {});
+      webSocket.close(code, reason);
     }));
   }
 
+  // 正しいキーの配信者は、ほかの接続の数を理由に断らない
+  function upgradeBroadcaster(request, socket, head, client) {
+    if (!hasBroadcasterKey(request)) {
+      failures.record();
+      refuse(request, socket, head, { status: '401 Unauthorized', code: CLOSE.unauthorized });
+      return;
+    }
+    webSockets.handleUpgrade(request, socket, head, guard(null, (webSocket) => acceptBroadcaster(webSocket, client)));
+  }
+
   function upgradeViewer(request, socket, head, roomId, source) {
-    const joined = removeClosing(viewers);
-    const full = joined.length >= limits.maxViewers || sameSource(joined, source).length >= limits.maxViewersPerSource;
-    if (full && rooms.get(roomId)) {
+    const room = rooms.get(roomId);
+    if (!room) {
+      refuse(request, socket, head, { status: '404 Not Found', code: CLOSE.roomNotFound, reason: 'room_not_found' });
+      return;
+    }
+    const joined = joinedViewers();
+    const sameSource = config.trustFlyClientIp ? joined.filter((viewer) => viewer.source === source) : [];
+    if (joined.length >= limits.maxViewers || sameSource.length >= limits.maxViewersPerSource) {
       reject(socket, '503 Service Unavailable');
       return;
     }
-    webSockets.handleUpgrade(request, socket, head, guard(null, (webSocket) => acceptViewer(webSocket, roomId, source)));
+    webSockets.handleUpgrade(request, socket, head, guard(null, (webSocket) => acceptViewer(webSocket, room, source)));
   }
 
   // WebSocket の接続要求を、パスと Origin と上限で振り分ける
@@ -411,7 +368,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     }
   });
 
-  // WebSocket になる前や切断中を含めた、接続全体の数を限る
+  // WebSocket になる前や切断待ちを含めた、接続全体の数を限る
   httpServer.maxConnections = limits.maxTcpConnections;
 
   return {
@@ -456,7 +413,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       rooms: rooms.size(),
       sources: limiter.size(),
       connections: webSockets.clients.size,
-      pendingAuth: pendingAuth.size,
+      closing: closing.size(),
       viewers: viewers.size,
     }),
   };
@@ -466,9 +423,10 @@ function digest(value) {
   return crypto.createHash('sha256').update(value, 'utf8').digest();
 }
 
+// 応答を書いたら、相手を待たずに破棄する
 function reject(socket, status) {
-  socket.once('finish', () => socket.destroy());
-  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.destroy();
 }
 
 module.exports = { createRelayServer };

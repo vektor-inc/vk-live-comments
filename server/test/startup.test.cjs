@@ -5,7 +5,7 @@ const http = require('node:http');
 const path = require('node:path');
 const test = require('node:test');
 const { WebSocket } = require('ws');
-const { KEY, ORIGIN, createClient, startServer, until } = require('./helpers.cjs');
+const { KEY, ORIGIN, bearer, createClient, rawClient, startServer, until } = require('./helpers.cjs');
 const { loadConfig } = require('../src/config.cjs');
 const { normalizeAddress } = require('../src/client-address.cjs');
 
@@ -89,17 +89,24 @@ test('接続キーがログと応答に出ず、SIGTERM で正常終了する', 
     return client;
   };
 
-  // 失敗する認証と壊れた入力にキーを含めて送る
+  // 違うキーと壊れた入力にキーを含めて送る
   const url = `ws://127.0.0.1:${port}/ws/broadcaster`;
-  for (const data of [`{"type":"auth","key":"${KEY}x"}`, KEY, `{"type":"auth","key":"${KEY}"`]) {
-    const client = await connect(url);
+  for (const authorization of [`Bearer ${KEY}x`, `Basic ${KEY}`, KEY]) {
+    const client = await connect(url, { headers: { Authorization: authorization } });
+    received.push((await client.closed).reason);
+  }
+  for (const data of [KEY, `{"type":"auth","key":"${KEY}"`]) {
+    const client = await connect(url, { headers: bearer() });
     client.socket.send(data);
     received.push((await client.closed).reason);
   }
 
+  // 成立しない接続要求の応答にもキーが出ない
+  const invalid = await rawClient(t, `127.0.0.1:${port}`, '/ws/broadcaster', [`Authorization: Bearer ${KEY}`], '7');
+  received.push(invalid.received);
+
   // 認証後の操作と、HTTP の要求にもキーを含める
-  const broadcaster = await connect(url);
-  broadcaster.send({ type: 'auth', key: KEY });
+  const broadcaster = await connect(url, { headers: bearer() });
   await broadcaster.next();
   broadcaster.send({ type: 'createRoom' });
   const { roomId } = await broadcaster.next();
@@ -123,4 +130,19 @@ test('接続キーがログと応答に出ず、SIGTERM で正常終了する', 
   assert.doesNotMatch(output + received.join('\n'), new RegExp(KEY));
   // ルーム ID は視聴者向け URL の鍵なので、ログに出さない
   assert.equal(output.includes(roomId), false);
+});
+
+test('接続キーは、ヘッダーに載る文字で32〜512文字だけを受け付ける', async (t) => {
+  for (const key of ['a'.repeat(32), 'a'.repeat(512), '!~'.repeat(16)]) {
+    assert.equal(loadConfig({ BROADCASTER_KEY: key }).broadcasterKey, key);
+    const context = await startServer(t, { broadcasterKey: key });
+    await context.broadcaster();
+  }
+  const base = 'a'.repeat(31);
+  for (const key of [base, 'a'.repeat(513), ` ${base}a`, `${base}a `, `${base} a`, `${base}\ta`, `${base}\n`,
+    `${base}\u0001`, `${base}\u007f`, `${base}é`, `${base}あ`]) {
+    assert.throws(() => loadConfig({ BROADCASTER_KEY: key }), (error) => (
+      error.name === 'ConfigError' && !error.message.includes(base)
+    ), JSON.stringify(key));
+  }
 });

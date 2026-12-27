@@ -1,12 +1,11 @@
 const REACTIONS = ['heart', 'clap', 'surprised', 'cracker', 'hundred'];
-// 1通の受信サイズの上限（認証メッセージ全体もこの中に収める）
+// 1通の受信サイズの上限
 const MAX_PAYLOAD_BYTES = 1024;
 // 1通の中の、1種類あたりの回数の上限
 const MAX_COUNT_PER_MESSAGE = 100;
 
 // 配信者が送れるメッセージと、type 以外の項目の型
 const BROADCASTER_MESSAGES = {
-  auth: { key: 'string' },
   createRoom: {},
   joinRoom: { roomId: 'string' },
   endRoom: {},
@@ -24,7 +23,7 @@ function parseObject(data) {
     const value = JSON.parse(data.toString('utf8'));
     return isPlainObject(value) ? value : null;
   } catch {
-    // 例外の文には受信内容（接続キーを含みうる）が入るため、記録しない
+    // 例外の文には受信内容が入るため、記録しない
     return null;
   }
 }

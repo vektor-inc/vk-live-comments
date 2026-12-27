@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const test = require('node:test');
 const { WebSocket } = require('ws');
-const { KEY, ORIGIN, flushed, startServer, until } = require('./helpers.cjs');
+const { KEY, bearer, ORIGIN, flushed, startServer, until } = require('./helpers.cjs');
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -50,51 +50,30 @@ test('接続直後の視聴者には現在のオン／オフを伝える', async
   assert.deepEqual((await context.viewer(roomId)).state, { type: 'reactionsEnabled', enabled: false });
 });
 
-test('キーが無い・違う接続はルームを作れず切断する', async (t) => {
+test('キーが無い・違う・形式が違う接続は、4401 で切断してルームを作れない', async (t) => {
   const context = await startServer(t);
-  // 形式は正しいが認証できないものは 4401、形式の誤りは 4400
-  const attempts = [
-    [{ type: 'createRoom' }, 4401],
-    [{ type: 'auth', key: '' }, 4401],
-    [{ type: 'auth', key: KEY.slice(0, -1) }, 4401],
-    [{ type: 'auth', key: `${KEY}x` }, 4401],
-    [{ type: 'auth' }, 4400],
-    [{ type: 'auth', key: 1 }, 4400],
-    [{ type: 'auth', key: [KEY] }, 4400],
-    [{ type: ['auth'], key: KEY }, 4400],
-    [{ type: 'auth', key: KEY, extra: 1 }, 4400],
-  ];
-  for (const [attempt, code] of attempts) {
-    const client = await context.connect('/ws/broadcaster');
-    client.send(attempt);
+  for (const authorization of [
+    undefined, '', 'Bearer', 'Bearer ', KEY, `Basic ${KEY}`, `bearer ${KEY}`, `Bearer  ${KEY}`, `Bearer ${KEY} x`,
+    `Bearer ${KEY.slice(0, -1)}`, `Bearer ${KEY}x`, `Bearer ${KEY}, Bearer ${KEY}`,
+  ]) {
+    const headers = authorization === undefined ? {} : { Authorization: authorization };
+    const client = await context.connect('/ws/broadcaster', { headers });
     client.send({ type: 'createRoom' });
-    assert.equal((await client.closed).code, code, JSON.stringify(attempt));
+    assert.equal((await client.closed).code, 4401, String(authorization));
     assert.equal(client.inbox.length, 0);
   }
   assert.equal(context.server.stats().rooms, 0);
+  assert.equal(context.logs.filter((line) => line === '配信者の認証に失敗しました').length, 1);
 });
 
-test('認証の前後とも、バイナリと壊れた JSON は 4400 で切断する', async (t) => {
+test('認証のメッセージ、バイナリ、壊れた JSON は 4400 で切断する', async (t) => {
   const context = await startServer(t);
-  for (const data of [Buffer.from(JSON.stringify({ type: 'auth', key: KEY })), 'not json']) {
-    for (const client of [await context.connect('/ws/broadcaster'), await context.broadcaster()]) {
-      client.socket.send(data);
-      assert.equal((await client.closed).code, 4400, String(data));
-    }
+  for (const data of [JSON.stringify({ type: 'auth', key: KEY }), Buffer.from('{"type":"createRoom"}'), 'not json']) {
+    const client = await context.broadcaster();
+    client.socket.send(data);
+    assert.equal((await client.closed).code, 4400, String(data));
   }
-});
-
-test('認証しない接続は5秒で切断する', async (t) => {
-  const context = await startServer(t);
-  const idle = await context.connect('/ws/broadcaster');
-  const authenticated = await context.broadcaster();
-  context.clock.advance(4999);
-  await idle.sync();
-  assert.equal(idle.socket.readyState, WebSocket.OPEN);
-  context.clock.advance(1);
-  assert.equal((await idle.closed).code, 4408);
-  await authenticated.sync();
-  assert.equal(authenticated.socket.readyState, WebSocket.OPEN);
+  assert.equal(context.server.stats().rooms, 0);
 });
 
 test('キーを URL のクエリで渡す接続は受け付けない', async (t) => {
@@ -164,15 +143,6 @@ test('type が文字列でないメッセージは、表示の状態を変えず
   await viewer.sync();
   assert.equal(viewer.inbox.length, 0);
   assert.equal((await context.viewer(roomId)).state.enabled, true);
-});
-
-test('認証の期限を過ぎていれば、タイマーより先に届いた認証も受け付けない', async (t) => {
-  const context = await startServer(t);
-  const client = await context.connect('/ws/broadcaster');
-  context.clock.stall(5000);
-  client.send({ type: 'auth', key: KEY });
-  assert.equal((await client.closed).code, 4408);
-  assert.equal(client.inbox.length, 0);
 });
 
 test('30分を過ぎていれば、タイマーより先に戻っても受け付けない', async (t) => {
@@ -304,8 +274,7 @@ test('同じルームへの2本目の接続は、後から来た方に置き換�
 
 test('応答の無い配信者を切断して、30分の計測を始める', async (t) => {
   const context = await startServer(t);
-  const silent = await context.connect('/ws/broadcaster', { autoPong: false });
-  silent.send({ type: 'auth', key: KEY });
+  const silent = await context.connect('/ws/broadcaster', { autoPong: false, headers: bearer() });
   await silent.next();
   silent.send({ type: 'createRoom' });
   await silent.next();

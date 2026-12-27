@@ -6,7 +6,7 @@ const accepted = (parse, text) => parse(Buffer.from(text)) !== null;
 
 test('配信者のメッセージは、型と項目が一致する形だけを受理する', () => {
   for (const [text, expected] of [
-    ['{"type":"auth","key":""}', true],
+    ['{"type":"auth","key":""}', false],
     ['{"type":"createRoom"}', true],
     ['{"type":"joinRoom","roomId":"x"}', true],
     ['{"type":"endRoom"}', true],
@@ -14,7 +14,6 @@ test('配信者のメッセージは、型と項目が一致する形だけを�
     [' {"type":"endRoom"}\n', true],
     ['{"type":["endRoom"]}', false],
     ['{"type":["setReactionsEnabled"]}', false],
-    ['{"type":["auth"],"key":"k"}', false],
     ['{"type":{"toString":"endRoom"}}', false],
     ['{"type":1}', false],
     ['{"type":null}', false],
@@ -24,8 +23,6 @@ test('配信者のメッセージは、型と項目が一致する形だけを�
     ['{"type":"__proto__"}', false],
     ['{"type":"EndRoom"}', false],
     ['{"type":"endRoom","enabled":true}', false],
-    ['{"type":"auth","key":["k"]}', false],
-    ['{"type":"auth","key":1}', false],
     ['{"type":"joinRoom","roomId":["x"]}', false],
     ['{"type":"joinRoom"}', false],
     ['{"type":"setReactionsEnabled","enabled":"false"}', false],

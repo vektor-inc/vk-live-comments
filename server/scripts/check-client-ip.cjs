@@ -5,7 +5,6 @@
  * 使い方: BROADCASTER_KEY=... node scripts/check-client-ip.cjs https://live.vektor-inc.co.jp
  * 終了コード: 0 = OK、1 = NG、2 = 判定不能
  */
-const { once } = require('node:events');
 const { WebSocket } = require('ws');
 const { normalizeAddress } = require('../src/client-address.cjs');
 
@@ -64,19 +63,17 @@ function judge(responses) {
   return responses[0].clientAddress === responses[1].clientAddress ? 'ok' : 'unknown';
 }
 
-// 偽の接続元を名乗って認証し、応答を返す
+// 偽の接続元を名乗って配信者として接続し、認証の応答を返す
 async function authenticate(url, key, address) {
-  const socket = new WebSocket(url, { headers: { 'Fly-Client-IP': address } });
-  socket.on('error', () => {});
+  const socket = new WebSocket(url, { headers: { Authorization: `Bearer ${key}`, 'Fly-Client-IP': address } });
   const signal = AbortSignal.timeout(STEP_TIMEOUT_MS);
   try {
-    await once(socket, 'open', { signal });
     // 応答より先に切断されたら、認証できなかったとみなす
     const reply = await new Promise((resolve, reject) => {
       socket.once('message', (data) => resolve(data.toString()));
+      socket.on('error', (error) => reject(new Error(`接続できませんでした（${error.message}）。`)));
       socket.once('close', (code) => reject(new Error(`認証できませんでした（切断コード ${code}）。`)));
       signal.addEventListener('abort', () => reject(new Error('認証の応答がありませんでした。')));
-      socket.send(JSON.stringify({ type: 'auth', key }));
     });
     const message = JSON.parse(reply);
     if (message.type !== 'authenticated') {

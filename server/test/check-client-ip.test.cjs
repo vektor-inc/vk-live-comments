@@ -116,3 +116,13 @@ test('認証できないキーでは、結果を出さない', async (t) => {
   const port = await startRealServer(t, true);
   await assert.rejects(measure(`ws://127.0.0.1:${port}`, 'wrong-key'), /4401/);
 });
+
+test('ヘッダーに載らないキーでは、キーを出力せず判定不能で終了する', async () => {
+  const child = spawn(process.execPath, [SCRIPT, 'https://127.0.0.1:1'], { env: { BROADCASTER_KEY: `${KEY}\n${KEY}` } });
+  let output = '';
+  child.stdout.on('data', (data) => { output += data; });
+  child.stderr.on('data', (data) => { output += data; });
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 2);
+  assert.equal(output.includes(KEY), false);
+});
