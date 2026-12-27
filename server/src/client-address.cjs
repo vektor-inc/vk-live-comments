@@ -1,17 +1,19 @@
 const net = require('node:net');
 
 /**
- * 連打制限に使う接続元の名前を決める。
+ * 連打制限と接続数の上限に使う接続元の名前を決める。
  *
  * @param {import('node:http').IncomingMessage} request 接続要求。
  * @param {boolean} trustFlyClientIp Fly-Client-IP ヘッダーを信用するか。
- * @return {string} IPv4 はアドレス、IPv6 は上位64ビット。
+ * @return {{address: string, fromHeader: boolean}} address は IPv4 ならアドレス、IPv6 なら上位64ビット。
+ *                                               fromHeader は Fly-Client-IP を使ったかどうか。
  */
 function resolveClientAddress(request, trustFlyClientIp) {
   // 同じヘッダーが複数あると "a, b" になって IP と判定されず、接続してきた相手のアドレスを使う
   const header = trustFlyClientIp ? request.headers['fly-client-ip'] : undefined;
-  const address = header && net.isIP(header) ? header : request.socket.remoteAddress || 'unknown';
-  return normalizeAddress(address);
+  const fromHeader = Boolean(header && net.isIP(header));
+  const address = fromHeader ? header : request.socket.remoteAddress || 'unknown';
+  return { address: normalizeAddress(address), fromHeader };
 }
 
 /**

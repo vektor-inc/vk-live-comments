@@ -9,10 +9,15 @@ const DEFAULT_LIMITS = {
   // 認証済みの配信者を除く、接続ごとの受信通数（一度に受ける数と、1秒ごとの回復数）
   messageBurst: 40,
   messagesPerSecond: 5,
-  // 接続元ごとの認証失敗の回数と、数える期間、覚えておく接続元の数
-  authFailures: 10,
-  authFailureWindowMs: 60 * 1000,
-  maxAuthFailureSources: 1000,
+  // 認証待ちの枠が埋まったとき、入れ替えの対象にするまでの時間
+  pendingAuthGraceMs: 1000,
+  // 1通を分割して受け取る数
+  maxFragments: 8,
+  // 認証失敗のログをまとめる期間
+  authFailureLogWindowMs: 60 * 1000,
+  // HTTP 要求を受け取り終えるまでと、切断を始めてから打ち切るまでの時間
+  requestTimeoutMs: 10 * 1000,
+  closeTimeoutMs: 5 * 1000,
   // WebSocket になる前を含む TCP 接続の数
   maxTcpConnections: 1500,
 };

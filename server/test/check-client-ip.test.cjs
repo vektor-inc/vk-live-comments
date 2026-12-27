@@ -4,9 +4,8 @@ const { once } = require('node:events');
 const net = require('node:net');
 const path = require('node:path');
 const test = require('node:test');
-const { WebSocketServer } = require('ws');
 const { KEY, ORIGIN } = require('./helpers.cjs');
-const { judge, measure, parseTarget } = require('../scripts/check-client-ip.cjs');
+const { EXIT, judge, measure, parseTarget } = require('../scripts/check-client-ip.cjs');
 const { createRelayServer } = require('../src/server.cjs');
 
 const SCRIPT = path.join(__dirname, '../scripts/check-client-ip.cjs');
@@ -38,64 +37,82 @@ test('https でない接続先には、接続せず判定不能で終了する',
   assert.equal(output.includes(KEY), false);
 });
 
-test('回数と時間がそろったときだけ OK か NG にする', () => {
-  for (const [total, elapsedMs, expected] of [
-    [10, 100, 'ok'], [10, 4500, 'ok'], [10, 4501, 'unknown'], [20, 100, 'ng'], [20, 6000, 'ng'],
-    [0, 100, 'unknown'], [9, 100, 'unknown'], [15, 100, 'unknown'],
+const reply = (clientAddress, clientAddressFromHeader = true, trustFlyClientIp = true) => (
+  { type: 'authenticated', clientAddress, clientAddressFromHeader, trustFlyClientIp }
+);
+
+test('2回の応答がそろい、ヘッダーから同じ本物の接続元が採られたときだけ OK にする', () => {
+  const real = reply('198.51.100.5');
+  for (const [responses, expected] of [
+    [[real, real], 'ok'],
+    [[reply('2001:db8:5:5::/64'), reply('2001:db8:5:5::/64')], 'ok'],
+    [[reply('203.0.113.77'), real], 'ng'],
+    [[real, reply('2001:db8:77:1::/64')], 'ng'],
+    [[reply('203.0.113.77'), reply('2001:db8:77:1::/64')], 'ng'],
+    [[reply('127.0.0.1', false, false), reply('127.0.0.1', false, false)], 'untrusted'],
+    [[real, reply('198.51.100.5', true, false)], 'untrusted'],
+    [[reply('10.0.0.1', false), reply('10.0.0.1', false)], 'unused'],
+    [[real, reply('198.51.100.5', false)], 'unused'],
+    [[real, reply('198.51.100.6')], 'unknown'],
+    [[real], 'unknown'],
+    [[], 'unknown'],
+    [[real, { type: 'authenticated' }], 'unknown'],
+    [[real, reply(undefined)], 'unknown'],
   ]) {
-    assert.equal(judge({ total, elapsedMs }), expected, `${total} ${elapsedMs}`);
+    assert.equal(judge(responses), expected, JSON.stringify(responses));
   }
+  assert.deepEqual(EXIT, { ok: 0, ng: 1, untrusted: 2, unused: 2, unknown: 2 });
 });
 
-// 実際の時計で動くサーバーに対して測る
-async function startRealServer(t, trustFlyClientIp, limits) {
+// 実際の時計で動くサーバーを起動する
+async function startRealServer(t, trustFlyClientIp) {
   const server = createRelayServer(
     { broadcasterKey: KEY, port: 0, host: '127.0.0.1', allowedOrigin: ORIGIN, trustFlyClientIp },
-    { logger: { info() {}, error() {} }, limits },
+    { logger: { info() {}, error() {} } },
   );
   const { port } = await server.listen();
   t.after(() => server.close());
-  return `ws://127.0.0.1:${port}`;
+  return port;
 }
 
-test('ヘッダーがそのまま届くサーバーは NG、使わないサーバーは OK になる', async (t) => {
-  for (const [trust, expected] of [[false, 'ok'], [true, 'ng']]) {
-    const base = await startRealServer(t, trust);
-    assert.equal(judge(await measure(base, ORIGIN, KEY)), expected, String(trust));
+// 接続要求のヘッダーを書き換えて中継する（手前に置かれた中継役の代わり）
+async function startProxy(t, port, rewrite) {
+  const sockets = [];
+  const proxy = net.createServer((client) => {
+    const upstream = net.connect(port, '127.0.0.1');
+    sockets.push(client, upstream);
+    [client, upstream].forEach((socket) => socket.on('error', () => {}));
+    client.once('data', (data) => {
+      upstream.write(rewrite(data.toString('latin1')), 'latin1');
+      client.pipe(upstream);
+    });
+    upstream.pipe(client);
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    sockets.forEach((socket) => socket.destroy());
+    proxy.close();
+  });
+  return proxy.address().port;
+}
+
+test('実際のサーバーへの確認で、ヘッダーの扱いごとに結果が分かれる', async (t) => {
+  const line = /^fly-client-ip:.*$/im;
+  for (const [name, trust, rewrite, expected] of [
+    ['ヘッダーを使わない設定', false, null, 'untrusted'],
+    ['書いたヘッダーがそのまま届く', true, null, 'ng'],
+    ['中継役が上書きする', true, (head) => head.replace(line, 'Fly-Client-IP: 198.51.100.9'), 'ok'],
+    ['中継役が追加する', true, (head) => head.replace(line, (found) => `${found}\r\nFly-Client-IP: 198.51.100.9`), 'unused'],
+  ]) {
+    let port = await startRealServer(t, trust);
+    if (rewrite) {
+      port = await startProxy(t, port, rewrite);
+    }
+    assert.equal(judge(await measure(`ws://127.0.0.1:${port}`, KEY)), expected, name);
   }
 });
 
-test('片方の接続が入れない場合は、結果を出さない', async (t) => {
-  const base = await startRealServer(t, false, { maxViewers: 1 });
-  await assert.rejects(measure(base, ORIGIN, KEY));
-});
-
-test('片方の接続の処理完了を確かめられない場合は、届いた回数が10でも結果を出さない', async (t) => {
-  // 2人目の視聴者の ping にだけ応えないサーバー
-  const server = new WebSocketServer({ port: 0, host: '127.0.0.1', autoPong: false });
-  let viewers = 0;
-  server.on('connection', (socket, request) => {
-    const isViewer = request.url.startsWith('/ws/rooms/');
-    const silent = isViewer && (viewers += 1) === 2;
-    const reply = (message) => socket.send(JSON.stringify(message));
-    socket.on('ping', (data) => silent || socket.pong(data));
-    if (isViewer) {
-      reply({ type: 'reactionsEnabled', enabled: true });
-      return;
-    }
-    socket.on('message', (data) => {
-      const { type } = JSON.parse(data.toString());
-      if (type === 'auth') {
-        reply({ type: 'authenticated' });
-      } else if (type === 'createRoom') {
-        reply({ type: 'room', roomId: 'x' });
-        reply({ type: 'reactions', counts: { heart: 10 } });
-      } else {
-        reply({ type: 'roomClosed', reason: 'ended' });
-      }
-    });
-  });
-  await once(server, 'listening');
-  t.after(() => server.close());
-  await assert.rejects(measure(`ws://127.0.0.1:${server.address().port}`, ORIGIN, KEY));
+test('認証できないキーでは、結果を出さない', async (t) => {
+  const port = await startRealServer(t, true);
+  await assert.rejects(measure(`ws://127.0.0.1:${port}`, 'wrong-key'), /4401/);
 });

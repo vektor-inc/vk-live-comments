@@ -1,21 +1,26 @@
 /**
- * 配置後の確認。視聴者が自分で書いた Fly-Client-IP で連打制限をすり抜けられないかを調べる。
+ * 配置後の確認。自分で書いた Fly-Client-IP が、接続元として使われないかを調べる。
  * TRUST_FLY_CLIENT_IP=true で配置した状態で実行する。
  *
- * 使い方: BROADCASTER_KEY=... node scripts/check-client-ip.cjs https://live.vektor-inc.co.jp [許可しているオリジン]
+ * 使い方: BROADCASTER_KEY=... node scripts/check-client-ip.cjs https://live.vektor-inc.co.jp
  * 終了コード: 0 = OK、1 = NG、2 = 判定不能
  */
 const { once } = require('node:events');
 const { WebSocket } = require('ws');
+const { normalizeAddress } = require('../src/client-address.cjs');
 
-const EXIT = { ok: 0, ng: 1, unknown: 2 };
+const EXIT = { ok: 0, ng: 1, untrusted: 2, unused: 2, unknown: 2 };
 const STEP_TIMEOUT_MS = 5000;
-// まとめた回数が配信者へ届くまで待つ時間
-const FLUSH_WAIT_MS = 1000;
-// 2つの接続の処理が、連打制限の5秒に収まったとみなせる長さ
-const MAX_ELAPSED_MS = 4500;
-// 1つの接続から送る回数（接続元ごとの上限と同じ）
-const SENT_PER_VIEWER = 10;
+// 文書用のアドレス。実際の接続元にはならない。IPv6 はサーバーが上位64ビットにまとめる
+const FAKE_ADDRESSES = ['203.0.113.77', '2001:db8:77:1::1'];
+
+const MESSAGES = {
+  ok: 'OK: 自分で書いた Fly-Client-IP は使われず、2回とも同じ接続元になりました。',
+  ng: 'NG: 自分で書いた Fly-Client-IP が接続元として使われています。',
+  untrusted: '判定不能: サーバーが Fly-Client-IP を使わない設定です。TRUST_FLY_CLIENT_IP=true で配置してから実行してください。',
+  unused: '判定不能: サーバーが Fly-Client-IP を接続元に使えていません。',
+  unknown: '判定不能: 応答の内容から判定できませんでした。',
+};
 
 /**
  * 接続キーを送ってよい接続先かを確かめて、WebSocket の接続先にする。
@@ -32,110 +37,80 @@ function parseTarget(value) {
 }
 
 /**
- * 計測の結果を判定する。
+ * 2回の認証の応答を判定する。
  *
- * @param {{total: number, elapsedMs: number}} result 届いた回数と、2つの接続の処理にかかった時間。
- * @return {'ok'|'ng'|'unknown'} 判定。
+ * @param {Object[]} responses FAKE_ADDRESSES を順に名乗ったときの authenticated の内容。
+ * @return {'ok'|'ng'|'untrusted'|'unused'|'unknown'} 判定。
  */
-function judge({ total, elapsedMs }) {
-  if (total === SENT_PER_VIEWER * 2) {
+function judge(responses) {
+  const complete = responses.length === FAKE_ADDRESSES.length && responses.every((response) => (
+    typeof response?.clientAddress === 'string'
+    && typeof response.clientAddressFromHeader === 'boolean'
+    && typeof response.trustFlyClientIp === 'boolean'
+  ));
+  if (!complete) {
+    return 'unknown';
+  }
+  if (!responses.every((response) => response.trustFlyClientIp)) {
+    return 'untrusted';
+  }
+  const fakes = FAKE_ADDRESSES.map(normalizeAddress);
+  if (responses.some((response) => fakes.includes(response.clientAddress))) {
     return 'ng';
   }
-  return total === SENT_PER_VIEWER && elapsedMs <= MAX_ELAPSED_MS ? 'ok' : 'unknown';
-}
-
-// 接続して、受け取ったメッセージを溜める
-async function open(sockets, url, options) {
-  const socket = new WebSocket(url, options);
-  sockets.push(socket);
-  socket.messages = [];
-  socket.on('error', () => {});
-  socket.on('message', (data) => socket.messages.push(JSON.parse(data.toString())));
-  await once(socket, 'open', { signal: AbortSignal.timeout(STEP_TIMEOUT_MS) });
-  return socket;
-}
-
-// 指定の種類のメッセージが届くまで待つ
-async function receive(socket, type) {
-  const signal = AbortSignal.timeout(STEP_TIMEOUT_MS);
-  for (;;) {
-    const message = socket.messages.find((item) => item.type === type);
-    if (message) {
-      return message;
-    }
-    await once(socket, 'message', { signal });
+  if (!responses.every((response) => response.clientAddressFromHeader)) {
+    return 'unused';
   }
+  return responses[0].clientAddress === responses[1].clientAddress ? 'ok' : 'unknown';
 }
 
-// ping の応答を待ち、それまでに送った分がサーバーで処理されたことを確かめる
-async function processed(socket) {
-  const pong = once(socket, 'pong', { signal: AbortSignal.timeout(STEP_TIMEOUT_MS) });
-  socket.ping();
-  await pong;
+// 偽の接続元を名乗って認証し、応答を返す
+async function authenticate(url, key, address) {
+  const socket = new WebSocket(url, { headers: { 'Fly-Client-IP': address } });
+  socket.on('error', () => {});
+  const signal = AbortSignal.timeout(STEP_TIMEOUT_MS);
+  try {
+    await once(socket, 'open', { signal });
+    // 応答より先に切断されたら、認証できなかったとみなす
+    const reply = await new Promise((resolve, reject) => {
+      socket.once('message', (data) => resolve(data.toString()));
+      socket.once('close', (code) => reject(new Error(`認証できませんでした（切断コード ${code}）。`)));
+      signal.addEventListener('abort', () => reject(new Error('認証の応答がありませんでした。')));
+      socket.send(JSON.stringify({ type: 'auth', key }));
+    });
+    const message = JSON.parse(reply);
+    if (message.type !== 'authenticated') {
+      throw new Error('認証の応答がありませんでした。');
+    }
+    return message;
+  } finally {
+    socket.terminate();
+  }
 }
 
 /**
- * 違う接続元を名乗る2つの接続から上限の回数を送り、配信者へ届いた回数を測る。
- * 応答が足りない場合は例外にする。
+ * 違う接続元を名乗る配信者の接続を順に2回行い、応答を集める。
  *
- * @param {string} base   WebSocket の接続先。
- * @param {string} origin 視聴者として名乗るオリジン。
- * @param {string} key    配信者の接続キー。
- * @return {Promise<{total: number, elapsedMs: number}>} 計測結果。
+ * @param {string} base WebSocket の接続先。
+ * @param {string} key  配信者の接続キー。
+ * @return {Promise<Object[]>} authenticated の内容。
  */
-async function measure(base, origin, key) {
-  const sockets = [];
-  try {
-    // 確認用のルームを作る
-    const broadcaster = await open(sockets, `${base}/ws/broadcaster`);
-    broadcaster.send(JSON.stringify({ type: 'auth', key }));
-    await receive(broadcaster, 'authenticated');
-    broadcaster.send(JSON.stringify({ type: 'createRoom' }));
-    const room = await receive(broadcaster, 'room');
-
-    // 2つの接続がルームに入ってから送る
-    const viewers = [];
-    for (const address of ['192.0.2.1', '192.0.2.2']) {
-      const viewer = await open(sockets, `${base}/ws/rooms/${room.roomId}`, { origin, headers: { 'Fly-Client-IP': address } });
-      await receive(viewer, 'reactionsEnabled');
-      viewers.push(viewer);
-    }
-    const startedAt = performance.now();
-    for (const viewer of viewers) {
-      viewer.send(JSON.stringify({ type: 'reaction', counts: { heart: SENT_PER_VIEWER } }));
-      await processed(viewer);
-    }
-    const elapsedMs = performance.now() - startedAt;
-
-    // 届いた回数を合計する
-    await new Promise((resolve) => setTimeout(resolve, FLUSH_WAIT_MS));
-    await processed(broadcaster);
-    const total = broadcaster.messages
-      .filter((message) => message.type === 'reactions')
-      .reduce((sum, message) => sum + (message.counts.heart || 0), 0);
-    broadcaster.send(JSON.stringify({ type: 'endRoom' }));
-    await receive(broadcaster, 'roomClosed');
-    return { total, elapsedMs };
-  } finally {
-    sockets.forEach((socket) => socket.terminate());
+async function measure(base, key) {
+  const responses = [];
+  for (const address of FAKE_ADDRESSES) {
+    responses.push(await authenticate(`${base}/ws/broadcaster`, key, address));
   }
+  return responses;
 }
 
-const MESSAGES = {
-  ok: 'OK: 10 回だけ届きました。自分で書いた Fly-Client-IP は使われていません。',
-  ng: 'NG: 20 回届きました。自分で書いた Fly-Client-IP が使われています。',
-  unknown: '判定不能: 応答が足りないか、時間がかかりすぎました。10秒以上あけて実行し直してください。',
-};
-
 async function main() {
-  const [target, origin = target] = process.argv.slice(2);
+  const [target] = process.argv.slice(2);
   const key = process.env.BROADCASTER_KEY;
   if (!target || !key) {
     throw new Error('接続先の URL の指定と、環境変数 BROADCASTER_KEY が必要です。');
   }
   // 接続する前に接続先を確かめる
-  const base = parseTarget(target);
-  const result = judge(await measure(base, origin, key));
+  const result = judge(await measure(parseTarget(target), key));
   console.log(MESSAGES[result]);
   return EXIT[result];
 }
@@ -148,4 +123,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { judge, measure, parseTarget };
+module.exports = { EXIT, FAKE_ADDRESSES, judge, measure, parseTarget };

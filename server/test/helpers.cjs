@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const net = require('node:net');
 const { WebSocket } = require('ws');
 const { createRelayServer } = require('../src/server.cjs');
 
@@ -88,6 +89,37 @@ function createClient(url, options) {
   return client;
 }
 
+/**
+ * 切断の手順に応えない相手。接続要求を送り、サーバーからの応答は received に溜める。
+ *
+ * @param {Object} t          node:test のテストコンテキスト。
+ * @param {string} base       ホストとポート。
+ * @param {string} path       接続先のパス。
+ * @param {string[]} [headers] 追加するヘッダー行。
+ * @param {string} [version]  Sec-WebSocket-Version。
+ */
+async function rawClient(t, base, path, headers = [], version = '13') {
+  const [host, port] = base.split(':');
+  const socket = net.connect({ port: Number(port), host, allowHalfOpen: true });
+  const raw = { socket, received: '', ended: false };
+  socket.on('data', (data) => { raw.received += data.toString('latin1'); });
+  socket.on('end', () => { raw.ended = true; });
+  socket.on('error', () => { raw.ended = true; });
+  t.after(() => socket.destroy());
+  socket.write([
+    `GET ${path} HTTP/1.1`, `Host: ${base}`, 'Connection: Upgrade', 'Upgrade: websocket',
+    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', `Sec-WebSocket-Version: ${version}`, `Origin: ${ORIGIN}`,
+    ...headers, '', '',
+  ].join('\r\n'));
+  await until(() => raw.received.includes('\r\n\r\n'));
+  // クライアントからのフレームはマスクが必須（鍵を0にすると内容はそのまま）
+  raw.frame = (opcode, payload) => {
+    const body = Buffer.from(payload);
+    socket.write(Buffer.concat([Buffer.from([0x80 | opcode, 0x80 | body.length, 0, 0, 0, 0]), body]));
+  };
+  return raw;
+}
+
 /** 条件が満たされるまで実時間で短く待つ。 */
 async function until(condition) {
   for (let i = 0; i < 2000; i += 1) {
@@ -131,7 +163,7 @@ async function startServer(t, config = {}, limits = {}) {
   async function broadcaster() {
     const client = await connect('/ws/broadcaster');
     client.send({ type: 'auth', key: config.broadcasterKey || KEY });
-    assert.deepEqual(await client.next(), { type: 'authenticated' });
+    assert.equal((await client.next()).type, 'authenticated');
     return client;
   }
 
@@ -186,4 +218,4 @@ async function rejectedStatus(url, options) {
   return response.statusCode;
 }
 
-module.exports = { KEY, ORIGIN, createClient, createFakeClock, flushed, rejectedStatus, startServer, until };
+module.exports = { KEY, ORIGIN, createClient, createFakeClock, flushed, rawClient, rejectedStatus, startServer, until };
