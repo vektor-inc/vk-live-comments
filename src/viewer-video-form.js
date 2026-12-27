@@ -120,12 +120,14 @@ window.viewerVideoForm = {
        * 欄の下に出す文。上ほど優先する。
        * 部屋の外、サーバー未対応、入力の形式、返事待ち、反映の失敗、入力と反映済みの値の順。
        */
-      status({ inRoom, videoId, canCreateRoom, returnsToRoom }, value) {
+      status({ phase, inRoom, videoId, canCreateRoom, returnsToRoom }, value, urlReturnsToRoom) {
         const input = value.trim();
         if (!inRoom) {
           if (canCreateRoom) return { message: messages.roomless, error: false };
+          // 切断中は次に接続先の欄の URL へ、接続中と自動の再接続中は今の接続先へつなぐ
+          const returns = phase === 'idle' || phase === 'error' ? urlReturnsToRoom : returnsToRoom;
           // 押す必要があるのは、戻っても自動では送らず、欄の値が部屋の映像に反映されていないときだけ
-          const manual = returnsToRoom && roomUrl !== '' && !sends(false, value)
+          const manual = returns &&roomUrl !== '' && !sends(false, value)
             && !reflected(input, roomVideoId) && !unspecified(input, roomVideoId);
           return { message: manual ? messages.returning : messages.offline, error: false };
         }

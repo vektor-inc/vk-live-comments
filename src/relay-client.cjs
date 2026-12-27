@@ -95,7 +95,7 @@ class RelayClient {
       viewerUrl: this.viewerUrl,
       inRoom: this.inRoom,
       // 次に認証できた時、作った部屋へ戻る要求を送るか
-      returnsToRoom: this.room !== null && this.room.endpoint === this.endpoint,
+      returnsToRoom: this.returnsTo(this.endpoint),
       videoId: this.videoId,
       canCreateRoom: this.phase === 'connected' && !this.inRoom && !this.pending,
     };
@@ -103,6 +103,11 @@ class RelayClient {
 
   get roomId() {
     return this.room?.roomId ?? null;
+  }
+
+  // その接続先で認証した時に、作った部屋へ戻る要求を送るか
+  returnsTo(endpoint) {
+    return this.room !== null && this.room.endpoint === endpoint;
   }
 
   resetRecord() {
@@ -401,7 +406,7 @@ class RelayClient {
     this.stableAt = this.clock.now() + STABLE_MS;
     this.scheduleProbe();
     // 部屋は、作った中継サーバーでだけ戻る。別の接続先の試行では記録を消さない
-    if (this.room?.endpoint === this.endpoint) {
+    if (this.returnsTo(this.endpoint)) {
       // 対応する中継サーバーには今の表示の設定を添え、受け付けを再開する前に合わせてもらう
       const settings = this.joinSettings ? { reactionsEnabled: this.reactionsEnabled } : {};
       this.request('join', { type: 'joinRoom', roomId: this.roomId, ...settings });
@@ -433,7 +438,7 @@ class RelayClient {
   }
 
   leaveRoom(message) {
-    if (this.room?.endpoint === this.endpoint) this.room = null;
+    if (this.returnsTo(this.endpoint)) this.room = null;
     this.inRoom = false;
     this.failVideoRequests();
     this.settleRequest();
@@ -452,21 +457,31 @@ class RelayClient {
   setVideo(videoId) {
     if (!this.inRoom || this.videoId === null || !VIDEO_ID.test(videoId)) return Promise.resolve(false);
     if (!this.send({ type: 'setVideo', videoId })) return Promise.resolve(false);
-    const deadline = this.clock.now() + this.replyTimeoutMs;
-    const result = new Promise(resolve => this.videoRequests.push({ videoId, deadline, resolve }));
+    const result = new Promise(resolve => this.videoRequests.push({ videoId, ...this.videoWait(), resolve }));
     if (this.videoRequests.length === 1) this.expectVideo();
     return result;
   }
 
-  // 先頭の指定の期限まで返事を待つ。過ぎたら切れたとみなして接続し直し、未反映にする
+  // 映像の指定1件の、待ち始めの記録
+  videoWait() {
+    return { deadline: this.clock.now() + this.replyTimeoutMs, sleeps: this.sleeps };
+  }
+
+  // 期限切れは、期限を過ぎ、待つ間にスリープを挟んでいない場合だけ。タイマーと返事のどちらが先でも、ここで決める
+  videoExpired({ deadline, sleeps }) {
+    return sleeps === this.sleeps && this.clock.now() >= deadline;
+  }
+
+  // 先頭の指定の期限まで返事を待つ。期限切れは切れたとみなして接続し直し、未反映にする
   expectVideo() {
-    const { sleeps } = this;
-    const [{ deadline }] = this.videoRequests;
-    this.setTimer('video', Math.max(0, deadline - this.clock.now()), () => {
-      if (sleeps === this.sleeps) { this.lost(); return; }
-      // 待つ間にスリープを挟んだ場合は待ち直す
-      for (const request of this.videoRequests) request.deadline = this.clock.now() + this.replyTimeoutMs;
-      this.expectVideo();
+    // 待つ間にスリープを挟んだ指定は、ここから待ち直す
+    for (const request of this.videoRequests) {
+      if (request.sleeps !== this.sleeps) Object.assign(request, this.videoWait());
+    }
+    const [first] = this.videoRequests;
+    this.setTimer('video', Math.max(0, first.deadline - this.clock.now()), () => {
+      if (this.videoExpired(first)) this.lost();
+      else this.expectVideo();
     });
   }
 
@@ -474,8 +489,8 @@ class RelayClient {
   confirmVideo(videoId) {
     const request = this.videoRequests[0];
     if (!request || videoId !== request.videoId) return;
-    // タイマーより先に処理した場合も、期限を過ぎた返事は受け付けない
-    if (this.clock.now() >= request.deadline) { this.lost(); return; }
+    // タイマーより先に処理した場合も、期限切れの返事は受け付けない
+    if (this.videoExpired(request)) { this.lost(); return; }
     this.videoRequests.shift();
     this.clearTimer('video');
     if (this.videoRequests.length > 0) this.expectVideo();

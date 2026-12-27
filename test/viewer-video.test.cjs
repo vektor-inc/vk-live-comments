@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { RelayClient } = require('../src/relay-client.cjs');
+const { parseRelayUrl } = require('../src/relay-url.cjs');
 
 const ROOM = 'abcdefghijklmnopqrstuv';
 const VIEWER_URL = `https://live.example.test/r/${ROOM}`;
@@ -393,6 +394,121 @@ test('戻る部屋の有無を、接続の状態で伝える', () => {
   const closed = joined({ videoId: '' });
   closed.deliver({ type: 'roomClosed', reason: 'ended' });
   assert.equal(closed.client.status.returnsToRoom, false);
+});
+
+// 期限を過ぎた後の、タイマーと返事の順
+const ORDERS = {
+  タイマーが先: (t, videoId) => { t.clock.advance(0); t.deliver({ type: 'video', videoId }); },
+  返事が先: (t, videoId) => { t.deliver({ type: 'video', videoId }); t.clock.advance(0); },
+};
+// スリープを挟んで、接続を作り直さない経路
+const SLEEPS = {
+  // オフラインの通知が残っていると、スリープからの復帰では接続を残す
+  復帰後もオフライン: t => {
+    t.client.suspend('offline');
+    t.client.suspend('sleeping');
+    t.clock.stall(60000);
+    t.client.resume('sleeping');
+  },
+  // 復帰の通知より先に、タイマーや返事を処理する
+  復帰の通知前: t => {
+    t.client.suspend('sleeping');
+    t.clock.stall(60000);
+  },
+};
+
+test('スリープを挟んだ映像の指定は、タイマーと返事のどちらが先でも返事を受け入れる', async () => {
+  for (const [sleep, rest] of Object.entries(SLEEPS)) {
+    for (const [order, arrive] of Object.entries(ORDERS)) {
+      const name = `${sleep} ${order}`;
+      const t = joined({ videoId: '' });
+      const first = t.client.setVideo(VIDEO);
+      t.clock.advance(1000);
+      const second = t.client.setVideo('');
+      rest(t);
+      arrive(t, VIDEO);
+      arrive(t, '');
+      assert.equal(t.client.status.phase, 'connected', name);
+      assert.deepEqual([await first, await second], [true, true], name);
+    }
+  }
+});
+
+test('スリープの後に待ち直した指定と、後から送った指定は、返事が無ければ期限で切る', async () => {
+  for (const later of [false, true]) {
+    const t = joined({ videoId: '' });
+    const first = t.client.setVideo(VIDEO);
+    SLEEPS['復帰後もオフライン'](t);
+    t.clock.advance(0);
+    // スリープの後に送った指定は、送った時点から数える
+    const second = later ? t.client.setVideo('') : Promise.resolve(false);
+    if (later) t.deliver({ type: 'video', videoId: VIDEO });
+    t.clock.advance(9999);
+    assert.equal(t.client.status.phase, 'connected', String(later));
+    t.clock.advance(1);
+    assert.equal(t.client.status.phase, 'reconnecting', String(later));
+    assert.deepEqual([await first, await second], [later, false], String(later));
+  }
+});
+
+test('切断中は接続先の欄の URL、接続中と自動の再接続中は今の接続先で、案内を決める', () => {
+  const { form, messages } = reflected();
+  form.entered(returning, VIDEO);
+  // [接続の段階, 今の接続先に戻る部屋があるか, 欄の URL に戻る部屋があるか, 案内]
+  const cases = [
+    ['idle', true, false, 'offline'],
+    ['idle', false, true, 'returning'],
+    ['error', true, false, 'offline'],
+    ['error', false, true, 'returning'],
+    ['connecting', true, false, 'returning'],
+    ['connecting', false, true, 'offline'],
+    ['reconnecting', true, false, 'returning'],
+    ['reconnecting', false, true, 'offline'],
+  ];
+  for (const [phase, returnsToRoom, urlReturns, expected] of cases) {
+    const relay = { ...outside, phase, returnsToRoom };
+    assert.equal(form.status(relay, OTHER, urlReturns).message, messages[expected], `${phase} ${returnsToRoom} ${urlReturns}`);
+  }
+});
+
+test('接続先を変えると、案内と、認証して部屋に入った時に送るかが、その接続先で決まる', () => {
+  const NEW_ROOM = 'ABCDEFGHIJKLMNOPQRSTUV';
+  // [欄の URL, 切断中の案内, 認証して部屋に入った時に送るか]
+  const cases = [
+    ['https://relay.example.test', 'returning', false],
+    ['wss://relay.example.test/', 'returning', false],
+    ['https://other.example.test', 'offline', true],
+    ['https://relay.example.test:8443', 'offline', true],
+  ];
+  for (const [url, expected, send] of cases) {
+    const t = joined({ videoId: '' });
+    const { form, messages } = createForm();
+    form.entered(t.client.status, '');
+    form.edited(true);
+    t.client.disconnect();
+    form.entered(t.client.status, VIDEO);
+    const { endpoint } = parseRelayUrl(url);
+    const message = () => form.status(t.client.status, VIDEO, t.client.returnsTo(endpoint)).message;
+    assert.equal(message(), messages[expected], url);
+
+    t.client.connect({ endpoint, key: 'k'.repeat(32) });
+    t.deliver({ type: 'authenticated' });
+    const rejoins = expected === 'returning';
+    assert.equal(t.sent.at(-1).type, rejoins ? 'joinRoom' : 'createRoom', url);
+    const roomId = rejoins ? ROOM : NEW_ROOM;
+    t.deliver({ type: 'room', roomId, viewerUrl: `https://live.example.test/r/${roomId}`, reactionsEnabled: true, videoId: '' });
+    assert.equal(form.entered(t.client.status, VIDEO), send, url);
+    assert.equal(message(), messages.pending, url);
+  }
+});
+
+test('別の接続先の試行に失敗した後も、欄を部屋の接続先へ戻せば、戻る案内にする', () => {
+  const t = joined({ videoId: '' });
+  t.client.disconnect();
+  t.client.connect({ endpoint: parseRelayUrl('https://other.example.test').endpoint, key: 'k'.repeat(32) });
+  t.client.disconnect();
+  assert.equal(t.client.status.returnsToRoom, false);
+  assert.equal(t.client.returnsTo(parseRelayUrl('https://relay.example.test').endpoint), true);
 });
 
 test('部屋の外とサーバー未対応の案内は、前の形式の誤りより先に出す', () => {

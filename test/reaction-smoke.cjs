@@ -427,6 +427,11 @@ async function createViewer(port, roomId) {
     await page.locator('#viewer-video').fill('https://youtu.be/dQw4w9WgXcQ');
     await page.locator('#relay-disconnect').click();
     await captureVideo('returning', '接続したあと「映像を反映」を押すと、視聴者ページに反映します。');
+    // 接続先の欄を別の中継サーバーにすると、そこには戻る部屋が無い。元へ戻すと案内も戻る
+    await page.locator('#relay-url').fill('wss://other.example.test');
+    await videoText('接続すると、この映像を視聴者ページに反映します。');
+    await page.locator('#relay-url').fill(proxyUrl);
+    await videoText('接続したあと「映像を反映」を押すと');
     await page.locator('#relay-connect').click();
     await status('接続中');
 

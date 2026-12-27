@@ -290,7 +290,7 @@ test('回線が切れた状態で開くと、戻るまで試行せず、戻っ�
   t.clock.advance(310 * SECOND);
   assert.equal(t.sockets.length, 0);
   assert.equal(t.connection.retries, 0);
-  t.connection.setOnline();
+  goOnline(t);
   assert.equal(t.sockets.length, 1);
   t.succeed();
   assert.equal(t.connection.phase, 'connected');
@@ -626,4 +626,119 @@ test('画面側は、上限の切断を確定する直前に回線の状態を�
   p.navigator.onLine = true;
   p.window.dispatchEvent(new Event('online'));
   assert.equal(p.sockets.length, attempts + 1);
+});
+
+// 回線の観測値 × 通知 × 状態 × きっかけ の表
+// 状態。kind は、持っているもの（試行、待機のタイマー、接続）か、止まっていること
+const LINE_STATES = {
+  最初の試行中: { kind: 'attempt', reach: () => {} },
+  再試行の待機: { kind: 'wait', reach: (t) => { retried(t, 1); t.last().drop(); } },
+  再試行の試行中: { kind: 'attempt', reach: (t) => retried(t, 1) },
+  '10回目の試行中': { kind: 'attempt', reach: (t) => retried(t, 10) },
+  接続中: { kind: 'connected', reach: (t) => { retried(t, 1); t.succeed(); } },
+  failed: { kind: 'stopped', reach: (t) => { retried(t, 10); t.last().drop(); } },
+  配信終了: { kind: 'stopped', reach: (t) => t.last().drop(4000) },
+  非互換: { kind: 'stopped', reach: (t) => t.last().drop(4400) },
+  使えないURL: { kind: 'stopped', reach: (t) => t.last().drop(4404) },
+};
+// 通知。適用した後の kind を返す。cut は、切断の通知で接続も待機も持たない状態
+const NOTIFICATIONS = {
+  未着: (t, kind) => kind,
+  'offline 済み': (t, kind) => { goOffline(t); return kind === 'stopped' ? 'stopped' : 'cut'; },
+  'online': (t, kind, name) => {
+    goOffline(t);
+    goOnline(t);
+    // failed は1回だけ試す。ほかの停止は動かさない
+    return kind !== 'stopped' || name === 'failed' ? 'attempt' : 'stopped';
+  },
+};
+// きっかけ。on は、その kind で起こせるもの。クリックは画面側が呼ぶ checkLine()
+const TRIGGERS = {
+  クリック: { on: ['attempt', 'wait', 'connected', 'cut', 'stopped'], fire: (t) => t.connection.checkLine() },
+  送信: { on: ['attempt', 'wait', 'connected', 'cut', 'stopped'], fire: (t) => t.connection.send({ type: 'reaction', counts: { heart: 1 } }) },
+  安定の判定: { on: ['connected', 'cut', 'stopped'], fire: (t) => t.clock.advance(60 * SECOND) },
+  再試行の開始: { on: ['wait', 'cut', 'stopped'], fire: (t) => t.clock.advance(2 * SECOND) },
+  close: { on: ['attempt', 'wait', 'connected', 'cut', 'stopped'], fire: (t) => t.last().drop() },
+  期限切れ: { on: ['attempt', 'cut', 'stopped'], fire: (t) => t.clock.advance(10 * SECOND) },
+};
+
+const snapshot = (t) => ({
+  phase: t.connection.phase,
+  sockets: t.sockets.length,
+  retries: t.connection.retries,
+  sent: t.sockets.reduce((total, socket) => total + socket.sent.length, 0),
+});
+
+// 止まっている場合と通知で切れた場合は変えない。回線が切れていれば、回数を変えず、接続も送信もせずに待つ
+function expectedAfter(before, kind, observed, trigger) {
+  if (kind === 'stopped' || kind === 'cut') return before;
+  if (!observed) return { ...before, phase: 'reconnecting' };
+  if (trigger === '送信' && kind === 'connected') return { ...before, sent: before.sent + 1 };
+  if (trigger === '安定の判定') return { ...before, retries: 0 };
+  if (trigger === '再試行の開始') return { ...before, sockets: before.sockets + 1, retries: before.retries + 1 };
+  if ((trigger === 'close' || trigger === '期限切れ') && kind !== 'wait') {
+    return { ...before, phase: before.retries >= 10 ? 'failed' : 'reconnecting' };
+  }
+  return before;
+}
+
+test('回線の観測値・通知・状態・きっかけの組み合わせごとに、次の状態と、戻ったときの接続が決まる', () => {
+  let cells = 0;
+  for (const observed of [true, false]) {
+    for (const [notification, notify] of Object.entries(NOTIFICATIONS)) {
+      for (const [state, { kind: initial, reach }] of Object.entries(LINE_STATES)) {
+        for (const [trigger, { on, fire }] of Object.entries(TRIGGERS)) {
+          const t = setup();
+          reach(t);
+          const kind = notify(t, initial, state);
+          if (!on.includes(kind)) continue;
+          const name = `回線${observed ? 'あり' : '断'} × ${notification} × ${state} × ${trigger}`;
+          t.line.online = observed;
+          const expected = expectedAfter(snapshot(t), kind, observed, trigger);
+          fire(t);
+          assert.deepEqual(snapshot(t), expected, name);
+          // 改めて切断と復帰が通知されれば、failed を含めて接続し直す。ほかの停止は動かさない
+          const stoppedForGood = ['closed', 'incompatible', 'unavailable'].includes(t.connection.phase);
+          goOffline(t);
+          goOnline(t);
+          assert.equal(t.sockets.length, expected.sockets + (stoppedForGood ? 0 : 1), `${name} → 復帰`);
+          cells++;
+        }
+      }
+    }
+  }
+  assert.ok(cells > 200, String(cells));
+});
+
+test('failed の後は、切断の通知が無くても online で1回だけ接続し、失敗したら failed に戻る', () => {
+  const t = setup();
+  retried(t, 10);
+  t.last().drop();
+  assert.equal(t.connection.phase, 'failed');
+  for (let round = 1; round <= 2; round++) {
+    goOnline(t);
+    assert.equal(t.sockets.length, 11 + round);
+    t.last().drop();
+    assert.equal(t.connection.phase, 'failed');
+    t.clock.advance(120 * SECOND);
+    assert.equal(t.sockets.length, 11 + round);
+  }
+  // 通知を処理する時点でまた切れていれば試さず、次の通知で試す
+  t.line.online = false;
+  t.connection.setOnline();
+  assert.deepEqual([t.connection.phase, t.sockets.length], ['failed', 13]);
+  goOnline(t);
+  t.succeed();
+  t.clock.advance(60 * SECOND);
+  assert.deepEqual([t.connection.phase, t.sockets.length, t.connection.retries], ['connected', 14, 0]);
+});
+
+test('画面側は、切断の通知より先のクリックを受け付けない', () => {
+  const p = createPage();
+  p.enable();
+  p.navigator.onLine = false;
+  p.press();
+  assert.equal(p.shown.buttons, 'off');
+  p.clock.advance(SECOND);
+  assert.deepEqual(p.last().sent, []);
 });

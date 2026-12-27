@@ -9,7 +9,7 @@ const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDel
 const { RelayClient } = require('./relay-client.cjs');
 const { RelayConnection } = require('./relay-connection.cjs');
 const { watchRelayInterruptions } = require('./relay-interruptions.cjs');
-const { relayUrlOptions } = require('./relay-url.cjs');
+const { relayUrlOptions, parseRelayUrl } = require('./relay-url.cjs');
 const WebSocket = require('ws');
 const { validLayout } = require('./comment-layout.cjs');
 const { selectStreamComments } = require('./chat-stream.cjs');
@@ -273,6 +273,11 @@ handle('reactions-test', () => showReactions({ heart: 2, clap: 2, surprised: 2, 
 handle('relay-connect', options => relayConnection.connect(options));
 handle('relay-disconnect', () => relayConnection.disconnect());
 handle('relay-create-room', () => relay.createRoom());
+// 入力中の URL へ接続した場合に、作った部屋へ戻るか。URL の読み方は接続と同じ
+handle('relay-returns-to-room', url => {
+  const target = parseRelayUrl(url, relayOptions);
+  return target !== null && relay.returnsTo(target.endpoint);
+});
 // 配信 URL の欄の値を写せるかを確かめる
 handle('viewer-video-parse', value => {
   try { return { ok: true, videoId: videoIdFrom(value) }; }

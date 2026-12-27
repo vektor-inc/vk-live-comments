@@ -185,6 +185,8 @@ const relayForm = window.relayForm.create();
 const videoForm = window.viewerVideoForm.create();
 let shownRelayUrl;
 let shownViewerUrl = '';
+// 接続先の欄の URL へ接続した場合に、作った部屋へ戻るか
+let urlReturnsToRoom = false;
 
 function renderReactions(state) {
   if (!reactionOperation) $('reaction-enabled').checked = state.reactionsEnabled;
@@ -208,11 +210,21 @@ function renderRelayKey({ hasSavedKey, keyOrigin }) {
 
 function renderVideoForm(relay) {
   const value = $('viewer-video').value;
-  const { message, error } = videoForm.status(relay, value);
+  const { message, error } = videoForm.status(relay, value, urlReturnsToRoom);
   // 同じ文を書き直すと読み上げが繰り返されるため、変わった時だけ入れる
   if ($('viewer-video-message').textContent !== message) $('viewer-video-message').textContent = message;
   $('viewer-video-message').classList.toggle('error', error);
   $('apply-video').disabled = !relay.inRoom || relay.videoId === null;
+}
+
+// 接続先の URL の読み方は、接続を始めるメインプロセスに任せる
+async function checkRoomReturn() {
+  const url = $('relay-url').value;
+  const returns = await api.returnsToRoom(url);
+  // 確かめる間に接続先の欄が変わった場合は、古い結果を使わない
+  if ($('relay-url').value !== url) return;
+  urlReturnsToRoom = returns;
+  if (current) renderVideoForm(current.relay);
 }
 
 async function applyVideo() {
@@ -340,6 +352,8 @@ function render(state) {
   renderRelay(state.relay);
   const enteredRoom = videoForm.entered(state.relay, $('viewer-video').value);
   renderVideoForm(state.relay);
+  // perform() は操作のエラー表示を消すため、描画からの確認には使わない
+  checkRoomReturn().catch(notice);
   if (enteredRoom) perform(applyVideo);
   renderList();
 }
@@ -473,11 +487,15 @@ $('open-viewer-settings').addEventListener('click', () => {
   const target = $('relay-url').disabled ? $('relay-disconnect') : $('relay-url');
   target.focus({ preventScroll: true });
 });
-$('relay-url').addEventListener('input', () => current && renderRelayKey(current.relay));
+$('relay-url').addEventListener('input', () => {
+  if (current) renderRelayKey(current.relay);
+  checkRoomReturn().catch(notice);
+});
 // 打っている途中では消さず、URL の入力を確定した時に確かめる
 $('relay-url').addEventListener('change', () => {
   relayForm.discardMovedKey($('relay-url').value, $('relay-key'));
   if (current) renderRelayKey(current.relay);
+  checkRoomReturn().catch(notice);
 });
 $('relay-key').addEventListener('input', () => {
   relayForm.keyEntered($('relay-url').value, $('relay-key').value);

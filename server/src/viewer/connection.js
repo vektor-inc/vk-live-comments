@@ -68,7 +68,18 @@
       this.lastTick = now;
       if (gap <= SLEEP_GAP_MS) return;
       this.interruptions++;
-      if (!this.offline) this.resume();
+      this.resume();
+    }
+
+    /**
+     * 今の回線の状態を読む。切れていれば、通知が届く前でも setOffline() と同じ扱いにする。
+     * 接続、送信、記録の消去、再試行を進める前は、必ずこれを通す。
+     *
+     * @return {boolean} 進めてよければ true。切れているか、通知された切断の復帰の通知がまだなら false。
+     */
+    checkLine() {
+      if (!this.isOnline()) this.setOffline();
+      return !this.offline;
     }
 
     // 回線が切れたら、接続と待機を捨てる。戻るまで試行しない
@@ -80,15 +91,22 @@
       this.update('reconnecting');
     }
 
+    // 回線が戻った通知。再試行を使い切って止まった場合（failed）は、切断の通知が無くても1回だけ試す。
+    // ほかの理由（配信終了、非互換、使えない URL）で止まった場合は動かさない
     setOnline() {
-      if (!this.offline) return;
+      const exhausted = this.phase === 'failed';
+      if (!this.offline && !exhausted) return;
       this.offline = false;
-      if (this.unattempted && !this.stopped) {
+      // 通知を処理する前にまた切れていた場合は、次の通知を待つ
+      if (!this.checkLine()) return;
+      if (exhausted) this.stopped = false;
+      if (this.stopped) return;
+      if (this.unattempted) {
         this.update('connecting');
         this.open();
         return;
       }
-      // 回数を使い切る直前に回線が切れた場合も、戻ったら1回は試す
+      // 回数を使い切る直前や、使い切った後でも、戻ったら1回は試す
       this.retries = Math.min(this.retries, MAX_RETRIES - 1);
       this.resume();
     }
@@ -139,8 +157,8 @@
     }
 
     open() {
-      this.unattempted = this.offline;
-      if (this.offline) {
+      this.unattempted = !this.checkLine();
+      if (this.unattempted) {
         this.update('reconnecting');
         return;
       }
@@ -173,18 +191,20 @@
     lost({ immediately = false } = {}) {
       this.discard();
       // 回線が切れている間は、再試行を予約も加算もしない。戻ったら setOnline() が接続する
-      if (this.offline) {
+      if (!this.checkLine()) {
         this.update('reconnecting');
         return;
       }
       if (this.retries >= MAX_RETRIES) {
-        this.giveUp();
+        this.end('failed');
         return;
       }
       this.update('reconnecting');
       const retry = () => {
+        // 回数を加える前に確かめる
+        if (!this.checkLine()) return;
         if (this.retries >= MAX_RETRIES) {
-          this.giveUp();
+          this.end('failed');
           return;
         }
         this.retries++;
@@ -197,12 +217,6 @@
       // 待ち時間は回数で決め、50〜100%の乱数にする
       const base = RETRY_DELAYS_MS[this.retries] ?? MAX_RETRY_DELAY_MS;
       this.setTimer('retry', Math.round(base * (0.5 + this.random() * 0.5)), retry);
-    }
-
-    // 再試行の上限に達した。切断や期限切れを回線断の通知より先に処理した場合は、回線が戻るのを待つ
-    giveUp() {
-      if (this.isOnline()) this.end('failed');
-      else this.setOffline();
     }
 
     receive(data) {
@@ -238,7 +252,7 @@
       const since = this.clock.now();
       const { interruptions } = this;
       this.setTimer('stable', STABLE_MS, () => {
-        const continued = !this.offline && interruptions === this.interruptions
+        const continued = this.checkLine() && interruptions === this.interruptions
           && this.clock.now() - since <= STABLE_MS + STABLE_LATE_MS;
         if (continued) this.retries = 0;
       });
@@ -252,7 +266,7 @@
      * @return {boolean} 送った場合は true。
      */
     send(message) {
-      if (this.offline || this.phase !== 'connected' || this.socket?.readyState !== 1) return false;
+      if (!this.checkLine() || this.phase !== 'connected' || this.socket?.readyState !== 1) return false;
       this.socket.send(JSON.stringify(message));
       return true;
     }
