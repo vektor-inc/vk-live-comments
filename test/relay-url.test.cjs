@@ -16,6 +16,40 @@ test('平文・ユーザー情報・クエリ・ハッシュ・パス付きの U
   ]) assert.equal(parseRelayUrl(bad), null, String(bad));
 });
 
+test('入力の形ごとに、ホストとポートまでの URL だけを受け付ける', () => {
+  const host = 'https://relay.example.test';
+  const accepted = {
+    [host]: host,
+    [`${host}/`]: host,
+    [`  ${host}  `]: host,
+    [`\t${host}/\n`]: host,
+    'HTTPS://Relay.Example.Test': host,
+    'WSS://relay.example.test/': 'wss://relay.example.test',
+    [`${host}:443`]: host,
+    [`${host}:8443/`]: `${host}:8443`,
+    'https://relay.example.test.': 'https://relay.example.test.',
+    'https://192.0.2.10:8080': 'https://192.0.2.10:8080',
+    'https://[2001:db8::1]': 'https://[2001:db8::1]',
+    'https://[2001:DB8::1]:8443/': 'https://[2001:db8::1]:8443',
+    'https://localhost': 'https://localhost',
+    'https://中継.example.test': 'https://xn--fiqz96i.example.test',
+  };
+  for (const [input, url] of Object.entries(accepted)) assert.equal(parseRelayUrl(input)?.url, url, JSON.stringify(input));
+
+  const paths = ['//', '/.', '/..', '/./', '/../', '/sub', '/sub/..', '/sub/../', '/%2e', '/%2E%2e/', '/sub/%2e%2e/', '\\', '\\..', '/\\'];
+  const extras = ['?', '#', '?#', '/?', '/#', '?a=1', '#a', '@', ':', ':/', ':abc', ':65536', ':443:443', '%2e', '%2f', '/ /', ' /', ' x', '\tx', '\u0000x', '\u007f'];
+  const rejected = [
+    ...paths.map(path => `${host}${path}`),
+    ...paths.map(path => `${host}:8443${path}`),
+    ...extras.map(extra => `${host}${extra}`),
+    'https://', 'https:///', 'https:////relay.example.test', 'https:\\\\relay.example.test', 'https:/relay.example.test',
+    'https://.', 'https://..', 'https://../', 'https://@relay.example.test', 'https://:@relay.example.test', 'https://user@relay.example.test',
+    'https:// relay.example.test', 'https://relay .example.test', 'https://relay\t.example.test', 'https://relay\n.example.test', 'https ://relay.example.test',
+    'https://relay%2eexample.test', 'https://[2001:db8::1]/..', 'https://[2001:db8::1]x', 'https://2001:db8::1', 'https://[]',
+  ];
+  for (const input of rejected) assert.equal(parseRelayUrl(input), null, JSON.stringify(input));
+});
+
 test('通常の起動ではループバックの ws も拒否し、--smoke-test のときだけ許す', () => {
   const normal = relayUrlOptions(['electron', '.']);
   const smoke = relayUrlOptions(['electron', '.', '--smoke-test']);

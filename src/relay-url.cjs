@@ -1,5 +1,7 @@
 // テスト用の平文接続を許すホスト
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
+// スキーム、ホスト（角括弧の IPv6 か、区切り文字・空白・制御文字・% を含まない名前）、任意のポート、任意の末尾スラッシュ
+const URL_SHAPE = /^(https|wss|ws):\/\/(\[[0-9a-f:.]+\]|(?!\.+(?::|\/|$))[^\/\\?#@:%\[\]\s\x00-\x1f\x7f]+)(:[0-9]{1,5})?\/?$/i;
 
 /**
  * 平文の ws を許すかどうかを起動引数から決める。
@@ -21,13 +23,13 @@ function relayUrlOptions(argv) {
 function parseRelayUrl(value, { allowLoopback = false } = {}) {
   if (typeof value !== 'string') return null;
   const text = value.trim();
-  // 空のクエリやユーザー情報は解析結果に残らないため、文字の有無で弾く
-  if (text.length > 2048 || !/^(https|wss|ws):\/\//i.test(text) || /[?#@\\\s]/.test(text)) return null;
+  // 解析すると消えるパス・空のクエリ・ユーザー情報を受け付けないよう、解析前の形を限定する
+  if (text.length > 2048 || !URL_SHAPE.test(text)) return null;
   let url;
   try { url = new URL(text); } catch { return null; }
   const secure = url.protocol === 'https:' || url.protocol === 'wss:';
   const testOnly = allowLoopback && url.protocol === 'ws:' && LOOPBACK_HOSTS.includes(url.hostname);
-  if ((!secure && !testOnly) || !url.hostname || url.pathname !== '/') return null;
+  if ((!secure && !testOnly) || !url.hostname) return null;
   const scheme = url.protocol === 'https:' ? 'wss:' : url.protocol;
   // https と wss は同じ中継サーバーとして扱い、ポートは区別する
   const origin = `${secure ? 'https:' : url.protocol}//${url.host}`;
