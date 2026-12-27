@@ -41,15 +41,18 @@ class KeyStore {
     if (!Buffer.isBuffer(encrypted) || !encrypted.length) throw new Error(`${this.label}を暗号化できませんでした。`);
     await fsp.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const temporary = `${this.file}.${randomUUID()}.tmp`;
+    let replaced = false;
     try {
       await fsp.writeFile(temporary, this.pack(encrypted, context), { mode: 0o600, flag: 'wx' });
-      // 保存を待つ間に取り消された場合は、前の内容を残す
+      // 保存を待つ間に取り消された場合は、前の内容を残す。
+      // 確認と置き換えの間に取り消しが入らないよう、同じ同期処理で行う
       if (!commit()) return false;
-      await fsp.rename(temporary, this.file);
+      fs.renameSync(temporary, this.file);
+      replaced = true;
       this.hasSavedKey = true;
       return true;
     } finally {
-      await fsp.rm(temporary, { force: true });
+      if (!replaced) await fsp.rm(temporary, { force: true });
     }
   }
 

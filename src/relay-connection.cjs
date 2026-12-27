@@ -71,8 +71,10 @@ class RelayConnection {
         try { saved = await this.store.save(target.url, target.origin, key, current); }
         catch { return current() ? this.fail(SAVE_FAILED) : cancelled; }
         if (!saved) return cancelled;
+        // 保存先はファイルの内容なので、操作の結果とは別に合わせる
         this.url = target.url;
         this.keyOrigin = target.origin;
+        if (!current()) { this.onChange(); return cancelled; }
       }
       this.onChange();
       return { ok: true };

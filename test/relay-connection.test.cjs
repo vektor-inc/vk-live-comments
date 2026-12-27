@@ -80,7 +80,7 @@ async function setup(t) {
     assert.equal(await reopened.load(url), key);
   };
   const socket = async count => { await until(() => sockets.length === count); return sockets.at(-1); };
-  return { connection, client, encryption, sockets, socket, assertSaved, net, poll: () => poll() };
+  return { connection, client, store, encryption, sockets, socket, assertSaved, net, poll: () => poll() };
 }
 
 test('認証できるまで保存せず、認証できたら接続先とキーを一組で保存する', async t => {
@@ -208,4 +208,19 @@ test('回線の変化を検知する前に始めた手動の接続は、後の�
     s.sockets[1].authenticate();
     assert.equal((await result).ok, true, name);
   }
+});
+
+test('置き換えた後の切断は、成功にせず、保存先の表示はファイルに合わせる', async t => {
+  const s = await setup(t);
+  const save = s.store.save.bind(s.store);
+  s.store.save = async (...args) => {
+    const saved = await save(...args);
+    s.connection.disconnect();
+    return saved;
+  };
+  const result = s.connection.connect({ url: NEW_URL, key: NEW_KEY });
+  (await s.socket(1)).authenticate();
+  assert.equal((await result).ok, false);
+  await s.assertSaved(NEW_URL, NEW_KEY);
+  assert.equal(s.connection.url, NEW_URL);
 });
