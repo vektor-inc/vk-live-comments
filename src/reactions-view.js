@@ -4,17 +4,38 @@ window.reactionsView = {
     // 同時に表示する上限。超えた分は捨て、後から再生しない
     const limit = 24;
     const stillDuration = 1200;
-    const timers = new Set();
+    // 表示中の画像と、その削除のタイマー
+    const timers = new Map();
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let enabled = true;
 
     function clear() {
-      for (const timer of timers) clearTimeout(timer);
+      for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
       element.replaceChildren();
     }
 
+    function removeAfter(image, ms) {
+      clearTimeout(timers.get(image));
+      timers.set(image, setTimeout(() => { timers.delete(image); image.remove(); }, ms));
+    }
+
+    // 表示の途中で「動きを減らす」がオンになったら、その時の位置と濃さで止め、静止表示の時間で消す
+    reducedMotion.addEventListener('change', () => {
+      if (!reducedMotion.matches) return;
+      for (const image of timers.keys()) {
+        const animations = image.getAnimations();
+        if (!animations.length) continue;
+        for (const animation of animations) {
+          animation.commitStyles();
+          animation.cancel();
+        }
+        removeAfter(image, stillDuration);
+      }
+    });
+
     function spawn(type) {
-      const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const still = reducedMotion.matches;
       const image = document.createElement('img');
       image.className = 'reaction';
       image.dataset.type = type;
@@ -43,8 +64,7 @@ window.reactionsView = {
         ], { duration, delay, fill: 'both', easing: 'linear' });
         lifetime = duration + delay;
       }
-      const timer = setTimeout(() => { timers.delete(timer); image.remove(); }, lifetime);
-      timers.add(timer);
+      removeAfter(image, lifetime);
     }
 
     return {

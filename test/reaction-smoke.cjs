@@ -290,8 +290,49 @@ async function createViewer(port, roomId) {
     assert.deepEqual(await overlay.evaluate(() => globalThis.shown), ['hundred']);
     await gone();
 
+    // 浮かんでいる途中で動きを減らす設定にすると、その場の位置・大きさ・濃さで止まり、約1.2秒で消える
+    const appearance = () => overlay.evaluate(() => [...document.querySelectorAll('.reaction')].map(image => {
+      const { x, y, width, height } = image.getBoundingClientRect();
+      return [x, y, width, height, Number(getComputedStyle(image).opacity)];
+    }));
+    const floatThenReduce = async () => {
+      await page.locator('#test-reactions').click();
+      await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
+      // 現れる前のものと、浮かんでいる途中のものが混ざる時点で止めて比べる
+      await overlay.evaluate(() => {
+        for (const [index, image] of [...document.querySelectorAll('.reaction')].entries()) {
+          for (const animation of image.getAnimations()) { animation.pause(); animation.currentTime = 100 + index * 200; }
+        }
+      });
+      const before = await appearance();
+      await overlay.emulateMedia({ reducedMotion: 'reduce' });
+      await overlay.waitForFunction(() => [...document.querySelectorAll('.reaction')].every(image => !image.getAnimations().length));
+      return before;
+    };
+    const before = await floatThenReduce();
+    const after = await appearance();
+    assert.equal(after.length, before.length);
+    for (const [index, values] of after.entries()) {
+      for (const [key, value] of values.entries()) assert.ok(Math.abs(value - before[index][key]) < .5 / (key === 4 ? 50 : 1), `${index}番目の${key}: ${before[index][key]} → ${value}`);
+    }
+    await wait(700);
+    assert.equal(await items.count(), 10);
+    // 動いていた場合の残り時間（2.4秒以上）より先に消える
+    await overlay.waitForFunction(() => !document.querySelector('.reaction'), null, { timeout: 1100 });
+
+    // 止めたものも上限に数え、表示をオフにするとすぐ消える
+    await overlay.emulateMedia({ reducedMotion: 'no-preference' });
+    await floatThenReduce();
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', { heart: 1e9 });
+    });
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 24);
+    await page.locator('#reaction-enabled').uncheck();
+    await overlay.waitForFunction(() => !document.querySelector('.reaction'), null, { timeout: 500 });
+    await page.locator('#reaction-enabled').check();
+    await page.waitForFunction(() => !document.getElementById('test-reactions').disabled);
+
     // 動きを減らす設定では、動かさず約1.2秒で消す
-    await overlay.emulateMedia({ reducedMotion: 'reduce' });
     await page.locator('#test-reactions').click();
     await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
     assert.equal(await overlay.evaluate(() => document.getAnimations().filter(a => a.effect.target.classList.contains('reaction')).length), 0);
