@@ -109,8 +109,8 @@ function createProxy(port) {
     await until(() => client.status.phase === 'reconnecting');
     await until(() => client.status.phase === 'connected');
     assert.equal(client.status.viewerUrl, viewerUrl);
-    // 応答の無くなった接続は、残さず閉じる
-    await until(() => proxy.closed(0));
+    // 応答の無くなった接続は、次の接続ができた時には閉じている
+    assert.equal(proxy.closed(0), true);
     assert.equal(relay.stats().rooms, 1);
     const late = await connect(`ws://127.0.0.1:${port}/ws/rooms/${client.roomId}`, { Origin: ORIGIN });
     late.send({ type: 'reaction', counts: { clap: 2 } });

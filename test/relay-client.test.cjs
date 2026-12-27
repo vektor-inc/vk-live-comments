@@ -459,8 +459,11 @@ test('期限を過ぎて届いた認証は、タイマーより先に処理し�
   const limit = setup();
   limit.connect();
   limit.last().drop();
-  limit.clock.advance(1000);
-  limit.clock.sleep(30 * MINUTES);
+  // 上限の直前に試行を始め、試行の期限内に上限を過ぎる
+  limit.clock.sleep(30 * MINUTES - 5000);
+  limit.clock.advance(0);
+  assert.equal(limit.sockets.length, 2);
+  limit.clock.sleep(6000);
   limit.authenticate();
   assert.equal(limit.client.status.phase, 'error');
   return result.then(authenticated => assert.equal(authenticated, false));
