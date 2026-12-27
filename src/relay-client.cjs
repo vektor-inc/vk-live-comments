@@ -61,9 +61,9 @@ class RelayClient {
   constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
     Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
     this.generation = 0;
-    // 利用者の操作（接続・切断）ごとに進む番号。自動の再接続では進まない
-    this.session = 0;
     this.socket = null;
+    // 利用者の操作で始めた最初の試行の接続のうち、始めた後に中断していないもの
+    this.manualSocket = null;
     // 切断の応答を待っている接続
     this.closing = null;
     this.endpoint = null;
@@ -74,7 +74,6 @@ class RelayClient {
     this.offline = false;
     this.sleeps = 0;
     this.interruptions = 0;
-    this.interrupted = null;
     this.settleConnect = null;
     this.timers = {};
     this.resetRecord();
@@ -138,6 +137,7 @@ class RelayClient {
     this.closing = null;
     const socket = this.socket;
     this.socket = null;
+    this.manualSocket = null;
     if (!socket) return;
     if (graceful) {
       this.closing = socket;
@@ -159,7 +159,6 @@ class RelayClient {
    */
   connect({ endpoint, key }) {
     this.finishConnect(false);
-    this.session++;
     this.discard();
     this.endpoint = endpoint;
     this.key = key;
@@ -174,7 +173,6 @@ class RelayClient {
   // 再接続をやめる。roomId は残すので、次の接続で同じ部屋へ戻れる
   stop(phase, message) {
     this.finishConnect(false);
-    this.session++;
     this.discard({ graceful: true });
     this.key = null;
     this.resetSession();
@@ -205,6 +203,7 @@ class RelayClient {
       return;
     }
     this.socket = socket;
+    if (createRoom) this.manualSocket = socket;
     this.attemptDeadline = this.clock.now() + CONNECT_TIMEOUT_MS;
     this.setTimer('attempt', CONNECT_TIMEOUT_MS, () => { if (current()) this.lost(); });
     socket.addEventListener('message', event => { if (current()) this.receive(event.data, createRoom); });
@@ -256,20 +255,18 @@ class RelayClient {
     this[reason] = true;
     if (reason === 'sleeping') this.sleeps++;
     this.interruptions++;
-    this.interrupted = this.session;
+    this.manualSocket = null;
   }
 
-  // 両方の中断が解消したら一度だけ、中断した時の接続を待たずに接続し直す
+  // 両方の中断が解消したら一度だけ、今の接続や試行、待機を捨てて待たずに接続し直す
   resume(reason) {
     if (!this[reason]) return;
     this[reason] = false;
     // オフラインのままでも、眠っている間に上限を過ぎた再接続はここでやめる
     if (this.key && !this.authenticated && this.expired()) { this.giveUp(); return; }
     if (this.sleeping || this.offline) return;
-    // 中断の後に利用者が始めた接続は、そのままにする
-    const same = this.interrupted === this.session;
-    this.interrupted = null;
-    if (same && this.key) this.lost({ immediately: true });
+    // 中断の後に利用者が始めた最初の接続だけは、そのままにする。その後の自動の再試行は待たせない
+    if (this.key && !this.manualSocket) this.lost({ immediately: true });
   }
 
   // 中断を挟まずに60秒続いたことを確かめてから、再試行の記録を消す

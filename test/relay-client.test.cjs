@@ -583,6 +583,62 @@ test('中断の後に利用者が始めた接続は、復帰の通知で捨て�
   assert.deepEqual(manual.sent, [{ type: 'joinRoom', roomId: ROOM }]);
 });
 
+test('中断の前に利用者が始めた接続は、認証の前でも後でも、復帰で接続し直す', () => {
+  for (const reasons of [['offline'], ['sleeping'], ['sleeping', 'offline']]) {
+    for (const stage of ['connecting', 'authenticated']) {
+      const t = setup();
+      t.connect();
+      if (stage === 'authenticated') t.authenticate();
+      const manual = t.last();
+      for (const reason of reasons) t.client.suspend(reason);
+      for (const reason of reasons) t.client.resume(reason);
+      assert.equal(manual.terminated, true, `${reasons} ${stage}`);
+      assert.equal(t.sockets.length, 2, `${reasons} ${stage}`);
+    }
+  }
+});
+
+test('中断の後に利用者が始めた最初の接続は残し、その後の自動の再試行は復帰で待たずに接続し直す', () => {
+  // 復帰の時点で、最初の接続か、その後の自動の再試行のどの段階か
+  const stages = {
+    最初の接続の処理中: { prepare: () => {}, kept: true },
+    最初の接続で認証済み: { prepare: t => t.authenticate(), kept: true },
+    再試行の待機中: { prepare: t => t.last().drop(), kept: false },
+    再試行の試行中: { prepare: t => { t.last().drop(); t.clock.advance(1000); }, kept: false },
+    再試行で認証済み: { prepare: t => { t.last().drop(); t.clock.advance(1000); t.authenticate(); }, kept: false },
+  };
+  // オフラインのまま始める場合と、両方の中断から先に起きて、オフラインのまま始める場合
+  for (const woke of [false, true]) {
+    for (const [name, { prepare, kept }] of Object.entries(stages)) {
+      const t = setup();
+      if (woke) t.client.suspend('sleeping');
+      t.client.suspend('offline');
+      if (woke) t.client.resume('sleeping');
+      t.connect();
+      prepare(t);
+      const socket = t.last();
+      const count = t.sockets.length;
+      t.client.resume('offline');
+      assert.equal(t.sockets.length, kept ? count : count + 1, `${name} ${woke}`);
+      if (kept) assert.equal(socket.closed, false, `${name} ${woke}`);
+      else assert.equal(socket.terminated, true, `${name} ${woke}`);
+    }
+  }
+});
+
+test('利用者が始めた接続も、その後に中断を挟めば、両方が解消した時に接続し直す', () => {
+  const t = setup();
+  t.client.suspend('offline');
+  t.connect();
+  const manual = t.last();
+  t.client.suspend('sleeping');
+  t.client.resume('offline');
+  assert.equal(t.sockets.length, 1);
+  t.client.resume('sleeping');
+  assert.equal(manual.terminated, true);
+  assert.equal(t.sockets.length, 2);
+});
+
 test('期限を過ぎて届いた認証は、タイマーより先に処理しても受け付けない', () => {
   const attempt = setup();
   const result = attempt.connect();
