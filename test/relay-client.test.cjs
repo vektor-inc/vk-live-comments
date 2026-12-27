@@ -453,6 +453,46 @@ test('スリープとオフラインは、両方が解消した時に一度だ�
   }
 });
 
+test('上限を過ぎるスリープは、期限と通知の順序にかかわらず再接続をやめる', () => {
+  const orders = {
+    '期限 → オフライン検知 → 復帰': ['timers', 'offline', 'wake'],
+    'オフライン検知 → 期限 → 復帰': ['offline', 'timers', 'wake'],
+    'オフライン検知 → 復帰 → 期限': ['offline', 'wake', 'timers'],
+    '期限 → 復帰': ['timers', 'wake'],
+    '復帰 → 期限': ['wake', 'timers'],
+  };
+  for (const [name, order] of Object.entries(orders)) {
+    for (const stage of ['waiting', 'attempting']) {
+      const t = setup();
+      t.join();
+      t.last().drop();
+      if (stage === 'attempting') t.clock.advance(1000);
+      t.client.suspend('sleeping');
+      t.clock.sleep(30 * MINUTES);
+      const count = t.sockets.length;
+      const events = { timers: () => t.clock.advance(0), offline: () => t.client.suspend('offline'), wake: () => t.client.resume('sleeping') };
+      for (const event of order) events[event]();
+      t.clock.advance(0);
+      assert.equal(t.client.status.phase, 'error', `${name} ${stage}`);
+      assert.equal(t.sockets.length, count, `${name} ${stage}`);
+    }
+  }
+});
+
+test('上限の手前で復帰してオフラインなら、再接続中のまま上限でやめる', () => {
+  const t = setup();
+  t.join();
+  t.last().drop();
+  t.client.suspend('sleeping');
+  t.clock.sleep(29 * MINUTES);
+  t.clock.advance(0);
+  t.client.suspend('offline');
+  t.client.resume('sleeping');
+  assert.equal(t.client.status.phase, 'reconnecting');
+  t.clock.advance(MINUTES);
+  assert.equal(t.client.status.phase, 'error');
+});
+
 test('中断の後に利用者が始めた接続は、復帰の通知で捨てない', () => {
   const t = setup();
   t.join();

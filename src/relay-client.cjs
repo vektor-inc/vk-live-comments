@@ -263,6 +263,8 @@ class RelayClient {
   resume(reason) {
     if (!this[reason]) return;
     this[reason] = false;
+    // オフラインのままでも、眠っている間に上限を過ぎた再接続はここでやめる
+    if (this.key && !this.authenticated && this.expired()) { this.giveUp(); return; }
     if (this.sleeping || this.offline) return;
     // 中断の後に利用者が始めた接続は、そのままにする
     const same = this.interrupted === this.session;
