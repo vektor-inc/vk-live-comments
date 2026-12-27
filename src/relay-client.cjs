@@ -68,7 +68,8 @@ class RelayClient {
     this.closing = null;
     this.endpoint = null;
     this.key = null;
-    this.roomId = null;
+    // 最後に確認した部屋と、その接続先
+    this.room = null;
     this.sleeping = false;
     this.offline = false;
     this.sleeps = 0;
@@ -89,6 +90,10 @@ class RelayClient {
       viewerUrl: this.viewerUrl,
       canCreateRoom: this.phase === 'connected' && !this.inRoom && !this.pending,
     };
+  }
+
+  get roomId() {
+    return this.room?.roomId ?? null;
   }
 
   resetRecord() {
@@ -156,7 +161,6 @@ class RelayClient {
     this.finishConnect(false);
     this.session++;
     this.discard();
-    if (endpoint !== this.endpoint) this.roomId = null;
     this.endpoint = endpoint;
     this.key = key;
     this.resetRecord();
@@ -362,7 +366,8 @@ class RelayClient {
     this.clearTimer('limit');
     this.watchStability();
     this.scheduleProbe();
-    if (this.roomId) {
+    // 部屋は、作った中継サーバーでだけ戻る。別の接続先の試行では記録を消さない
+    if (this.room?.endpoint === this.endpoint) {
       this.request('join', { type: 'joinRoom', roomId: this.roomId });
       this.update('connected', '中継サーバー 接続中');
     } else if (createRoom) {
@@ -382,7 +387,7 @@ class RelayClient {
     if (this.pending === 'join' && roomId !== this.roomId) return;
     this.settleRequest();
     this.inRoom = true;
-    this.roomId = roomId;
+    this.room = { endpoint: this.endpoint, roomId };
     this.viewerUrl = validViewerUrl(viewerUrl, roomId) ? viewerUrl : '';
     // 保存してある設定を正として、中継サーバー側の値を合わせる
     if (reactionsEnabled !== this.reactionsEnabled) this.send({ type: 'setReactionsEnabled', enabled: this.reactionsEnabled });
@@ -390,7 +395,7 @@ class RelayClient {
   }
 
   leaveRoom(message) {
-    this.roomId = null;
+    if (this.room?.endpoint === this.endpoint) this.room = null;
     this.inRoom = false;
     this.settleRequest();
     this.viewerUrl = '';

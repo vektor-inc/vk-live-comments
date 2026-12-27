@@ -241,14 +241,38 @@ test('自動の再接続では部屋を作らず、利用者の操作で作る',
   assert.deepEqual(t.last().sent, [{ type: 'createRoom' }]);
 });
 
-test('切断後の接続は同じ部屋へ戻り、接続先が変われば roomId を捨てる', () => {
+test('切断後の接続は同じ部屋へ戻り、接続先が違えば部屋の ID を送らない', () => {
+  const other = 'wss://other.example.test/ws/broadcaster';
   const t = setup();
   t.join();
   t.client.disconnect();
   t.connect();
   t.authenticate();
   assert.deepEqual(t.last().sent, [{ type: 'joinRoom', roomId: ROOM }]);
-  t.client.connect({ endpoint: 'wss://other.example.test/ws/broadcaster', key: KEY });
+
+  // 別の接続先で認証に失敗しても、元の接続先へ戻れば同じ部屋へ戻る
+  t.client.connect({ endpoint: other, key: KEY });
+  assert.deepEqual(t.last().sent, []);
+  t.last().drop(4401);
+  t.connect();
+  t.authenticate();
+  assert.deepEqual(t.last().sent, [{ type: 'joinRoom', roomId: ROOM }]);
+
+  // 別の接続先の roomClosed では、元の部屋を忘れない
+  t.client.connect({ endpoint: other, key: KEY });
+  t.last().drop();
+  t.clock.advance(1000);
+  t.authenticate();
+  t.last().deliver({ type: 'roomClosed' });
+  assert.equal(t.client.roomId, ROOM);
+
+  // 別の接続先で新しい部屋を確認したら、置き換える
+  t.client.connect({ endpoint: other, key: KEY });
+  t.authenticate();
+  assert.deepEqual(t.last().sent, [{ type: 'createRoom' }]);
+  assert.equal(t.client.roomId, ROOM);
+  t.room({ roomId: 'ABCDEFGHIJKLMNOPQRSTUV' });
+  t.connect();
   t.authenticate();
   assert.deepEqual(t.last().sent, [{ type: 'createRoom' }]);
 });
