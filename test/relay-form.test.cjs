@@ -27,14 +27,16 @@ const NO_DESTINATION = [
 // それ以外の入力の形ごとの接続先。[入力, 接続先]
 const SHAPES = [
   // 単一ラベルのホスト名と、打ちかけの語
-  ['relay', 'https://relay'], ['relay.', 'https://relay.'], ['relay/path', 'https://relay'], ['httpx', 'https://httpx'], ['ftp:', 'https://ftp'],
+  ['relay', 'https://relay'], ['relay.', 'https://relay.'], ['relay/path', 'https://relay'], ['httpx', 'https://httpx'],
   ['https://rel', 'https://rel'], ['https://a.example:8', 'https://a.example:8'],
   // ホストが無い形
   ['wss://?x', '?'], ['https:?x', '?'], ['https:///', '?'], ['//', '?'], ['/', '?'], [':', '?'], ['?', '?'], ['#', '?'],
   // 閉じていない、または成り立たない IPv6
   ['[', '?'], ['https://[', '?'], ['https://[::1', '?'], ['https://[...', '?'], ['https://[zz]', '?'], ['[::1', '?'],
   // ホストが読める形
-  ['a.example', A], ['a.example:8443', `${A}:8443`], ['localhost:8443', 'https://localhost:8443'], ['//a.example', A],
+  ['a.example', A], ['a.example:8443', `${A}:8443`], ['localhost:8443', 'https://localhost:8443'],
+  // 数字の表記は、https:// を付けた場合と同じ接続先
+  ['8443', 'https://0.0.32.251'], ['0x7f.1', 'https://127.0.0.1'],
   // 有効な形、大文字、既定ポート、空白、全角
   [A, A], ['wss://a.example/', A], ['HTTPS://A.Example', A], ['https://a.example:443', A], ['wss://a.example:443/', A],
   [`  ${A}  `, A], ['ｈｔｔｐｓ：／／ａ．ｅｘａｍｐｌｅ', A], [`${A}:8443`, `${A}:8443`], ['https://[::1]:8443', 'https://[::1]:8443'],
@@ -46,7 +48,13 @@ const SHAPES = [
   // パス・クエリ・フラグメント
   [`${A}/path`, A], [`${A}?q=1`, A], [`${A}#f`, A], [`${A}\\path`, A], ['a.example/path', A], [`${A}//path`, A],
   // 別のスキーム、区切りの欠け
-  ['http://a.example', A], ['ftp://a.example', A], ['https:a.example', A], ['https:/a.example', A], ['http://a.example:80', `${A}:80`],
+  ['http://a.example', A], ['ftp://a.example', A], ['http://a.example:80', `${A}:80`],
+  // :// の無いスキーム名の形
+  ['https:8443', '?'], ['http:8443', '?'], ['wss:8443', '?'], ['ws:8443', '?'], ['HTTPS:8443', '?'], ['https：8443', '?'],
+  ['https:a.example', '?'], ['https:/a.example', '?'], ['https:\\\\a.example', '?'],
+  // 先頭の区切り、末尾の :、%、空白、ドットだけの形
+  ['//a.example', '?'], ['/a.example', '?'], ['https:///a.example', '?'], ['a.example:', '?'], ['ftp:', '?'], ['htps:/a.example', '?'],
+  ['a%2eexample', '?'], ['https://a%2eexample', '?'], ['https://a.exa\tmple', '?'], ['a.example /', '?'], ['..', '?'],
   // どこに向けたのか決められない形
   ['https://user@a.example', '?'], ['https://a.example@b.example', '?'], ['https//a.example', '?'], ['https;//a.example', '?'],
   ['https/a.example', '?'], ['https///a.example', '?'], ['https\\a.example', '?'], ['wss/a.example', '?'], ['https/', '?'],
@@ -130,6 +138,20 @@ test('区切りを誤ったスキームで接続を試した接続キーは、�
     s.changeUrl('https://b.example');
     assert.equal(s.keyInput.value, '', before);
     assert.equal(s.submit().key, '', before);
+  }
+});
+
+test('スキーム名と : と数字の URL を確定して入れた接続キーは、完全な URL へ直すと入れ直す', () => {
+  for (const name of ['https', 'http', 'wss', 'ws']) {
+    for (const to of ['https://0.0.32.251', `https://${name}:8443`, 'https://a.example:8443']) {
+      const s = createFields();
+      s.changeUrl(`${name}:8443`);
+      s.typeKey(KEY);
+      s.changeUrl(to);
+      assert.equal(s.keyInput.value, '', `${name} → ${to}`);
+      assert.equal(s.needsKey(), true, `${name} → ${to}`);
+      assert.equal(s.submit().key, '', `${name} → ${to}`);
+    }
   }
 });
 
