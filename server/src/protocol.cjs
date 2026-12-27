@@ -1,4 +1,6 @@
 const REACTIONS = ['heart', 'clap', 'surprised', 'cracker', 'hundred'];
+// 1通の受信サイズの上限（認証メッセージ全体もこの中に収める）
+const MAX_PAYLOAD_BYTES = 1024;
 // 1通の中の、1種類あたりの回数の上限
 const MAX_COUNT_PER_MESSAGE = 100;
 
@@ -51,7 +53,8 @@ function hasExactKeys(value, keys) {
  */
 function parseBroadcasterMessage(data) {
   const message = parseObject(data);
-  if (!message || !Object.hasOwn(BROADCASTER_MESSAGES, message.type)) {
+  // type は文字列だけを受け付ける
+  if (!message || typeof message.type !== 'string' || !Object.hasOwn(BROADCASTER_MESSAGES, message.type)) {
     return null;
   }
   const fields = BROADCASTER_MESSAGES[message.type];
@@ -82,4 +85,4 @@ function parseReactionMessage(data) {
   return valid ? counts : null;
 }
 
-module.exports = { REACTIONS, parseBroadcasterMessage, parseReactionMessage };
+module.exports = { MAX_PAYLOAD_BYTES, REACTIONS, parseBroadcasterMessage, parseReactionMessage };

@@ -52,22 +52,36 @@ test('接続直後の視聴者には現在のオン／オフを伝える', async
 
 test('キーが無い・違う接続はルームを作れず切断する', async (t) => {
   const context = await startServer(t);
+  // 形式は正しいが認証できないものは 4401、形式の誤りは 4400
   const attempts = [
-    { type: 'createRoom' },
-    { type: 'auth' },
-    { type: 'auth', key: '' },
-    { type: 'auth', key: KEY.slice(0, -1) },
-    { type: 'auth', key: `${KEY}x` },
-    { type: 'auth', key: KEY, extra: 1 },
+    [{ type: 'createRoom' }, 4401],
+    [{ type: 'auth', key: '' }, 4401],
+    [{ type: 'auth', key: KEY.slice(0, -1) }, 4401],
+    [{ type: 'auth', key: `${KEY}x` }, 4401],
+    [{ type: 'auth' }, 4400],
+    [{ type: 'auth', key: 1 }, 4400],
+    [{ type: 'auth', key: [KEY] }, 4400],
+    [{ type: ['auth'], key: KEY }, 4400],
+    [{ type: 'auth', key: KEY, extra: 1 }, 4400],
   ];
-  for (const attempt of attempts) {
+  for (const [attempt, code] of attempts) {
     const client = await context.connect('/ws/broadcaster');
     client.send(attempt);
     client.send({ type: 'createRoom' });
-    assert.equal((await client.closed).code, 4401, JSON.stringify(attempt));
+    assert.equal((await client.closed).code, code, JSON.stringify(attempt));
     assert.equal(client.inbox.length, 0);
   }
   assert.equal(context.server.stats().rooms, 0);
+});
+
+test('認証の前後とも、バイナリと壊れた JSON は 4400 で切断する', async (t) => {
+  const context = await startServer(t);
+  for (const data of [Buffer.from(JSON.stringify({ type: 'auth', key: KEY })), 'not json']) {
+    for (const client of [await context.connect('/ws/broadcaster'), await context.broadcaster()]) {
+      client.socket.send(data);
+      assert.equal((await client.closed).code, 4400, String(data));
+    }
+  }
 });
 
 test('認証しない接続は5秒で切断する', async (t) => {
@@ -139,6 +153,69 @@ test('配信者の不正なメッセージは切断する', async (t) => {
     client.socket.send(data);
     assert.equal((await client.closed).code, 4400, data);
   }
+});
+
+test('type が文字列でないメッセージは、表示の状態を変えずに切断する', async (t) => {
+  const context = await startServer(t);
+  const { client, roomId } = await context.createRoom();
+  const viewer = await context.viewer(roomId);
+  client.send({ type: ['endRoom'] });
+  assert.equal((await client.closed).code, 4400);
+  await viewer.sync();
+  assert.equal(viewer.inbox.length, 0);
+  assert.equal((await context.viewer(roomId)).state.enabled, true);
+});
+
+test('認証の期限を過ぎていれば、タイマーより先に届いた認証も受け付けない', async (t) => {
+  const context = await startServer(t);
+  const client = await context.connect('/ws/broadcaster');
+  context.clock.stall(5000);
+  client.send({ type: 'auth', key: KEY });
+  assert.equal((await client.closed).code, 4408);
+  assert.equal(client.inbox.length, 0);
+});
+
+test('30分を過ぎていれば、タイマーより先に戻っても受け付けない', async (t) => {
+  const context = await startServer(t);
+  const { client, roomId } = await context.createRoom();
+  const viewer = await context.viewer(roomId);
+  await context.disconnect(client);
+  const back = await context.broadcaster();
+  context.clock.stall(30 * MINUTE);
+  back.send({ type: 'joinRoom', roomId });
+  assert.deepEqual(await back.next(), { type: 'error', code: 'room_not_found' });
+  assert.deepEqual(await viewer.next(), { type: 'roomClosed', reason: 'broadcaster_timeout' });
+});
+
+test('12時間を過ぎていれば、タイマーより先に届いた操作と接続を受け付けない', async (t) => {
+  const context = await startServer(t);
+  const operations = [
+    async ({ client }) => client.send({ type: 'setReactionsEnabled', enabled: false }),
+    async ({ client }) => client.send({ type: 'endRoom' }),
+    async ({ viewer }) => viewer.send({ type: 'reaction', counts: { heart: 1 } }),
+    async ({ roomId }) => {
+      const late = await context.connect(`/ws/rooms/${roomId}`, { origin: ORIGIN });
+      assert.equal((await late.closed).code, 4404);
+    },
+  ];
+  for (const operate of operations) {
+    const room = await context.createRoom();
+    room.viewer = await context.viewer(room.roomId);
+    context.clock.stall(12 * HOUR);
+    await operate(room);
+    assert.deepEqual(await room.client.next(), { type: 'roomClosed', reason: 'max_lifetime' });
+    assert.deepEqual(await room.viewer.next(), { type: 'roomClosed', reason: 'max_lifetime' });
+    assert.equal(context.server.stats().rooms, 0);
+  }
+});
+
+test('期限を過ぎた後に送信のタイマーが動いても、まとめた回数を送らない', async (t) => {
+  const context = await startServer(t);
+  const { client, roomId } = await context.createRoom();
+  await (await context.viewer(roomId)).react({ heart: 1 });
+  context.clock.stall(12 * HOUR);
+  context.clock.advance(0);
+  assert.deepEqual(await client.next(), { type: 'roomClosed', reason: 'max_lifetime' });
 });
 
 test('配信者が終了すると視聴者へ知らせて切断し、タイマーを残さない', async (t) => {

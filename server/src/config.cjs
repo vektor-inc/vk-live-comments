@@ -1,6 +1,8 @@
+const { MAX_PAYLOAD_BYTES } = require('./protocol.cjs');
+
 const DEFAULT_ORIGIN = 'https://live.vektor-inc.co.jp';
-// 認証メッセージが受信サイズの上限に収まる長さにする
-const MAX_KEY_LENGTH = 512;
+// 推測されにくいキーにするための下限
+const MIN_KEY_LENGTH = 32;
 
 /** 起動時の設定の誤り。メッセージには環境変数の値を含めない。 */
 class ConfigError extends Error {
@@ -22,8 +24,12 @@ function loadConfig(env) {
   if (!broadcasterKey.trim()) {
     throw new ConfigError('環境変数 BROADCASTER_KEY が未設定か空です。');
   }
-  if (broadcasterKey !== broadcasterKey.trim() || broadcasterKey.length > MAX_KEY_LENGTH) {
-    throw new ConfigError(`BROADCASTER_KEY は前後に空白の無い ${MAX_KEY_LENGTH} 文字以内にしてください。`);
+  if (broadcasterKey !== broadcasterKey.trim() || broadcasterKey.length < MIN_KEY_LENGTH) {
+    throw new ConfigError(`BROADCASTER_KEY は前後に空白の無い ${MIN_KEY_LENGTH} 文字以上にしてください。`);
+  }
+  // 認証メッセージ全体が受信サイズの上限を超えると、正しいキーでも認証できない
+  if (Buffer.byteLength(JSON.stringify({ type: 'auth', key: broadcasterKey })) > MAX_PAYLOAD_BYTES) {
+    throw new ConfigError(`BROADCASTER_KEY が長すぎます。認証メッセージ全体が ${MAX_PAYLOAD_BYTES} バイト以内になる長さにしてください。`);
   }
 
   // 待ち受け先

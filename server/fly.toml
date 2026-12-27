@@ -1,5 +1,5 @@
 # 配置の手順は README.md。秘密の値（BROADCASTER_KEY）はここに書かず、fly secrets で登録する。
-# ルームの状態はメモリだけに持つため、マシンは必ず1台で動かす（台数はこのファイルでは固定できない）。
+# ルームの状態はメモリだけに持つため、マシンは必ず1台で動かす。台数はこのファイルでは固定できないので、配置の前後に確かめる。
 app = "vk-live-comments-relay"
 primary_region = "nrt"
 kill_signal = "SIGTERM"
@@ -7,8 +7,8 @@ kill_timeout = 5
 
 [env]
   PORT = "8080"
-  # Fly.io の外で動かすときは false にする（接続元を偽装できるようになる）
-  TRUST_FLY_CLIENT_IP = "true"
+  # README.md の「接続元の確認」で OK が出たときだけ true にする
+  TRUST_FLY_CLIENT_IP = "false"
 
 [deploy]
   # 新旧2台を並走させないため、canary と bluegreen に変えないこと

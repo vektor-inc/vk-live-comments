@@ -38,8 +38,8 @@ test('1つの接続は5秒10回までで、超過分だけ捨てて切断しな�
 test('接続元が違っても、接続ごとの上限は数える', () => {
   const limiter = createRateLimiter(createFakeClock());
   const connection = { hits: [] };
-  assert.equal(limiter.take(connection, 'a', 10), 10);
-  assert.equal(limiter.take(connection, 'b', 1), 0);
+  assert.equal(limiter.take(connection, 'a', 10).count, 10);
+  assert.equal(limiter.take(connection, 'b', 1), null);
 });
 
 test('接続元ごとの上限は、同じ接続元の別の接続にもかかる', async (t) => {
@@ -142,6 +142,70 @@ test('オフの間に届いた分と、オフにした時点の未送信分は�
   assert.equal(await flushed(context, client), null);
   await viewer.react({ hundred: 1 });
   assert.deepEqual((await flushed(context, client)).counts, { hundred: 1 });
+});
+
+// 上限の10回を送り、まとめて送られる前に捨てさせる
+const discards = {
+  オフ: async ({ client, viewer }) => {
+    for (const enabled of [false, true]) {
+      client.send({ type: 'setReactionsEnabled', enabled });
+      await client.next();
+      await viewer.next();
+    }
+    return { broadcaster: client, viewer };
+  },
+  再接続: async ({ context, client, roomId, viewer }) => {
+    await context.disconnect(client);
+    const broadcaster = await context.broadcaster();
+    broadcaster.send({ type: 'joinRoom', roomId });
+    await broadcaster.next();
+    return { broadcaster, viewer };
+  },
+  置き換え: async ({ context, roomId, viewer }) => {
+    const broadcaster = await context.broadcaster();
+    broadcaster.send({ type: 'joinRoom', roomId });
+    await broadcaster.next();
+    return { broadcaster, viewer };
+  },
+  別のルームへ移動: async ({ context, client }) => {
+    client.send({ type: 'endRoom' });
+    await client.next();
+    client.send({ type: 'createRoom' });
+    const { roomId } = await client.next();
+    return { broadcaster: client, viewer: await context.viewer(roomId) };
+  },
+};
+
+for (const [name, discard] of Object.entries(discards)) {
+  test(`未送信のまま捨てた分は、接続と接続元の連打制限に数えない（${name}）`, async (t) => {
+    const context = await startServer(t);
+    const { client, roomId } = await context.createRoom();
+    const viewer = await context.viewer(roomId);
+    await viewer.react({ heart: 10 });
+    const next = await discard({ context, client, roomId, viewer });
+
+    await next.viewer.react({ clap: 10 });
+    assert.deepEqual((await flushed(context, next.broadcaster)).counts, { clap: 10 });
+    // 別の接続でも、接続元の数は10回に達している
+    const other = await context.viewer(next.viewer.socket.url.split('/').pop());
+    await other.react({ hundred: 1 });
+    assert.equal(await flushed(context, next.broadcaster), null);
+  });
+}
+
+test('配信者へ送った分は、オフにしても連打制限に数えたままにする', async (t) => {
+  const context = await startServer(t);
+  const { client, roomId } = await context.createRoom();
+  const viewer = await context.viewer(roomId);
+  await viewer.react({ heart: 10 });
+  assert.deepEqual((await flushed(context, client)).counts, { heart: 10 });
+  for (const enabled of [false, true]) {
+    client.send({ type: 'setReactionsEnabled', enabled });
+    await client.next();
+    await viewer.next();
+  }
+  await viewer.react({ clap: 1 });
+  assert.equal(await flushed(context, client), null);
 });
 
 test('不正なメッセージを送った視聴者は切断し、配信者へ届けない', async (t) => {

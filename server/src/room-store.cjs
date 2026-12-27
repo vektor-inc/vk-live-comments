@@ -13,27 +13,49 @@ const CLOSE_GOING_AWAY = 1001;
  * ルームの状態と寿命をメモリで管理する。
  *
  * @param {Object} options
- * @param {Object} options.clock  now / setTimeout / clearTimeout を持つ時計。
+ * @param {Object} options.clock  now（単調増加）/ wallNow / setTimeout / clearTimeout を持つ時計。
  * @param {Object} options.logger 記録先。ルーム ID は渡さない。
  * @return {Object} ルームの操作。
  */
 function createRoomStore({ clock, logger }) {
   const rooms = new Map();
 
-  // 未送信のリアクションを捨てる
-  function discardPending(room) {
+  // まとめ中の状態を空にする
+  function resetPending(room) {
     clock.clearTimeout(room.flushTimer);
     room.flushTimer = null;
     room.pending = {};
+    room.reservations = [];
   }
 
-  // まとめた回数を配信者へ送る
-  function flush(room) {
-    const counts = room.pending;
-    discardPending(room);
-    if (room.broadcaster && Object.keys(counts).length) {
-      send(room.broadcaster, { type: 'reactions', counts });
+  // 未送信のリアクションを捨てて、連打制限の数からも外す
+  function discardPending(room) {
+    for (const hit of room.reservations) {
+      hit.count = 0;
     }
+    resetPending(room);
+  }
+
+  // まとめた回数を配信者へ送る。送れた分は連打制限に数えたままにする
+  function flush(room) {
+    if (expire(room)) {
+      return;
+    }
+    if (room.broadcaster && send(room.broadcaster, { type: 'reactions', counts: room.pending })) {
+      resetPending(room);
+    } else {
+      discardPending(room);
+    }
+  }
+
+  // 期限を過ぎていれば破棄する。タイマーが遅れても期限切れを受け付けない
+  function expire(room) {
+    const idle = room.idleDeadline ?? Infinity;
+    if (clock.now() < Math.min(room.lifetimeDeadline, idle)) {
+      return false;
+    }
+    destroy(room, idle < room.lifetimeDeadline ? 'broadcaster_timeout' : 'max_lifetime');
+    return true;
   }
 
   /**
@@ -80,10 +102,13 @@ function createRoomStore({ clock, logger }) {
         broadcaster: null,
         reactionsEnabled: true,
         pending: {},
+        reservations: [],
         flushTimer: null,
         idleTimer: null,
+        idleDeadline: null,
         lifetimeTimer: null,
-        expiresAt: clock.now() + MAX_LIFETIME_MS,
+        lifetimeDeadline: clock.now() + MAX_LIFETIME_MS,
+        expiresAt: clock.wallNow() + MAX_LIFETIME_MS,
       };
       room.lifetimeTimer = clock.setTimeout(() => destroy(room, 'max_lifetime'), MAX_LIFETIME_MS);
       rooms.set(room.id, room);
@@ -91,7 +116,16 @@ function createRoomStore({ clock, logger }) {
       return room;
     },
 
-    get: (roomId) => rooms.get(roomId),
+    /**
+     * 有効なルームを返す。期限を過ぎていれば破棄する。
+     *
+     * @param {string} roomId ルーム ID。
+     * @return {Object|undefined} ルーム。
+     */
+    get(roomId) {
+      const room = rooms.get(roomId);
+      return room && !expire(room) ? room : undefined;
+    },
 
     /**
      * 配信者の接続をルームへ結び付ける。
@@ -108,6 +142,7 @@ function createRoomStore({ clock, logger }) {
       }
       clock.clearTimeout(room.idleTimer);
       room.idleTimer = null;
+      room.idleDeadline = null;
       room.broadcaster = socket;
       socket.room = room;
       return previous;
@@ -121,6 +156,7 @@ function createRoomStore({ clock, logger }) {
       room.broadcaster = null;
       socket.room = null;
       discardPending(room);
+      room.idleDeadline = clock.now() + BROADCASTER_TIMEOUT_MS;
       room.idleTimer = clock.setTimeout(() => destroy(room, 'broadcaster_timeout'), BROADCASTER_TIMEOUT_MS);
     },
 
@@ -142,12 +178,12 @@ function createRoomStore({ clock, logger }) {
     /**
      * 受け付けたリアクションを、次の送信分に足す。
      *
-     * @param {Object} room     対象のルーム。
-     * @param {Object} counts   種類ごとの回数。
-     * @param {number} accepted 足してよい合計回数。超えた分は捨てる。
+     * @param {Object} room   対象のルーム。
+     * @param {Object} counts 種類ごとの回数。
+     * @param {Object} hit    連打制限の記録。count を超えた分は捨てる。
      */
-    addReactions(room, counts, accepted) {
-      let rest = accepted;
+    addReactions(room, counts, hit) {
+      let rest = hit.count;
       for (const name of REACTIONS) {
         const count = Math.min(rest, Object.hasOwn(counts, name) ? counts[name] : 0);
         if (count > 0) {
@@ -155,7 +191,8 @@ function createRoomStore({ clock, logger }) {
           rest -= count;
         }
       }
-      if (accepted > 0 && room.flushTimer === null) {
+      room.reservations.push(hit);
+      if (room.flushTimer === null) {
         room.flushTimer = clock.setTimeout(() => flush(room), FLUSH_INTERVAL_MS);
       }
     },

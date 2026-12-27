@@ -1,10 +1,11 @@
+const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { WebSocket } = require('ws');
 const { createRelayServer } = require('../src/server.cjs');
 
 const ORIGIN = 'https://live.vektor-inc.co.jp';
 // ほかの文字列と偶然一致しない、テスト専用のキー
-const KEY = 'test-broadcaster-key-7f3a9c';
+const KEY = 'test-broadcaster-key-7f3a9c-0123456789';
 
 /**
  * advance() で進める時計。期限の来たタイマーを期限順に実行する。
@@ -15,6 +16,11 @@ function createFakeClock() {
   const timers = new Map();
   return {
     now: () => time,
+    wallNow: () => time,
+    // タイマーを実行せずに時刻だけを進める（混雑でタイマーが遅れた状況）
+    stall(ms) {
+      time += ms;
+    },
     setTimeout(callback, ms) {
       sequence += 1;
       timers.set(sequence, { at: time + ms, callback });
@@ -30,7 +36,7 @@ function createFakeClock() {
           break;
         }
         timers.delete(next[0]);
-        time = next[1].at;
+        time = Math.max(time, next[1].at);
         next[1].callback();
       }
       time = end;
@@ -98,14 +104,15 @@ async function until(condition) {
  *
  * @param {Object} t        node:test のテストコンテキスト。
  * @param {Object} [config] 上書きする設定。
+ * @param {Object} [limits] 上書きする上限。
  */
-async function startServer(t, config = {}) {
+async function startServer(t, config = {}, limits = {}) {
   const clock = createFakeClock();
   const logs = [];
   const logger = { info: (line) => logs.push(line), error: (line) => logs.push(line) };
   const server = createRelayServer({
     broadcasterKey: KEY, port: 0, host: '127.0.0.1', allowedOrigin: ORIGIN, trustFlyClientIp: false, ...config,
-  }, { clock, logger });
+  }, { clock, logger, limits });
   const { port } = await server.listen();
   const clients = [];
   t.after(async () => {
@@ -123,8 +130,8 @@ async function startServer(t, config = {}) {
 
   async function broadcaster() {
     const client = await connect('/ws/broadcaster');
-    client.send({ type: 'auth', key: KEY });
-    await client.next();
+    client.send({ type: 'auth', key: config.broadcasterKey || KEY });
+    assert.deepEqual(await client.next(), { type: 'authenticated' });
     return client;
   }
 
@@ -172,4 +179,11 @@ async function flushed(context, broadcaster) {
   return broadcaster.inbox.shift() || null;
 }
 
-module.exports = { KEY, ORIGIN, createClient, createFakeClock, flushed, startServer, until };
+/** 接続を断られた HTTP の状態コードを返す。 */
+async function rejectedStatus(url, options) {
+  const socket = new WebSocket(url, options);
+  const [, response] = await once(socket, 'unexpected-response');
+  return response.statusCode;
+}
+
+module.exports = { KEY, ORIGIN, createClient, createFakeClock, flushed, rejectedStatus, startServer, until };
