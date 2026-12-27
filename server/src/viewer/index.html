@@ -6,6 +6,7 @@
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="light dark">
   <title>ライブ配信</title>
+  <script src="/assets/guard.js"></script>
   <link rel="stylesheet" href="/assets/viewer.css">
   <script src="/assets/connection.js" defer></script>
   <script src="/assets/sender.js" defer></script>
@@ -15,6 +16,10 @@
   <script src="/assets/main.js" defer></script>
 </head>
 <body>
+  <div class="load-error" id="load-error" role="alert" hidden>
+    <p>ページを読み込めませんでした。</p>
+    <p><a href="">読み込み直す</a></p>
+  </div>
   <main class="app" id="app">
     <header class="head"><h1>ライブ配信</h1></header>
     <div class="video" id="video"><p class="video-note" id="video-note"></p></div>

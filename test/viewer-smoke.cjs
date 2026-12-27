@@ -122,7 +122,7 @@ async function createBroadcaster(port) {
     const regions = await page.locator('[role="status"], [role="alert"], [aria-live]').evaluateAll(list => list.map(el => ({
       id: el.id, mixed: el.querySelectorAll('button, [role="status"], [role="alert"], [aria-live]').length,
     })));
-    assert.deepEqual(regions, ['band-text', 'band-announce', 'chat-empty', 'chat-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
+    assert.deepEqual(regions, ['load-error', 'band-text', 'band-announce', 'chat-empty', 'chat-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
     assert.equal(await page.locator('#retry').evaluate(el => el.closest('[role="status"], [role="alert"], [aria-live]')), null);
 
     // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
@@ -441,6 +441,39 @@ async function createBroadcaster(port) {
     await mocked.getByRole('button', { name: 'ページを再読み込み' }).click();
     await mocked.waitForFunction(() => window.beforeReload === undefined);
     await until(() => sockets === attempts + 2);
+
+    // ページと資産の版が合わない場合（配備の切り替え中に開いた場合）。スクリプトの失敗は、この中だけで起きる
+    for (const kind of ['old-page', 'missing-module']) {
+      const stale = await browser.newContext({ viewport: PHONE });
+      await stale.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await stale.newPage();
+      const blocked = [];
+      view.on('console', message => { if (/Content Security Policy/i.test(message.text())) blocked.push(message.text()); });
+      let documents = 0;
+      view.on('request', request => { if (request.resourceType() === 'document' && /\/r\//.test(request.url())) documents += 1; });
+      // 最初に開いたページの資産は、配備が切り替わって無くなった扱いにする。ページ本体は差し替えない
+      // （差し替えると、Chromium がローカル宛ての WebSocket を止める）
+      if (kind === 'old-page') {
+        await view.route(/\/assets\/[0-9a-f]{16}\//, route => (documents === 1 ? route.fulfill({ status: 404, body: '' }) : route.continue()));
+      }
+      // 入口のスクリプトは読めて、途中の1つだけが無い
+      if (kind === 'missing-module') await view.route('**/assets/*/view.js', route => route.fulfill({ status: 404, body: '' }));
+      const room = await (await createBroadcaster(port)).room({ type: 'createRoom' });
+      await view.goto(`${origin}/r/${room.roomId}`);
+      if (kind === 'old-page') {
+        await pill(view, '接続中');
+        assert.equal(await view.locator('#load-error').isHidden(), true);
+      } else {
+        await view.locator('#load-error').waitFor({ state: 'visible' });
+        assert.equal(await view.locator('#app').isHidden(), true);
+        await shot(view, 'phone-load-error');
+      }
+      await wait(1000);
+      // 読み込み直すのは一度だけ
+      assert.equal(documents, 2, kind);
+      assert.deepEqual(blocked, []);
+      await stale.close();
+    }
 
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

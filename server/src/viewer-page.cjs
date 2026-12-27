@@ -63,9 +63,12 @@ function createViewerPage(allowedOrigin) {
   for (const [file, body] of files) digest.update(`${file}\0${body.length}\0`).update(body);
   const prefix = `/assets/${digest.digest('hex').slice(0, 16)}/`;
 
-  const html = read('index.html').toString('utf8').replaceAll('"/assets/', `"${prefix}`);
+  // 版の合わない資産を読もうとしたページを扱うスクリプトだけは、版の無い固定の URL にする
+  const guard = '/assets/guard.js';
+  const html = read('index.html').toString('utf8').replaceAll('"/assets/', `"${prefix}`).replace(`"${prefix}guard.js"`, `"${guard}"`);
   const page = load(Buffer.from(html), 'index.html', 'no-store');
   const assets = new Map(files.map(([file, body]) => [`${prefix}${file}`, load(body, file, 'public, max-age=300')]));
+  assets.set(guard, load(read('guard.js'), 'guard.js', 'no-store'));
 
   return {
     handle(request, response) {

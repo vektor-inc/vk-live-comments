@@ -593,6 +593,12 @@ h2 {
   }
 }
 
+/* 読み込みに失敗した場合の案内 */
+.load-error {
+  padding: 48px 16px;
+  text-align: center;
+}
+
 /* 詳細度が同じ display の指定より後に置くこと */
 [hidden] {
   display: none;

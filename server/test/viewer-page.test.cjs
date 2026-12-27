@@ -67,6 +67,8 @@ test('視聴者ページの応答ヘッダーは、必要な資産と接続だ�
   ]);
 });
 
+const GUARD = '/assets/guard.js';
+
 test('ページが参照する資産をすべて返し、インラインのスクリプトとスタイルは使わない', async (t) => {
   const context = await startServer(t);
   const { body } = await get(context.base, `/r/${ROOM}`);
@@ -76,7 +78,8 @@ test('ページが参照する資産をすべて返し、インラインのス�
   for (const url of urls) {
     const asset = await get(context.base, url);
     assert.equal(asset.status, 200, url);
-    assert.equal(asset.headers['cache-control'], 'public, max-age=300', url);
+    // 版の合わない場合を扱うスクリプトは、ブラウザに残さない
+    assert.equal(asset.headers['cache-control'], url === GUARD ? 'no-store' : 'public, max-age=300', url);
     assert.equal(asset.headers['x-content-type-options'], 'nosniff', url);
     assert.match(asset.headers['content-type'], /^(text\/css|text\/javascript|image\/svg\+xml)/, url);
   }
@@ -85,7 +88,11 @@ test('ページが参照する資産をすべて返し、インラインのス�
 test('資産の URL には内容から作る版が入り、版の無い URL は返さない', async (t) => {
   const context = await startServer(t);
   const { body } = await get(context.base, `/r/${ROOM}`);
-  const urls = [...body.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);
+  const all = [...body.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);
+  // 版の合わない場合を扱うスクリプトは、前の版のページからも読める固定の URL で、ほかの資産より先に読む
+  assert.equal(all[0], GUARD);
+  assert.match(body, /<script src="\/assets\/guard\.js"><\/script>/);
+  const urls = all.slice(1);
   const versions = new Set(urls.map((url) => url.split('/')[2]));
   assert.equal(versions.size, 1);
   const [version] = versions;
