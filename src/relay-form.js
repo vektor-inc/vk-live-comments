@@ -13,28 +13,21 @@ window.relayForm = {
    * パスなどの余分な部分や、スキームの違いがあっても、ホストとポートが読めれば接続先にする。
    *
    * @param {string} text URL の入力。
-   * @param {boolean} [attempted] この URL で接続を試す場合は true。打ちかけと区別できない語も接続先として読む。
-   * @return {string} 接続先（https と wss などは 'https:'、ws は 'ws:' とホストとポート）。何かに向けているが
-   *   接続先を決められなければ '?'（どの接続先とも別に扱う）。空や、ホストがまだ無い書きかけは ''。
+   * @return {string} 接続先（https と wss などは 'https:'、ws は 'ws:' とホストとポート）。接続先がまだ無い入力
+   *   （空か、https:// などの先頭からの一部）は ''。それ以外で接続先を決められなければ '?'（どの接続先とも別に扱う）。
    */
-  destination(text, attempted = false) {
-    const value = text.normalize('NFKC').trim();
+  destination(text) {
+    // 全角の英数字と記号だけを半角にする。ほかの文字まで正規化すると、接続に使うホスト名と読み方がずれる
+    const value = text.replace(/[\uff01-\uff5e]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).trim();
+    // '' にするのはこの形だけ。ほかは必ず接続先か '?' を返す（'' の入力で入れたキーは、接続先に結び付かない）
+    if (['https://', 'wss://', 'ws://', 'http://'].some(opening => opening.startsWith(value.toLowerCase()))) return '';
     const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(value) || /^(https?|wss?):/i.exec(value);
     const rest = value.slice(scheme ? scheme[0].length : 0).replace(/^[\/\\]+/, '');
     const [authority] = rest.split(/[\/\\?#]/, 1);
-    if (!authority) return '';
-    // ユーザー情報がある形と、スキームの区切りを誤った形は、どのホストに向けたのか決められない
-    if (authority.includes('@') || (!scheme && /^[^\/\\?#.\[\]]+[\/\\]{2}[^\/\\]/.test(rest))) return '?';
+    // ホストが無い形、ユーザー情報がある形、スキームの区切りを誤った形は、どのホストに向けたのか決められない
+    if (!authority || authority.includes('@') || (!scheme && /^(?:(?:https?|wss?)[\/\\]|[^\/\\?#.\[\]]+[\/\\]{2}[^\/\\])/i.test(rest))) return '?';
     const protocol = scheme?.[1].toLowerCase() === 'ws' ? 'ws:' : 'https:';
-    let url;
-    try { url = new URL(`${protocol}//${authority}`); }
-    catch {
-      // 閉じていない IPv6 は、打っている途中として扱う
-      return authority.startsWith('[') && !authority.includes(']') && !attempted ? '' : '?';
-    }
-    // スキームも点もポートも無い語は、打っている途中と区別できない
-    const complete = scheme || attempted || url.hostname.includes('.') || url.hostname.startsWith('[') || url.hostname === 'localhost' || /:\d+$/.test(authority);
-    return complete ? `${protocol}//${url.host}` : '';
+    try { return `${protocol}//${new URL(`${protocol}//${authority}`).host}`; } catch { return '?'; }
   },
 
   create() {
@@ -48,14 +41,14 @@ window.relayForm = {
       const next = window.relayForm.destination(url);
       return Boolean(keyDestination && next && next !== keyDestination);
     };
-    const bind = (url, attempted) => { keyDestination = window.relayForm.destination(url, attempted) || keyDestination; };
+    const bind = url => { keyDestination = window.relayForm.destination(url) || keyDestination; };
 
     return {
       // 接続の要求を出してから、結果が返るまで
       get operating() { return operating; },
       // 接続キーの入力欄が変わった時
       keyEntered(url, key) {
-        if (key) bind(url, false);
+        if (key) bind(url);
         else keyDestination = '';
       },
       /**
@@ -75,7 +68,7 @@ window.relayForm = {
         return !key && moved(url);
       },
       start(url, key) {
-        if (key) bind(url, true);
+        if (key) bind(url);
         operating = true;
         return ++requestId;
       },
