@@ -520,7 +520,8 @@ async function createBroadcaster(port) {
       await view.route(missing, route => route.fulfill({ status: 404, body: '' }));
       const room = await (await createBroadcaster(port)).room({ type: 'createRoom' });
       await view.goto(`${origin}/r/${room.roomId}`);
-      const note = view.getByText('表示が変わらないときは、ページを読み込み直してください。');
+      const note = view.locator('#boot-note');
+      assert.equal(await note.textContent(), '表示が変わらないときは、ページを読み込み直してください。', label);
       if (label === 'スクリプトがどれも無い') assert.equal(await note.isVisible(), false, label);
       await note.waitFor({ state: 'visible', timeout: 10000 });
       await shot(view, label === '資産がどれも無い' ? 'phone-boot-note-unstyled' : 'phone-boot-note');

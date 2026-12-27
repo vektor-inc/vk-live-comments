@@ -57,7 +57,8 @@ p {
 .line span span,
 .band p span,
 .unavailable p span,
-.video-note span {
+.video-note span,
+.boot-note span {
   display: inline-block;
 }
 
