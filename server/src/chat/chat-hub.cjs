@@ -395,10 +395,10 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       entry.rooms.add(room);
       record(room, moderationOf(entry));
     }
-    // 破棄したルームの追加分は捨て、削除と追放は配信者へ送りきる
+    // 破棄したルームの追加分は捨て、削除と追放は、終了を知らせる前に配信者と視聴者へ送る
     if (closed) {
       for (const socket of subscribers(room)) {
-        if (socket.isBroadcaster) outboxes.get(socket)?.close();
+        outboxes.get(socket)?.close();
         leave(socket);
       }
       return;

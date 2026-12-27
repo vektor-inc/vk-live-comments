@@ -61,13 +61,13 @@ function showReactions(counts) {
 }
 
 function state() {
-  return { outputMode, comments: commentList.comments, removedIds: commentList.removedIds, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error, saveError: relayConnection.saveError }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+  return { outputMode, comments: commentList.comments, removedKeys: commentList.removedKeys, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error, saveError: relayConnection.saveError }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {
   if (quitting) return;
   if (manager && !manager.isDestroyed()) manager.webContents.send('state', state());
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedIds: [...commentList.comments.filter(c => c.blocked).map(c => c.id), ...commentList.removedIds], entranceEffect, chatStream: streamState(), commentLayout, accentColor, reactions: reactionLane() });
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedComments: commentList.comments.filter(c => c.blocked), removedKeys: commentList.removedKeys, entranceEffect, chatStream: streamState(), commentLayout, accentColor, reactions: reactionLane() });
   clearTimeout(streamTimer);
   if (streamSettings.enabled && !streamSuppressed) {
     const now = Date.now();
@@ -83,13 +83,7 @@ function addComment(comment) {
 
 // 一覧から消した時点で、画面にも知らせる
 function removeComments(change) {
-  commentList.remove(change);
-  publish();
-}
-
-// 中継サーバーから受け取ったコメントのうち、削除と追放を確かめられなくなった分を外す
-function discardRelayComments(matches) {
-  commentList.discard(c => c.relayRoomId !== undefined && matches(c));
+  commentList.apply(change);
   publish();
 }
 
@@ -109,12 +103,7 @@ const relay = new RelayClient({
   onStatus: status => { relayConnection.statusChanged(status.phase); directChat.sync(); publish(); },
   onReactions: showReactions,
   onChat: comments => comments.forEach(addComment),
-  onChatRemove: change => {
-    if (change.scope) discardRelayComments(c => c.relayRoomId === change.roomId);
-    else if (change.all) discardRelayComments(c => c.videoId === change.videoId);
-    else removeComments(change);
-  },
-  onRoomLost: roomId => discardRelayComments(c => c.relayRoomId === roomId),
+  onChatRemove: removeComments,
   // 監視を始める前は確かめられないため、つながっているとは扱わない
   checkOnline: () => interruptions?.check() === true,
   reactionsEnabled,

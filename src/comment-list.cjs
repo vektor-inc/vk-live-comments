@@ -6,8 +6,9 @@ const MAX_BANNED = 200;
 const RECENT_REMOVED = 100;
 
 const youtubeId = id => `youtube:${id}`;
-// 削除と追放は、動画と組で持つ
-const inVideo = (videoId, value) => `${videoId}\n${value}`;
+// 削除と追放は、動画と組で持つ。画面側（comment-transition.js）の commentKey と同じ形にする
+const inVideo = (videoId, value) => `${videoId || ''}\n${value}`;
+const commentKey = ({ videoId, id }) => inVideo(videoId, id);
 
 class CommentList {
   /**
@@ -19,17 +20,18 @@ class CommentList {
     Object.assign(this, { playback, now });
     this.comments = [];
     this.order = 0;
-    // 削除と追放の記録。取得元を切り替えても、後から出さない。removed の値はコメントの ID
-    this.removed = new Map();
+    // 削除と追放の記録。取得元を切り替えても、後から出さない。removed は動画とコメント ID の組
+    this.removed = new Set();
     this.banned = new Map();
   }
 
-  get removedIds() {
-    return [...this.removed.values()].slice(-RECENT_REMOVED);
+  // 画面が即座に消すコメント（動画とコメント ID の組）
+  get removedKeys() {
+    return [...this.removed].slice(-RECENT_REMOVED);
   }
 
   isRemoved({ id, videoId, authorKey, timestamp }) {
-    return this.removed.has(inVideo(videoId, id)) || Date.parse(timestamp) <= this.banned.get(inVideo(videoId, authorKey));
+    return this.removed.has(commentKey({ videoId, id })) || Date.parse(timestamp) <= this.banned.get(inVideo(videoId, authorKey));
   }
 
   add(comment) {
@@ -44,6 +46,18 @@ class CommentList {
   }
 
   /**
+   * 削除の通知を反映する。
+   *
+   * @param {Object} change { videoId, ids, authors, all } か { scope: 'room', videoIds }。
+   *   all と scope は個別に消せないため、取得元を問わず、その動画のコメントを外す。
+   */
+  apply(change) {
+    if (change.scope === 'room') this.discard(c => change.videoIds.includes(c.videoId));
+    else if (change.all) this.discard(c => c.videoId === change.videoId);
+    else this.remove(change);
+  }
+
+  /**
    * 削除されたコメントと、追放された投稿者のコメントを消す。
    *
    * @param {Object} change
@@ -53,24 +67,24 @@ class CommentList {
    */
   remove({ videoId, ids = [], authors = [] }) {
     if (!videoId) return;
-    for (const id of ids) this.removed.set(inVideo(videoId, youtubeId(id)), youtubeId(id));
+    for (const id of ids) this.removed.add(inVideo(videoId, youtubeId(id)));
     for (const { by, before } of authors) {
       if (!by) continue;
       const key = inVideo(videoId, by);
       this.banned.set(key, Math.max(before, this.banned.get(key) ?? 0));
     }
-    // 追放で消すコメントも、消した ID として覚える。画面が即座に消せるように、直近の削除にする
+    // 追放で消すコメントも、消した記録に入れる。画面が即座に消せるように、直近の削除にする
     const shown = this.playback.selected;
     const gone = this.drop(c => this.isRemoved(c));
-    for (const id of gone) this.removed.set(inVideo(videoId, id), id);
+    for (const comment of gone) this.removed.add(commentKey(comment));
     // 表示中だったコメントは、画面が即座に消せるように、直近の削除に入れ直す
-    if (gone.has(shown?.id) && !this.removedIds.includes(shown.id)) {
-      this.removed.delete(inVideo(videoId, shown.id));
-      this.removed.set(inVideo(videoId, shown.id), shown.id);
+    if (gone.includes(shown) && !this.removedKeys.includes(commentKey(shown))) {
+      this.removed.delete(commentKey(shown));
+      this.removed.add(commentKey(shown));
     }
-    while (this.removed.size > MAX_REMOVED) this.removed.delete(this.removed.keys().next().value);
+    while (this.removed.size > MAX_REMOVED) this.removed.delete(this.removed.values().next().value);
     while (this.banned.size > MAX_BANNED) this.banned.delete(this.banned.keys().next().value);
-    if (gone.size) this.playback.remove(gone);
+    if (gone.length) this.playback.remove(new Set(gone.map(c => c.id)));
   }
 
   /**
@@ -80,16 +94,16 @@ class CommentList {
    */
   discard(matches) {
     const gone = this.drop(matches);
-    if (gone.size) this.playback.remove(gone);
+    if (gone.length) this.playback.remove(new Set(gone.map(c => c.id)));
   }
 
-  // 一覧から外して、外した ID を返す。固定表示は、件数の上限で一覧から外れた後も対象にする
+  // 一覧から外して、外したコメントを返す。固定表示は、件数の上限で一覧から外れた後も対象にする
   drop(matches) {
     const { selected } = this.playback;
     const targets = selected && !this.comments.includes(selected) ? [selected, ...this.comments] : this.comments;
-    const gone = new Set(targets.filter(matches).map(c => c.id));
+    const gone = targets.filter(matches);
     // 一覧から外してから表示を更新する
-    this.comments = this.comments.filter(c => !gone.has(c.id));
+    this.comments = this.comments.filter(c => !gone.includes(c));
     return gone;
   }
 }

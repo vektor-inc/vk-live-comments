@@ -10,7 +10,34 @@
   const TICK_MS = 3000;
   // 時刻がこれ以上飛んだらスリープとみなす。裏のタブはタイマーが約1分間隔になるため、それより長くする
   const SLEEP_GAP_MS = 75000;
+  const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
   const CHAT_STATUSES = ['disabled', 'none', 'waiting', 'active', 'quota', 'error', 'unavailable', 'ended'];
+
+  // 一覧を捨てる変更
+  const CLEAR = () => ({ type: 'chat', reset: true, items: [] });
+
+  /**
+   * chatRemove を、一覧の変更にする。受け付ける形は docs/spec.md の「ライブチャット」。
+   *
+   * @param {Object} message chatRemove。
+   * @param {string} videoId 一覧に出している動画。
+   * @return {?Object} 一覧の変更。使わない通知は null。
+   */
+  function removal({ scope, videoId: target, ids, authors, all }, videoId) {
+    if (scope !== undefined) {
+      const alone = [target, ids, authors, all].every((value) => value === undefined);
+      return scope === 'room' && alone ? CLEAR() : null;
+    }
+    if (typeof target !== 'string' || !VIDEO_ID.test(target) || target !== videoId) return null;
+    if (!Array.isArray(ids) || !Array.isArray(authors) || !['undefined', 'boolean'].includes(typeof all)) return null;
+    // 個別に消せない場合は、一覧を捨てる
+    if (all) return CLEAR();
+    return {
+      type: 'chatRemove',
+      ids: ids.filter((id) => typeof id === 'string'),
+      authors: authors.filter((ban) => typeof ban?.by === 'string' && Number.isFinite(ban.before)),
+    };
+  }
 
   const isMessage = (item) => ['id', 'name', 'text', 'avatar', 'by'].every((key) => typeof item?.[key] === 'string')
     && Number.isFinite(item.at);
@@ -38,6 +65,8 @@
       this.enabled = false;
       // null は、まだ通知が届いていない
       this.videoId = null;
+      // 一覧に出している動画
+      this.chatVideoId = '';
       this.retries = 0;
       this.generation = 0;
       this.interruptions = 0;
@@ -149,10 +178,11 @@
       socket?.close(1000);
     }
 
-    // 再接続をやめる
-    end(phase) {
+    // 再接続をやめる。削除と追放をすべて受け取れた場合（roomClosed）のほかは、確かめられない一覧を残さない
+    end(phase, { complete = false } = {}) {
       this.stopped = true;
       this.discard();
+      if (!complete) this.onChat(CLEAR());
       this.update(phase);
     }
 
@@ -257,16 +287,14 @@
         this.chatStatus = message.status;
         this.update();
       } else if (message?.type === 'chat' && Array.isArray(message.items)) {
+        if (typeof message.videoId === 'string') this.chatVideoId = message.videoId;
         this.onChat({ type: 'chat', reset: message.reset === true, items: message.items.filter(isMessage) });
-      } else if (message?.type === 'chatRemove' && (message.all === true || message.scope === 'room')) {
-        // 個別に消せない場合は、一覧を捨てる
-        this.onChat({ type: 'chat', reset: true, items: [] });
-      } else if (message?.type === 'chatRemove' && Array.isArray(message.ids) && Array.isArray(message.authors)) {
-        const authors = message.authors.filter((ban) => typeof ban?.by === 'string' && Number.isFinite(ban.before));
-        this.onChat({ type: 'chatRemove', ids: message.ids.filter((id) => typeof id === 'string'), authors });
+      } else if (message?.type === 'chatRemove') {
+        const change = removal(message, this.chatVideoId);
+        if (change) this.onChat(change);
       } else if (message?.type === 'roomClosed') {
         this.closeReason = typeof message.reason === 'string' ? message.reason : '';
-        this.end('closed');
+        this.end('closed', { complete: true });
       }
     }
 

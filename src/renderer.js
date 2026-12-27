@@ -341,7 +341,7 @@ function render(state) {
   }
   $('count').textContent = state.comments.length;
   layoutEditor.setLayout(draftLayout || state.commentLayout);
-  previewTransition.update(previewComment(), [...state.comments.filter(c => c.blocked).map(c => c.id), ...state.removedIds ?? []], state.entranceEffect);
+  previewTransition.update(previewComment(), { blockedComments: state.comments.filter(c => c.blocked), removedKeys: state.removedKeys }, state.entranceEffect);
   applyPreviewLayout();
   $('edit-layout').setAttribute('aria-pressed', String(layoutDemo));
   $('edit-layout').textContent = layoutDemo ? '調整用サンプルを閉じる' : '位置・幅を調整';

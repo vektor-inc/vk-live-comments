@@ -186,8 +186,11 @@ function createOutbox(socket, clock) {
       return false;
     },
 
-    // ルームを終える前に、未送信の削除と追放を、間隔を空けずに送る
+    // ルームを終える前に、未送信の削除と追放を、間隔を空けずに送る。追加分は送らない。
+    // 送りきれない場合は send() が接続を打ち切るため、後に続く roomClosed も届かない
     close() {
+      // 視聴者に前の動画の一覧が残っている場合は、先に捨ててもらう
+      if (reset && !socket.isBroadcaster) send(socket, { type: 'chat', videoId, reset: true, items: [] });
       const changes = removals.changes();
       const frames = [];
       for (let frame = removals.next(MAX_FRAME_BYTES); frame; frame = removals.next(MAX_FRAME_BYTES)) frames.push(frame);

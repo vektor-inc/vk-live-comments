@@ -1,3 +1,6 @@
+// 同じコメントかは、動画とコメント ID の組で判定する
+const commentKey = comment => `${comment.videoId || ''}\n${comment.id}`;
+
 window.commentTransition = {
   create({ element, onContent }) {
     let displayed = null;
@@ -34,16 +37,17 @@ window.commentTransition = {
     function finish() {
       stopFade();
       show(null);
-      if (requested && !blocked.has(requested.id)) show(requested);
+      if (requested && !blocked.has(commentKey(requested))) show(requested);
     }
 
     return {
-      update(comment, blockedIds = [], effect = 'none') {
+      // blockedComments は「配信に出す」を外したコメント、removedKeys は削除されたコメントの動画と ID の組
+      update(comment, { blockedComments = [], removedKeys = [] } = {}, effect = 'none') {
         entranceEffect = effect;
-        blocked = new Set(blockedIds);
-        requested = comment && !blocked.has(comment.id) ? comment : null;
+        blocked = new Set([...blockedComments.map(commentKey), ...removedKeys]);
+        requested = comment && !blocked.has(commentKey(comment)) ? comment : null;
         // 配信停止は演出より優先し、フェード中でも直ちに画面から除去する。
-        if (displayed && blocked.has(displayed.id)) {
+        if (displayed && blocked.has(commentKey(displayed))) {
           finish();
           return;
         }

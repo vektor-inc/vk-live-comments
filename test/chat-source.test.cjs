@@ -12,6 +12,11 @@ const { YouTubeChat } = require('../src/youtube.cjs');
 const { DirectChat, RELAY_SOURCE } = require('../src/direct-chat.cjs');
 const { selectStreamComments } = require('../src/chat-stream.cjs');
 
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { CASES, CURRENT, OTHER: OTHER_CASE } = require('../server/test/chat-remove-cases.cjs');
+
 const AT = Date.parse('2026-01-01T00:00:00Z');
 const VIDEO = 'abcdefghijk';
 const comment = (id, { key = 'author', seconds = 0, videoId = VIDEO } = {}) => ({
@@ -38,7 +43,7 @@ test('削除されたコメントは、一覧・表示中・自動表示の待�
   assert.equal(playback.selected.id, 'youtube:c');
   assert.equal(playback.comments.has('youtube:b'), false);
   assert.deepEqual(stream(), ['youtube:c']);
-  assert.deepEqual(list.removedIds, ['youtube:a', 'youtube:b']);
+  assert.deepEqual(list.removedKeys, [`${VIDEO}\nyoutube:a`, `${VIDEO}\nyoutube:b`]);
   list.add(comment('a'));
   list.add(comment('b'));
   assert.deepEqual(ids(list), ['c']);
@@ -130,24 +135,60 @@ test('件数の上限で一覧から外れた固定表示のコメントも、�
 
     list.remove({ videoId: VIDEO, ...change });
     assert.equal(playback.selected, null);
-    assert.ok(list.removedIds.includes('youtube:old'));
+    assert.ok(list.removedKeys.includes(`${VIDEO}\nyoutube:old`));
     // 削除の記録が後から増えても、再び出さない
     list.add(comment('old', { key: 'bad' }));
     assert.equal(list.comments.some(c => c.id === 'youtube:old'), false);
   }
 });
 
-test('確かめられなくなった中継分は一覧と表示から外し、消した記録には残さない', () => {
+test('確かめられなくなったコメントは一覧と表示から外し、消した記録には残さない', () => {
   const { playback, list } = createList();
-  list.add({ ...comment('relay'), relayRoomId: 'room' });
-  list.add(comment('direct'));
+  list.add(comment('relay'));
+  list.add(comment('direct', { videoId: 'zyxwvutsrqp' }));
   assert.equal(playback.selected.id, 'youtube:relay');
-  list.discard(c => c.relayRoomId === 'room');
+  list.apply({ scope: 'room', videoIds: [VIDEO] });
   assert.deepEqual(ids(list), ['direct']);
   assert.notEqual(playback.selected?.id, 'youtube:relay');
-  assert.deepEqual(list.removedIds, []);
-  list.add({ ...comment('relay'), relayRoomId: 'next' });
+  assert.deepEqual(list.removedKeys, []);
+  list.add(comment('relay'));
   assert.deepEqual(ids(list).sort(), ['direct', 'relay']);
+});
+
+test('別の動画に同じ ID のコメントがあっても、画面の削除は動画と ID の組で判定する', () => {
+  const OTHER = 'zyxwvutsrqp';
+  const { list } = createList();
+  list.add(comment('same', { videoId: OTHER }));
+  list.remove({ videoId: VIDEO, ids: ['same'] });
+
+  // 一覧・プレビュー・配信画面で使う消え方の判定
+  const window = { matchMedia: () => ({ matches: true }) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/comment-transition.js'), 'utf8'), { window });
+  let shown;
+  const transition = window.commentTransition.create({ element: {}, onContent: c => { shown = c?.videoId ?? null; } });
+  const show = (videoId, blockedComments = []) => {
+    transition.update({ id: 'youtube:same', videoId }, { blockedComments, removedKeys: list.removedKeys });
+    return shown;
+  };
+  assert.equal(show(OTHER), OTHER);
+  assert.equal(show(VIDEO), null);
+  assert.equal(show(OTHER, [{ id: 'youtube:same', videoId: VIDEO }]), OTHER);
+  assert.equal(show(OTHER, [{ id: 'youtube:same', videoId: OTHER }]), null);
+});
+
+test('chatRemove は、決めた形だけを反映する', () => {
+  for (const { name, message, mac } of CASES) {
+    const { list } = createList();
+    const t = createRelay({ onChat: comments => comments.forEach(c => list.add(c)), onChatRemove: change => list.apply(change) });
+    t.socket.deliver({ type: 'authenticated', chat: true });
+    enterRoom(t.socket);
+    const relayed = { a: 'k', b: 'j' };
+    t.socket.deliver({ type: 'chat', videoId: CURRENT, items: Object.entries(relayed).map(([id, by]) => ({ id, name: id, text: id, by, at: AT })) });
+    list.add(comment('d', { key: 'j', videoId: CURRENT }));
+    list.add(comment('c', { key: 'k', videoId: OTHER_CASE }));
+    t.socket.deliver(message);
+    assert.deepEqual(ids(list).sort(), mac, name);
+  }
 });
 
 test('個別の削除は、指定した動画のコメントだけに適用する', () => {
@@ -171,7 +212,7 @@ test('動画 ID が無効な削除の通知は、アプリへ渡さない', () =
   for (const videoId of [undefined, '', 'short']) t.socket.deliver({ type: 'chatRemove', videoId, ids: ['a'], authors: [], all: true });
   assert.deepEqual(t.removed, []);
   t.socket.deliver({ type: 'chatRemove', scope: 'room' });
-  assert.deepEqual(t.removed, [{ scope: 'room', roomId: ROOM }]);
+  assert.deepEqual(t.removed, [{ scope: 'room', videoIds: [] }]);
 });
 
 test('直接取得と中継で同じ ID になり、二重に出ない', async () => {
@@ -246,7 +287,7 @@ test('投稿者の目印は中継サーバーと同じで、チャンネル ID �
 const ROOM = 'abcdefghijklmnopqrstuv';
 const enterRoom = socket => socket.deliver({ type: 'room', roomId: ROOM, viewerUrl: `https://relay.example.test/r/${ROOM}`, reactionsEnabled: true, videoId: VIDEO });
 
-function createRelay() {
+function createRelay(handlers = {}) {
   const sockets = [];
   class FakeSocket extends EventTarget {
     constructor() { super(); Object.assign(this, { readyState: 0, sent: [] }); sockets.push(this); }
@@ -260,14 +301,13 @@ function createRelay() {
   }
   const received = [];
   const removed = [];
-  const lost = [];
   const client = new RelayClient({
     WebSocketImpl: FakeSocket, clock: { now: () => 0, setTimeout: () => 1, clearTimeout() {} },
     onChat: comments => received.push(...comments), onChatRemove: change => removed.push(change),
-    onRoomLost: roomId => lost.push(roomId),
+    ...handlers,
   });
   client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
-  return { client, socket: sockets[0], sockets, received, removed, lost };
+  return { client, socket: sockets[0], sockets, received, removed };
 }
 
 test('チャットに対応した中継サーバーにだけ、受け取りを希望する（新旧の組み合わせ）', () => {
@@ -329,7 +369,6 @@ test('チャットの通知は、受け取りを希望した接続で、部屋�
   enterRoom(t.socket);
   chatMessages.forEach(m => t.socket.deliver(m));
   assert.deepEqual([t.received.length, t.removed.length, t.client.status.chatStatus], [1, 1, 'active']);
-  assert.equal(t.received[0].relayRoomId, ROOM);
 
   t.socket.deliver({ type: 'roomClosed', reason: 'ended' });
   // 終了前の取得の状態は残さない
@@ -343,17 +382,46 @@ test('チャットの通知は、受け取りを希望した接続で、部屋�
   assert.equal(t.client.status.chatStatus, null);
 });
 
-test('部屋へ戻れなかった場合は、その部屋の ID を知らせる', () => {
-  const t = createRelay();
-  t.socket.deliver({ type: 'authenticated', chat: true });
-  enterRoom(t.socket);
-  t.client.disconnect();
-  t.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
-  const next = t.sockets[1];
-  next.deliver({ type: 'authenticated', chat: true });
-  assert.deepEqual(t.lost, []);
-  next.deliver({ type: 'error', code: 'room_not_found' });
-  assert.deepEqual(t.lost, [ROOM]);
+test('削除と追放を受け取れなくなった部屋は、その部屋で受け取った動画を外すように知らせる', () => {
+  const ENDPOINT = { endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) };
+  const lost = [{ scope: 'room', videoIds: [VIDEO] }];
+  const close = (socket, code) => socket.dispatchEvent(Object.assign(new Event('close'), { code }));
+  const join = () => {
+    const t = createRelay();
+    t.socket.deliver({ type: 'authenticated', chat: true });
+    enterRoom(t.socket);
+    t.socket.deliver(chatMessages[0]);
+    return t;
+  };
+  const table = {
+    利用者の切断: t => t.client.disconnect(),
+    別の接続に置き換えられた: t => close(t.socket, 4409),
+    別の接続先への接続: t => t.client.connect({ ...ENDPOINT, endpoint: 'wss://other.example.test/ws/broadcaster' }),
+    切れた後の戻り先が無い: t => {
+      close(t.socket, 1006);
+      t.client.connect(ENDPOINT);
+      const next = t.sockets.at(-1);
+      next.deliver({ type: 'authenticated', chat: true });
+      assert.deepEqual(t.removed, []);
+      next.deliver({ type: 'error', code: 'room_not_found' });
+    },
+  };
+  for (const [name, lose] of Object.entries(table)) {
+    const t = join();
+    lose(t);
+    assert.deepEqual(t.removed, lost, name);
+  }
+
+  // 自動で接続し直している間は、戻って受け取り直せるため外さない
+  const kept = join();
+  close(kept.socket, 1006);
+  assert.deepEqual(kept.removed, []);
+  // roomClosed より前に、削除と追放はすべて届いている
+  const closed = join();
+  closed.socket.deliver({ type: 'roomClosed', reason: 'ended' });
+  close(closed.socket, 1006);
+  closed.client.disconnect();
+  assert.deepEqual(closed.removed, []);
 });
 
 function createDirect() {

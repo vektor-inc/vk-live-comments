@@ -42,21 +42,24 @@ function relayComments({ videoId, items }) {
 }
 
 /**
+ * 受け付ける形は docs/spec.md の「ライブチャット」。
+ *
  * @param {Object} message chatRemove。
- * @return {?Object} 消す対象。動画 ID が無効な通知は null。
- *                   { videoId, ids, authors, all }（all は、その動画の中継分すべて）か、{ scope: 'room' }（部屋で受け取った全部）。
+ * @return {?Object} 消す対象。使わない通知は null。
+ *                   { videoId, ids, authors, all }（all は、その動画のコメントすべて）か、{ scope: 'room' }（部屋で受け取った動画の全部）。
  */
 function relayRemovals({ scope, videoId, ids, authors, all }) {
-  if (scope === 'room') return { scope };
-  if (!validVideo(videoId)) return null;
+  if (scope !== undefined) {
+    const alone = [videoId, ids, authors, all].every(value => value === undefined);
+    return scope === 'room' && alone ? { scope } : null;
+  }
+  if (!validVideo(videoId) || !Array.isArray(ids) || !Array.isArray(authors) || !['undefined', 'boolean'].includes(typeof all)) return null;
   return {
     videoId,
-    ids: Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && MESSAGE_ID.test(id)) : [],
-    authors: Array.isArray(authors)
-      ? authors.filter(a => typeof a?.by === 'string' && AUTHOR_KEY.test(a.by) && Number.isFinite(a.before)).map(({ by, before }) => ({ by, before }))
-      : [],
+    ids: ids.filter(id => typeof id === 'string' && MESSAGE_ID.test(id)),
+    authors: authors.filter(a => typeof a?.by === 'string' && AUTHOR_KEY.test(a.by) && Number.isFinite(a.before)).map(({ by, before }) => ({ by, before })),
     all: all === true,
   };
 }
 
-module.exports = { STATUSES, avatarUrl, relayComments, relayRemovals };
+module.exports = { STATUSES, avatarUrl, relayComments, relayRemovals, validVideo };

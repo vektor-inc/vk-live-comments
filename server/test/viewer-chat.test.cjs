@@ -5,6 +5,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { createFakeClock } = require('./helpers.cjs');
+const { AT, CASES, CURRENT } = require('./chat-remove-cases.cjs');
 
 const window = {};
 for (const file of ['connection.js', 'view-state.js']) {
@@ -110,8 +111,8 @@ test('チャットの状態と一覧の変更を受け取り、形が違う項�
   t.socket.deliver({ type: 'chatStatus', status: 'waiting' });
   t.socket.deliver({ type: 'chatStatus', status: 'bogus' });
   assert.equal(t.connection.state.chatStatus, 'waiting');
-  t.socket.deliver({ type: 'chat', reset: true, items: [item, null, { ...item, id: 1 }, { ...item, at: 'x' }] });
-  t.socket.deliver({ type: 'chatRemove', ids: ['a', 2], authors: [{ by: 'k', before: 1 }, { by: 1 }] });
+  t.socket.deliver({ type: 'chat', videoId: CURRENT, reset: true, items: [item, null, { ...item, id: 1 }, { ...item, at: 'x' }] });
+  t.socket.deliver({ type: 'chatRemove', videoId: CURRENT, ids: ['a', 2], authors: [{ by: 'k', before: 1 }, { by: 1 }] });
   t.socket.deliver({ type: 'chat', items: 'x' });
   assert.deepEqual(JSON.parse(JSON.stringify(t.changes)), [
     { type: 'chat', reset: true, items: [item] },
@@ -127,4 +128,38 @@ test('閉じた理由を、通知と切断の理由から覚える', () => {
   const closed = connect();
   closed.socket.dispatchEvent(Object.assign(new Event('close'), { code: 4000, reason: 'max_lifetime' }));
   assert.equal(closed.connection.state.closeReason, 'max_lifetime');
+});
+
+test('chatRemove は、決めた形で表示中の動画の分だけを反映する', () => {
+  for (const { name, message, viewer } of CASES) {
+    const t = connect();
+    const items = [['a', 'k'], ['b', 'j']].map(([id, by]) => ({ id, name: id, text: id, avatar: '', by, at: AT }));
+    t.socket.deliver({ type: 'chat', videoId: CURRENT, reset: true, items });
+    t.socket.deliver(message);
+    // chat-list.js と同じ意味で、一覧の変更を反映する
+    let list = [];
+    for (const change of t.changes) {
+      if (change.type === 'chat') list = [...(change.reset ? [] : list), ...change.items];
+      else list = list.filter((item) => !change.ids.includes(item.id) && !change.authors.some((ban) => ban.by === item.by && item.at <= ban.before));
+    }
+    assert.deepEqual(list.map((item) => item.id), viewer, name);
+  }
+});
+
+test('削除と追放をすべて受け取れた場合（roomClosed）のほかは、受け取りをやめる時に一覧を捨てる', () => {
+  const drop = (code) => (t) => t.socket.dispatchEvent(Object.assign(new Event('close'), { code }));
+  const notify = (t) => t.socket.deliver({ type: 'roomClosed', reason: 'ended' });
+  const table = {
+    'roomClosed の後の切断': [[notify, drop(4000)], false],
+    'roomClosed が届かない終了': [[drop(4000)], true],
+    '接続し直した先にルームが無い': [[drop(4404)], true],
+    取り決めの不一致: [[drop(4400)], true],
+    自動の再接続を待つ間: [[drop(1006)], false],
+  };
+  for (const [name, [steps, cleared]] of Object.entries(table)) {
+    const t = connect();
+    t.socket.deliver({ type: 'reactionsEnabled', enabled: true });
+    for (const step of steps) step(t);
+    assert.deepEqual(JSON.parse(JSON.stringify(t.changes)), cleared ? [{ type: 'chat', reset: true, items: [] }] : [], name);
+  }
 });

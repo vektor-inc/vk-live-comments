@@ -1,7 +1,7 @@
 // YouTube のチャットの取得と配信。YouTube への通信は偽物に差し替える
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { KEY, startServer } = require('./helpers.cjs');
+const { KEY, ORIGIN, startServer } = require('./helpers.cjs');
 const { loadConfig } = require('../src/config.cjs');
 const { MAX_FRAME_BYTES } = require('../src/chat/chat-outbox.cjs');
 const { parseItems } = require('../src/chat/chat-items.cjs');
@@ -10,7 +10,7 @@ const { classify } = require('../src/chat/youtube-api.cjs');
 // 削除が Mac アプリの一覧に反映されることは、アプリ側の実装で確かめる
 const { CommentList } = require('../../src/comment-list.cjs');
 const { CommentPlayback } = require('../../src/comment-playback.cjs');
-const { relayComments, relayRemovals } = require('../../src/relay-chat.cjs');
+const { RelayClient } = require('../../src/relay-client.cjs');
 
 const API_KEY = 'dummy-youtube-api-key-for-test-0001';
 const VIDEO = 'dQw4w9WgXcQ';
@@ -433,31 +433,30 @@ async function firstFetch(context) {
 const fillers = (count) => Array.from({ length: count }, (_, i) => deleted(`${'x'.repeat(100)}${i}`));
 const removedIds = (messages, videoId) => messages.filter((m) => m.type === 'chatRemove' && m.videoId === videoId).flatMap((m) => m.ids);
 
-// Mac アプリの受け取り。部屋に入っている間の通知だけを反映する（relay-client.cjs と main.cjs）
+// Mac アプリの受け取り。サーバーから届いた通知を、本物の RelayClient と一覧に渡す
 function createMac() {
   const playback = new CommentPlayback({ onChange() {}, schedule: () => 1, cancel() {}, delaySeconds: 0 });
   const list = new CommentList({ playback });
-  let roomId = null;
-  const discard = (matches) => list.discard((c) => c.relayRoomId !== undefined && matches(c));
+  let socket;
+  class FakeSocket extends EventTarget {
+    constructor() { super(); this.readyState = 1; socket = this; }
+    send() {}
+    close() {}
+    terminate() {}
+  }
+  const client = new RelayClient({
+    WebSocketImpl: FakeSocket, clock: { now: () => 0, setTimeout: () => 1, clearTimeout() {} },
+    onChat: (comments) => comments.forEach((c) => list.add(c)), onChatRemove: (change) => list.apply(change),
+  });
+  const receive = (messages) => {
+    for (const message of messages) socket.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(message) }));
+  };
+  client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: KEY });
+  receive([{ type: 'authenticated', chat: true }]);
   return {
     add: (comment) => list.add(comment),
     ids: () => list.comments.map((c) => c.id.slice('youtube:'.length)).sort(),
-    roomLost: (id) => discard((c) => c.relayRoomId === id),
-    receive(messages) {
-      for (const message of messages) {
-        if (message.type === 'room') roomId = message.roomId;
-        else if (message.type === 'roomClosed') roomId = null;
-        else if (!roomId) continue;
-        else if (message.type === 'chat') relayComments(message).forEach((c) => list.add({ ...c, relayRoomId: roomId }));
-        else if (message.type === 'chatRemove') {
-          const change = relayRemovals(message);
-          if (!change) continue;
-          if (change.scope) discard((c) => c.relayRoomId === roomId);
-          else if (change.all) discard((c) => c.videoId === change.videoId);
-          else list.remove(change);
-        }
-      }
-    },
+    receive,
   };
 }
 
@@ -477,7 +476,7 @@ async function poll(context) {
 async function moderated(t) {
   const context = await setup(t, { video: '' });
   const mac = createMac();
-  mac.receive([{ type: 'room', roomId: context.roomId }]);
+  mac.receive([{ type: 'room', roomId: context.roomId, viewerUrl: `${ORIGIN}/r/${context.roomId}` }]);
   context.youtube.pages.push({ items: [text('keep'), text('gone'), text('ban', 'b', { channel: 'UC-banned' })] });
   context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
   await context.broadcaster.sync();
@@ -579,8 +578,11 @@ test('ルームを終えてすぐ次のルームを作っても、前のルー�
   }
 });
 
-test('保持できる量を超える動画は、その動画の中継分すべてを消すように伝える', async (t) => {
+test('保持できる量を超える動画は、取得元を問わず、その動画の全部を消すように伝える', async (t) => {
   const context = await moderated(t);
+  const direct = (id, videoId) => ({ id: `youtube:${id}`, videoId, authorKey: 'x', timestamp: at(1), text: id });
+  context.mac.add(direct('direct', VIDEO));
+  context.mac.add(direct('elsewhere', OTHER));
   for (let page = 0; page < 5; page += 1) {
     context.youtube.pages.push({ items: fillers(500).map((item, i) => deleted(`${page}-${i}-${'y'.repeat(20)}`)) });
     await context.advance(10 * SECOND);
@@ -591,8 +593,27 @@ test('保持できる量を超える動画は、その動画の中継分すべ�
   const received = take(client);
   assert.deepEqual(received.filter((m) => m.all), [{ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true }]);
   context.mac.receive(received);
-  // 中継分は一度消え、今の動画の直近の一覧が届き直す
-  assert.deepEqual(context.mac.ids(), ['keep']);
+  // 一度すべて消え、今の動画の直近の一覧が届き直す。別の動画のコメントは残る
+  assert.deepEqual(context.mac.ids(), ['elsewhere', 'keep']);
+});
+
+test('ルームを終える時は、未送信の削除と追放を、視聴者にも終了の知らせより先に送る', async (t) => {
+  const context = await setup(t);
+  context.youtube.pages.push({ items: [text('keep'), text('gone'), text('ban', 'b', { channel: 'UC-banned' })] });
+  await context.advance(SECOND);
+  const viewer = await context.viewer();
+  await context.advance(SECOND);
+  take(viewer);
+  // 削除と追放が、送信の期間に収まらない削除の後ろに並んだまま、ルームを終える
+  context.youtube.pages.push({ items: [...fillers(300), deleted('gone'), banned('UC-banned')] });
+  context.clock.advance(10 * SECOND);
+  for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  context.broadcaster.send({ type: 'endRoom' });
+  await viewer.closed;
+  const received = take(viewer);
+  assert.equal(received.at(-1).type, 'roomClosed');
+  assert.ok(removedIds(received, VIDEO).includes('gone'));
+  assert.ok(received.flatMap((m) => m.authors ?? []).some((ban) => ban.by === authorKey('UC-banned')));
 });
 
 test('履歴の送信が集中しても他のルームの配信は進み、待った視聴者にも履歴が届く', async (t) => {
