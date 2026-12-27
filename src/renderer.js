@@ -211,7 +211,7 @@ function renderRelayKey({ hasSavedKey, keyOrigin }) {
   $('relay-key-status').textContent = changed ? '再入力が必要' : hasSavedKey ? '保存済み' : '未保存';
 }
 
-function renderRelay({ phase, message, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin }) {
+function renderRelay({ phase, message, error, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin }) {
   const busy = ['connecting', 'reconnecting', 'connected'].includes(phase);
   // 入力中の URL は上書きせず、保存された値が変わったときだけ反映する
   if (url !== shownRelayUrl) { $('relay-url').value = url; shownRelayUrl = url; }
@@ -222,9 +222,10 @@ function renderRelay({ phase, message, url, viewerUrl, canCreateRoom, hasSavedKe
   renderRelayKey({ hasSavedKey, keyOrigin });
   $('relay-connect').textContent = phase === 'error' ? '再接続する' : '中継サーバーに接続';
   $('relay-connect').disabled = busy || relayOperation;
-  $('relay-disconnect').disabled = !busy;
-  $('relay-message').textContent = message;
-  $('relay-message').classList.toggle('error', phase === 'error');
+  // 保存したキーの読み出し中や保存中も、取り消せるようにする
+  $('relay-disconnect').disabled = !(busy || relayOperation);
+  $('relay-message').textContent = error || message;
+  $('relay-message').classList.toggle('error', Boolean(error) || phase === 'error');
   $('create-room').hidden = !canCreateRoom;
   $('viewer-url-block').hidden = !viewerUrl;
   if (viewerUrl !== shownViewerUrl) { $('viewer-url').value = viewerUrl; $('copy-status').textContent = ''; shownViewerUrl = viewerUrl; }
@@ -437,11 +438,10 @@ $('relay-form').addEventListener('submit', event => {
   perform(async () => {
     const options = { url: $('relay-url').value, key: $('relay-key').value };
     relayOperation = true;
-    $('relay-key').value = '';
     render(current);
     try {
-      const result = await api.connectRelay(options);
-      if (!result.ok) notice(result.error);
+      // 失敗の理由は状態として届く。入力は、保存まで終えた場合だけ消す
+      if ((await api.connectRelay(options)).ok) $('relay-key').value = '';
     } finally { relayOperation = false; render(current); }
   });
 });

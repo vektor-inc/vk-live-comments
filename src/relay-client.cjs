@@ -7,8 +7,6 @@ const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 const MAX_RETRY_DELAY_MS = 30000;
 const RETRY_LIMIT_MS = 30 * 60 * 1000;
 const STABLE_MS = 60000;
-// 2つの時計の差がこれ以上なら、間にスリープがあったとみなす
-const SLEEP_GAP_MS = 5000;
 const MAX_MESSAGE_LENGTH = 4096;
 const OPEN = 1;
 const PROBE_INTERVAL_MS = 30000;
@@ -16,6 +14,8 @@ const REPLY_TIMEOUT_MS = 10000;
 // 生存確認に使う、どの部屋でもない ID。部屋にいれば already_in_room、いなければ room_not_found が返るだけで何も変わらない
 const PROBE_MESSAGE = Object.freeze({ type: 'joinRoom', roomId: 'relay-alive-probe-0000' });
 const PROBE_ERRORS = ['already_in_room', 'room_not_found'];
+// 切断の応答を待つ時間。過ぎたら下位の接続を閉じる
+const CLOSE_TIMEOUT_MS = 3000;
 
 const INCOMPATIBLE = '中継サーバーに接続できませんでした。アプリと中継サーバーのバージョンを確認してください。';
 // 再接続しない切断コードと、表示する理由
@@ -49,8 +49,8 @@ function reactionCounts(counts) {
 class RelayClient {
   /**
    * @param {Object} options
-   * @param {Function} options.WebSocketImpl headers を指定できる WebSocket。
-   * @param {Object} options.clock now（スリープ中も進む経過時間）、awakeNow（スリープ中は止まる経過時間）、setTimeout、clearTimeout。
+   * @param {Function} options.WebSocketImpl ws の WebSocket。
+   * @param {Object} options.clock now（スリープ中も進み、時刻の変更に影響されない経過時間）、setTimeout、clearTimeout。
    * @param {Function} [options.random] 0 以上 1 未満の乱数。
    * @param {Function} [options.onStatus] 状態が変わったときに呼ぶ。
    * @param {Function} [options.onReactions] 種類ごとの回数を受け取る。
@@ -61,11 +61,20 @@ class RelayClient {
   constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
     Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
     this.generation = 0;
+    // 利用者の操作（接続・切断）ごとに進む番号。自動の再接続では進まない
+    this.session = 0;
     this.socket = null;
+    // 切断の応答を待っている接続
+    this.closing = null;
     this.endpoint = null;
     this.key = null;
     this.roomId = null;
-    this.suspended = false;
+    this.sleeping = false;
+    this.offline = false;
+    this.sleeps = 0;
+    this.interruptions = 0;
+    this.interrupted = null;
+    this.settleConnect = null;
     this.timers = {};
     this.resetRecord();
     this.resetSession();
@@ -101,9 +110,13 @@ class RelayClient {
     this.onStatus(this.status);
   }
 
+  // スリープ中に期限が来た場合は処理せず、復帰の処理に任せる
   setTimer(name, ms, action) {
     this.clearTimer(name);
-    this.timers[name] = this.clock.setTimeout(action, ms);
+    this.timers[name] = this.clock.setTimeout(() => {
+      if (this.sleeping) this.setTimer(name, ms, action);
+      else action();
+    }, ms);
   }
 
   clearTimer(name) {
@@ -112,29 +125,53 @@ class RelayClient {
   }
 
   // 今の接続と待機を捨てる。世代を進めるので、捨てた接続からの通知は無視される
-  discard() {
+  // graceful は利用者の切断など。切断を伝えてから閉じ、応答が無ければ通信部品が期限後に閉じる
+  discard({ graceful = false } = {}) {
     this.generation++;
     for (const name of Object.keys(this.timers)) this.clearTimer(name);
+    this.closing?.terminate();
+    this.closing = null;
     const socket = this.socket;
     this.socket = null;
-    try { socket?.close(1000); } catch { /* 閉じられない接続も、世代が違うので影響しない */ }
+    if (!socket) return;
+    if (graceful) {
+      this.closing = socket;
+      socket.close(1000);
+    } else socket.terminate();
   }
 
-  // 利用者の操作で始める接続。記録を消してすぐに接続する
+  // connect() を待っている呼び出し元へ、認証できたかを伝える
+  finishConnect(authenticated) {
+    this.settleConnect?.(authenticated);
+    this.settleConnect = null;
+  }
+
+  /**
+   * 利用者の操作で始める接続。記録を消してすぐに接続する。
+   *
+   * @param {{endpoint: string, key: string}} target 接続先と接続キー。
+   * @return {Promise<boolean>} この操作の接続（自動の再接続を含む）が認証できたら true。切断・中止・次の操作で false。
+   */
   connect({ endpoint, key }) {
+    this.finishConnect(false);
+    this.session++;
     this.discard();
     if (endpoint !== this.endpoint) this.roomId = null;
     this.endpoint = endpoint;
     this.key = key;
     this.resetRecord();
     this.resetSession();
+    const result = new Promise(resolve => { this.settleConnect = resolve; });
     this.update('connecting', '中継サーバーに接続しています…');
     this.open({ createRoom: true });
+    return result;
   }
 
   // 再接続をやめる。roomId は残すので、次の接続で同じ部屋へ戻れる
   stop(phase, message) {
-    this.discard();
+    this.finishConnect(false);
+    this.session++;
+    this.discard({ graceful: true });
     this.key = null;
     this.resetSession();
     this.update(phase, message);
@@ -150,13 +187,21 @@ class RelayClient {
     const current = () => generation === this.generation;
     let socket;
     try {
-      socket = new this.WebSocketImpl(this.endpoint, { headers: { Authorization: `Bearer ${this.key}` } });
+      socket = new this.WebSocketImpl(this.endpoint, {
+        headers: { Authorization: `Bearer ${this.key}` },
+        // 受信サイズは組み立てる段階で制限する
+        maxPayload: MAX_MESSAGE_LENGTH,
+        perMessageDeflate: false,
+        followRedirects: false,
+        closeTimeout: CLOSE_TIMEOUT_MS,
+      });
     } catch {
       // 例外の文には接続キーが入りうるため、使わない
       this.lost();
       return;
     }
     this.socket = socket;
+    this.attemptDeadline = this.clock.now() + CONNECT_TIMEOUT_MS;
     this.setTimer('attempt', CONNECT_TIMEOUT_MS, () => { if (current()) this.lost(); });
     socket.addEventListener('message', event => { if (current()) this.receive(event.data, createRoom); });
     socket.addEventListener('error', () => {});
@@ -198,23 +243,34 @@ class RelayClient {
     this.setTimer('retry', Math.round(base * (0.5 + this.random() * 0.5)), retry);
   }
 
-  suspend() {
-    this.suspended = true;
+  /**
+   * スリープやオフラインに入ったことを受け取る。
+   *
+   * @param {'sleeping'|'offline'} reason 中断の理由。
+   */
+  suspend(reason) {
+    this[reason] = true;
+    if (reason === 'sleeping') this.sleeps++;
+    this.interruptions++;
+    this.interrupted = this.session;
   }
 
-  // スリープやオフラインからの復帰。待たずに接続し直す
-  resume() {
-    this.suspended = false;
-    if (this.key) this.lost({ immediately: true });
+  // 両方の中断が解消したら一度だけ、中断した時の接続を待たずに接続し直す
+  resume(reason) {
+    if (!this[reason]) return;
+    this[reason] = false;
+    if (this.sleeping || this.offline) return;
+    // 中断の後に利用者が始めた接続は、そのままにする
+    const same = this.interrupted === this.session;
+    this.interrupted = null;
+    if (same && this.key) this.lost({ immediately: true });
   }
 
-  // 60秒続いたことを確かめてから、再試行の記録を消す
+  // 中断を挟まずに60秒続いたことを確かめてから、再試行の記録を消す
   watchStability() {
-    const startedAt = this.clock.now();
-    const awakeStartedAt = this.clock.awakeNow();
+    const interruptions = this.interruptions;
     this.setTimer('stable', STABLE_MS, () => {
-      const slept = (this.clock.now() - startedAt) - (this.clock.awakeNow() - awakeStartedAt) >= SLEEP_GAP_MS;
-      if (slept || this.suspended) this.watchStability();
+      if (interruptions !== this.interruptions || this.offline) this.watchStability();
       else this.resetRecord();
     });
   }
@@ -223,13 +279,11 @@ class RelayClient {
     if (this.socket?.readyState === OPEN) this.socket.send(JSON.stringify(message));
   }
 
-  // 期限までに応答が無ければ切れたとみなす。タイマーはスリープ中に止まるため、挟んだ場合は待ち直す
+  // 期限までに応答が無ければ切れたとみなす。待つ間にスリープを挟んだ場合は待ち直す
   expectReply(name, retry) {
-    const startedAt = this.clock.now();
-    const awakeStartedAt = this.clock.awakeNow();
+    const { sleeps } = this;
     this.setTimer(name, this.replyTimeoutMs, () => {
-      const slept = (this.clock.now() - startedAt) - (this.clock.awakeNow() - awakeStartedAt) >= SLEEP_GAP_MS;
-      if (slept) retry();
+      if (sleeps !== this.sleeps) retry();
       else this.lost();
     });
   }
@@ -299,7 +353,11 @@ class RelayClient {
 
   // 認証できたら、部屋へ戻るか、利用者の操作の接続なら部屋を作る
   accept(createRoom) {
+    // 期限を過ぎてから届いた認証は、タイマーより先に処理する場合でも受け付けない
+    if (this.expired()) { this.giveUp(); return; }
+    if (this.clock.now() >= this.attemptDeadline) { this.lost(); return; }
     this.authenticated = true;
+    this.finishConnect(true);
     this.clearTimer('attempt');
     this.clearTimer('limit');
     this.watchStability();

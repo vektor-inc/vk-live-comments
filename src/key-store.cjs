@@ -25,7 +25,16 @@ class KeyStore {
     }
   }
 
-  async write(key) {
+  // 保存するファイルの形。暗号化した内容に平文の付加情報を足す場合は、派生クラスで置き換える
+  pack(encrypted) {
+    return encrypted;
+  }
+
+  unpack(data) {
+    return { encrypted: data };
+  }
+
+  async write(key, context, commit = () => true) {
     if (typeof key !== 'string' || !key.trim() || key.length > this.maxLength) throw new Error(`${this.label}を入力してください。`);
     await this.requireEncryption();
     const encrypted = await this.encryption.encryptStringAsync(key.trim());
@@ -33,17 +42,20 @@ class KeyStore {
     await fsp.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
     const temporary = `${this.file}.${randomUUID()}.tmp`;
     try {
-      await fsp.writeFile(temporary, encrypted, { mode: 0o600, flag: 'wx' });
+      await fsp.writeFile(temporary, this.pack(encrypted, context), { mode: 0o600, flag: 'wx' });
+      // 保存を待つ間に取り消された場合は、前の内容を残す
+      if (!commit()) return false;
       await fsp.rename(temporary, this.file);
       this.hasSavedKey = true;
+      return true;
     } finally {
       await fsp.rm(temporary, { force: true });
     }
   }
 
-  save(key) {
+  save(key, context, commit) {
     return this.run(async () => {
-      try { await this.write(key); }
+      try { return await this.write(key, context, commit); }
       catch { throw new Error(`${this.label}を保存できませんでした。キーチェーンへのアクセスとMacの空き容量を確認してください。`); }
     });
   }
@@ -52,9 +64,10 @@ class KeyStore {
     return this.run(async () => {
       try {
         await this.requireEncryption();
-        const decrypted = await this.encryption.decryptStringAsync(await fsp.readFile(this.file));
+        const { encrypted, context } = this.unpack(await fsp.readFile(this.file));
+        const decrypted = await this.encryption.decryptStringAsync(encrypted);
         if (typeof decrypted.result !== 'string' || !decrypted.result.trim()) throw new Error();
-        if (decrypted.shouldReEncrypt) await this.write(decrypted.result);
+        if (decrypted.shouldReEncrypt) await this.write(decrypted.result, context);
         return decrypted.result;
       } catch {
         throw new Error(`保存した${this.label}を読み込めません。キーチェーンのアクセスを許可するか、${this.label}を入力し直して保存してください。`);

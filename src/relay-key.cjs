@@ -1,21 +1,49 @@
+const fs = require('node:fs');
 const { KeyStore } = require('./key-store.cjs');
 
+// 暗号化した内容と接続先の URL を1つのファイルに置き、書き換えを一度で終える
+class ConnectionStore extends KeyStore {
+  pack(encrypted, url) {
+    return JSON.stringify({ url, secret: encrypted.toString('base64') });
+  }
+
+  unpack(data) {
+    const { url, secret } = JSON.parse(data);
+    return { encrypted: Buffer.from(secret, 'base64'), context: url };
+  }
+}
+
 /**
- * 中継サーバーの接続キーを、送ってよい中継サーバーと一緒に暗号化して保存する。
- * 保存先の情報を暗号化の中に持つため、設定ファイルの URL を書き換えても別のサーバーへは送られない。
+ * 中継サーバーの接続先と接続キーを、一組で保存する。
+ * キーは送ってよい中継サーバーと一緒に暗号化するため、ファイルの URL を書き換えても別のサーバーへは送られない。
  */
 class RelayKey {
   constructor(file, encryption) {
     // 保存先とキーをまとめた長さが入る上限
-    this.store = new KeyStore(file, encryption, '接続キー', 4096);
+    this.store = new ConnectionStore(file, encryption, '接続キー', 4096);
   }
 
   get hasSavedKey() {
     return this.store.hasSavedKey;
   }
 
-  save(origin, key) {
-    return this.store.save(JSON.stringify({ origin, key }));
+  // 画面に出す接続先は、復号せずに読む
+  savedUrl() {
+    try {
+      const { context } = this.store.unpack(fs.readFileSync(this.store.file));
+      return typeof context === 'string' ? context : '';
+    } catch { return ''; }
+  }
+
+  /**
+   * @param {string} url 画面に出す接続先の URL。
+   * @param {string} origin 接続キーを送ってよい中継サーバー。
+   * @param {string} key 接続キー。
+   * @param {Function} [commit] 書き換える直前に呼び、false なら前の内容を残す。
+   * @return {Promise<boolean>} 保存したら true。
+   */
+  save(url, origin, key, commit) {
+    return this.store.save(JSON.stringify({ origin, key }), url, commit);
   }
 
   /**

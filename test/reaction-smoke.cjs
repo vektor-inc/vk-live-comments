@@ -12,10 +12,29 @@ const KEY = 'dummy-broadcaster-key-for-smoke-test-0001';
 const ORIGIN = 'https://live.example.test';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+async function until(condition) {
+  for (let i = 0; i < 500; i++) {
+    if (condition()) return;
+    await wait(20);
+  }
+  throw new Error('条件が満たされません。');
+}
+
+// 一度でも描画された種類を記録する
+const recordReactions = overlay => overlay.evaluate(() => {
+  globalThis.observer?.disconnect();
+  globalThis.shown = [];
+  globalThis.observer = new MutationObserver(records => {
+    for (const record of records) for (const node of record.addedNodes) globalThis.shown.push(node.dataset.type);
+  });
+  globalThis.observer.observe(document.getElementById('reactions'), { childList: true });
+});
+
 // アプリと中継サーバーの間に挟み、通信を切れるようにする
 function createProxy(port) {
   const sockets = new Set();
   let blocked = false;
+  let rooms = 0;
   const server = net.createServer(client => {
     if (blocked) { client.destroy(); return; }
     const upstream = net.connect(port, '127.0.0.1');
@@ -25,8 +44,11 @@ function createProxy(port) {
       socket.on('close', () => { sockets.delete(socket); client.destroy(); upstream.destroy(); });
     }
     client.pipe(upstream).pipe(client);
+    // 配信者へ届くフレームは平文なので、ルームに入った応答を数えられる
+    upstream.on('data', data => { rooms += data.toString().split('"type":"room"').length - 1; });
   });
   return {
+    get rooms() { return rooms; },
     listen: () => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
     cut() { blocked = true; for (const socket of sockets) socket.destroy(); },
     restore() { blocked = false; },
@@ -84,15 +106,29 @@ async function createViewer(port, roomId) {
     // 通常の平文 URL は拒否し、接続キーが違う場合は再接続しない
     await page.locator('#relay-url').fill('http://127.0.0.1:1');
     await page.locator('#relay-key').fill(KEY);
+    const message = page.locator('#relay-message');
     await page.locator('#relay-connect').click();
-    await page.waitForFunction(() => !document.getElementById('notice').hidden);
-    assert.match(await page.locator('#notice').textContent(), /https:\/\//);
+    await page.waitForFunction(() => document.getElementById('relay-message').classList.contains('error'));
+    assert.match(await message.textContent(), /https:\/\//);
+    // 失敗した場合は、入力を残す
+    await page.waitForFunction(() => !document.getElementById('relay-key').disabled);
+    assert.equal(await page.locator('#relay-key').inputValue(), KEY);
+    assert.equal(await page.locator('#notice').isHidden(), true);
+    for (const theme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.locator('.viewer-section').screenshot({ path: path.join(output, `viewer-section-input-error-${theme}.png`) });
+    }
+    await page.emulateMedia({ colorScheme: null });
     await page.locator('#relay-url').fill(proxyUrl);
     await page.locator('#relay-key').fill('wrong-broadcaster-key-for-smoke-test-0001');
     await page.locator('#relay-connect').click();
     await status('接続エラー');
-    assert.match(await page.locator('#relay-message').textContent(), /接続キーが違います/);
+    assert.match(await message.textContent(), /接続キーが違います/);
     assert.equal(await page.locator('#relay-connect').textContent(), '再接続する');
+    assert.equal(await page.locator('#relay-key').inputValue(), 'wrong-broadcaster-key-for-smoke-test-0001');
+    assert.equal(await page.locator('#relay-key-status').textContent(), '未保存');
+    // 空の状態通知の要素は、隠さずに置いておく
+    assert.equal(await page.evaluate(() => getComputedStyle(document.getElementById('copy-status')).display), 'block');
 
     // 未接続のときは、リアクション欄から視聴者ページの設定へ移動できる
     await page.locator('.reaction-settings').screenshot({ path: path.join(output, 'reaction-settings-offline.png') });
@@ -105,7 +141,7 @@ async function createViewer(port, roomId) {
     await page.waitForFunction(() => document.getElementById('viewer-url').value.startsWith('https://live.example.test/r/'));
     const viewerUrl = await page.locator('#viewer-url').inputValue();
     const roomId = viewerUrl.split('/').at(-1);
-    assert.equal(await page.locator('#relay-key').inputValue(), '');
+    await page.waitForFunction(() => document.getElementById('relay-key').value === '');
     assert.equal(await page.locator('#relay-key-status').textContent(), '保存済み');
 
     // コピーは利用者のクリップボードを使わず、書き込む値だけを確かめる
@@ -190,46 +226,69 @@ async function createViewer(port, roomId) {
       await page.locator('.reaction-settings').screenshot({ path: path.join(output, 'reaction-settings-narrow.png') });
     }
 
-    // オフにすると表示中のものが消え、届いても出ず、視聴者ページへ伝わる
-    await page.locator('#reaction-enabled').uncheck();
+    // オフにすると表示中のものがすぐ消え、視聴者ページへ伝わる
     await gone();
+    await page.locator('#test-reactions').click();
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
+    await page.locator('#reaction-enabled').uncheck();
+    // 自然に消えるのは2.4秒より後なので、それより先に確かめる
+    await overlay.waitForFunction(() => !document.querySelector('.reaction'), null, { timeout: 1000 });
     await page.waitForFunction(() => document.getElementById('reaction-status').textContent === '非表示');
     assert.equal(await page.locator('#test-reactions').isDisabled(), true);
-    await wait(300);
+    await until(() => viewer.messages.at(-1).enabled === false);
     assert.deepEqual(viewer.messages.at(-1), { type: 'reactionsEnabled', enabled: false });
-    viewer.react({ heart: 3 });
-    await page.evaluate(() => window.liveComments.testReactions());
-    await wait(700);
-    assert.equal(await items.count(), 0);
-    await page.locator('#reaction-enabled').check();
-    await wait(300);
-    assert.deepEqual(viewer.messages.at(-1), { type: 'reactionsEnabled', enabled: true });
 
-    // 通信が切れると自動で同じ部屋へ戻り、切れていた間のリアクションは出ない
+    // オフの間にアプリへ届いても出さない。メインプロセスは送らず、出力ウィンドウも描かない
+    await recordReactions(overlay);
+    await app.evaluate(({ BrowserWindow }) => {
+      const { webContents } = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html'));
+      const send = webContents.send.bind(webContents);
+      globalThis.reactionSends = 0;
+      webContents.send = (channel, ...args) => { if (channel === 'reactions') globalThis.reactionSends++; send(channel, ...args); };
+    });
+    await page.evaluate(() => window.liveComments.testReactions());
+    assert.equal(await app.evaluate(() => globalThis.reactionSends), 0);
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', { heart: 3 });
+    });
+    await wait(300);
+    assert.deepEqual(await overlay.evaluate(() => globalThis.shown), []);
+    await page.locator('#reaction-enabled').check();
+    await until(() => viewer.messages.at(-1).enabled === true);
+
+    // 通信が切れると自動で同じ部屋へ戻り、切れていた間のリアクションは一度も出ない
+    await recordReactions(overlay);
+    let joined = proxy.rooms;
     proxy.cut();
     await status('再接続中…');
     assert.equal(await page.locator('#viewer-url').inputValue(), viewerUrl);
     viewer.react({ heart: 4 });
     await wait(600);
     proxy.restore();
-    await status('接続中');
-    await wait(800);
-    assert.equal(await items.count(), 0);
+    await until(() => proxy.rooms > joined);
     viewer.react({ cracker: 1 });
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 1);
-    assert.equal(await items.first().getAttribute('data-type'), 'cracker');
+    await overlay.waitForFunction(() => globalThis.shown.includes('cracker'));
+    // 中継サーバーがまとめて送る間隔より長く待ち、遅れて届くものが無いことを確かめる
+    await wait(1000);
+    assert.deepEqual(await overlay.evaluate(() => globalThis.shown), ['cracker']);
     await gone();
 
     // 切断してから接続し直しても、同じ公開 URL で過去分は出ない
     await page.locator('#relay-disconnect').click();
     await status('未接続');
     assert.equal(await page.locator('#viewer-url-block').isHidden(), true);
-    viewer.react({ heart: 2 });
-    await page.locator('#relay-connect').click();
-    await status('接続中');
-    await page.waitForFunction(url => document.getElementById('viewer-url').value === url, viewerUrl);
+    await recordReactions(overlay);
+    viewer.react({ clap: 2 });
     await wait(600);
-    assert.equal(await items.count(), 0);
+    joined = proxy.rooms;
+    await page.locator('#relay-connect').click();
+    await until(() => proxy.rooms > joined);
+    await page.waitForFunction(url => document.getElementById('viewer-url').value === url, viewerUrl);
+    viewer.react({ hundred: 1 });
+    await overlay.waitForFunction(() => globalThis.shown.includes('hundred'));
+    await wait(1000);
+    assert.deepEqual(await overlay.evaluate(() => globalThis.shown), ['hundred']);
+    await gone();
 
     // 動きを減らす設定では、動かさず約1.2秒で消す
     await overlay.emulateMedia({ reducedMotion: 'reduce' });
@@ -250,7 +309,7 @@ async function createViewer(port, roomId) {
     // 接続キーは画面の状態・ファイルの平文・ログに出ない
     assert.equal(JSON.stringify(await page.evaluate(() => window.liveComments.getState())).includes(KEY), false);
     assert.equal((await page.content()).includes(KEY), false);
-    const encrypted = await fs.readFile(path.join(profile, 'relay-broadcaster-key.enc'));
+    const encrypted = await fs.readFile(path.join(profile, 'relay-connection.enc'));
     assert.equal(encrypted.includes(Buffer.from(KEY)), false);
     const saved = await fs.readFile(path.join(profile, 'preferences.json'), 'utf8');
     assert.equal(saved.includes(KEY), false);
@@ -286,8 +345,10 @@ async function createViewer(port, roomId) {
     assert.match(rejected.error, /接続キーを入力/);
     // 保存してある URL を書き換えても、送らない
     await app.close();
-    const preferences = JSON.parse(await fs.readFile(path.join(profile, 'preferences.json'), 'utf8'));
-    await fs.writeFile(path.join(profile, 'preferences.json'), JSON.stringify({ ...preferences, relayUrl: otherUrl }));
+    const connectionFile = path.join(profile, 'relay-connection.enc');
+    const connection = JSON.parse(await fs.readFile(connectionFile, 'utf8'));
+    assert.equal(connection.url, proxyUrl);
+    await fs.writeFile(connectionFile, JSON.stringify({ ...connection, url: otherUrl }));
     ({ page, overlay } = await launch());
     await page.waitForFunction(url => document.getElementById('relay-url').value === url, otherUrl);
     const tampered = await page.evaluate(url => window.liveComments.connectRelay({ url, key: '' }), otherUrl);

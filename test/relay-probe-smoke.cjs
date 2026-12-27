@@ -2,6 +2,7 @@
 // Electron は使わない。事前に npm ci --prefix server が必要。
 const assert = require('node:assert/strict');
 const net = require('node:net');
+const AppWebSocket = require('ws');
 const { createRelayServer } = require('../server/src/server.cjs');
 const { RelayClient, PROBE_MESSAGE } = require('../src/relay-client.cjs');
 
@@ -18,7 +19,7 @@ async function connect(url, headers) {
 }
 
 async function until(condition) {
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 300; i++) {
     if (condition()) return;
     await wait(20);
   }
@@ -29,7 +30,8 @@ async function until(condition) {
 function createProxy(port) {
   const links = [];
   const server = net.createServer(client => {
-    const link = { silent: false };
+    const link = { silent: false, closed: false };
+    client.on('close', () => { link.closed = true; });
     const upstream = net.connect(port, '127.0.0.1');
     links.push(link);
     client.on('data', data => { if (!link.silent) upstream.write(data); });
@@ -42,6 +44,8 @@ function createProxy(port) {
   return {
     listen: () => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port))),
     silence() { for (const link of links) link.silent = true; },
+    // アプリ側の接続が閉じたか
+    closed: index => links[index].closed,
     close: () => server.close(),
   };
 }
@@ -86,8 +90,8 @@ function createProxy(port) {
     const phases = [];
     const reactions = [];
     client = new RelayClient({
-      WebSocketImpl: WebSocket,
-      clock: { now: () => performance.now(), awakeNow: () => performance.now(), setTimeout, clearTimeout },
+      WebSocketImpl: AppWebSocket,
+      clock: { now: () => performance.now(), setTimeout, clearTimeout },
       probeIntervalMs: 150,
       replyTimeoutMs: 300,
       onStatus: status => phases.push(status.phase),
@@ -105,12 +109,18 @@ function createProxy(port) {
     await until(() => client.status.phase === 'reconnecting');
     await until(() => client.status.phase === 'connected');
     assert.equal(client.status.viewerUrl, viewerUrl);
+    // 応答の無くなった接続は、残さず閉じる
+    await until(() => proxy.closed(0));
     assert.equal(relay.stats().rooms, 1);
     const late = await connect(`ws://127.0.0.1:${port}/ws/rooms/${client.roomId}`, { Origin: ORIGIN });
     late.send({ type: 'reaction', counts: { clap: 2 } });
     await until(() => reactions.length === 1);
     assert.deepEqual(reactions, [{ clap: 2 }]);
     late.socket.close();
+    // 応答の無い状態で切断しても、期限後に接続を閉じる
+    proxy.silence();
+    client.disconnect();
+    await until(() => proxy.closed(1));
     console.log('PASS: 生存確認は部屋・視聴者・未送信のリアクションに影響せず、無言の通信断を検知して同じ部屋へ接続し直す');
   } finally {
     client?.disconnect();

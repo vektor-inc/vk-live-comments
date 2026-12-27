@@ -1,0 +1,174 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const { RelayClient } = require('../src/relay-client.cjs');
+const { RelayConnection } = require('../src/relay-connection.cjs');
+const { RelayKey } = require('../src/relay-key.cjs');
+
+const OLD_KEY = 'dummy-broadcaster-key-for-unit-test-old1';
+const NEW_KEY = 'dummy-broadcaster-key-for-unit-test-new1';
+const OLD_URL = 'https://old.example.test';
+const NEW_URL = 'https://new.example.test';
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+async function until(condition) {
+  for (let i = 0; i < 500; i++) {
+    if (condition()) return;
+    await tick();
+  }
+  throw new Error('条件が満たされません。');
+}
+
+// 暗号化は行わない代替実装。fail と hold で、保存の失敗と保存待ちを作る
+function createEncryption() {
+  const encryption = {
+    fail: false,
+    hold: null,
+    isAsyncEncryptionAvailable: async () => true,
+    async encryptStringAsync(text) {
+      encryption.encrypting = true;
+      await encryption.hold;
+      if (encryption.fail) throw new Error('dummy');
+      return Buffer.from(text);
+    },
+    decryptStringAsync: async buffer => ({ result: buffer.toString(), shouldReEncrypt: false }),
+  };
+  return encryption;
+}
+
+async function setup(t) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lc-relay-connection-test-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'relay.enc');
+  const encryption = createEncryption();
+  await new RelayKey(file, encryption).save(OLD_URL, OLD_URL, OLD_KEY);
+  encryption.encrypting = false;
+
+  const sockets = [];
+  class FakeSocket extends EventTarget {
+    constructor(url, options) {
+      super();
+      Object.assign(this, { url, options, readyState: 0 });
+      sockets.push(this);
+    }
+    send() {}
+    close() {}
+    terminate() {}
+    authenticate() { this.readyState = 1; this.dispatchEvent(Object.assign(new Event('message'), { data: '{"type":"authenticated"}' })); }
+    reject() { this.dispatchEvent(Object.assign(new Event('close'), { code: 4401 })); }
+  }
+  const client = new RelayClient({
+    WebSocketImpl: FakeSocket,
+    clock: { now: () => 0, setTimeout: () => 1, clearTimeout: () => {} },
+    onStatus: status => connection.statusChanged(status.phase),
+  });
+  const store = new RelayKey(file, encryption);
+  const connection = new RelayConnection({ client, store, urlOptions: {} });
+  // 保存してある組が、次の起動で使えることを確かめる
+  const assertSaved = async (url, key) => {
+    const reopened = new RelayKey(file, createEncryption());
+    assert.equal(reopened.savedUrl(), url);
+    assert.equal(await reopened.load(url), key);
+  };
+  const socket = async count => { await until(() => sockets.length === count); return sockets.at(-1); };
+  return { connection, client, encryption, sockets, socket, assertSaved };
+}
+
+test('認証できるまで保存せず、認証できたら接続先とキーを一組で保存する', async t => {
+  const s = await setup(t);
+  assert.equal(s.connection.url, OLD_URL);
+  const result = s.connection.connect({ url: `${NEW_URL}/`, key: NEW_KEY });
+  const socket = await s.socket(1);
+  await s.assertSaved(OLD_URL, OLD_KEY);
+  socket.authenticate();
+  assert.deepEqual(await result, { ok: true });
+  await s.assertSaved(NEW_URL, NEW_KEY);
+  assert.equal(s.connection.url, NEW_URL);
+  assert.equal(s.connection.keyOrigin, NEW_URL);
+  assert.equal(s.connection.error, '');
+});
+
+test('誤ったキーで拒否された場合は、従来の設定を残す', async t => {
+  const s = await setup(t);
+  const result = s.connection.connect({ url: OLD_URL, key: NEW_KEY });
+  (await s.socket(1)).reject();
+  const { ok, error } = await result;
+  assert.equal(ok, false);
+  assert.match(error, /接続キーが違います/);
+  await s.assertSaved(OLD_URL, OLD_KEY);
+});
+
+test('認証後の保存に失敗した場合は、接続を続けて理由を示し、従来の設定を残す', async t => {
+  const s = await setup(t);
+  s.encryption.fail = true;
+  const result = s.connection.connect({ url: NEW_URL, key: NEW_KEY });
+  (await s.socket(1)).authenticate();
+  const { ok, error } = await result;
+  assert.equal(ok, false);
+  assert.match(error, /保存できませんでした/);
+  assert.equal(error.includes(NEW_KEY), false);
+  assert.equal(s.connection.error, error);
+  assert.equal(s.client.status.phase, 'connected');
+  assert.equal(s.connection.url, OLD_URL);
+  await s.assertSaved(OLD_URL, OLD_KEY);
+
+  s.connection.disconnect();
+  assert.equal(s.connection.error, '');
+});
+
+test('保存を待つ間の切断は、従来の設定を残す', async t => {
+  const s = await setup(t);
+  let release;
+  s.encryption.hold = new Promise(resolve => { release = resolve; });
+  const result = s.connection.connect({ url: NEW_URL, key: NEW_KEY });
+  (await s.socket(1)).authenticate();
+  await until(() => s.encryption.encrypting);
+  s.connection.disconnect();
+  release();
+  assert.equal((await result).ok, false);
+  await s.assertSaved(OLD_URL, OLD_KEY);
+  assert.equal(s.connection.url, OLD_URL);
+  assert.equal(s.connection.error, '');
+});
+
+test('接続の開始前や認証の前に切断した場合は、接続も保存もしない', async t => {
+  const s = await setup(t);
+  const early = s.connection.connect({ url: OLD_URL, key: '' });
+  s.connection.disconnect();
+  assert.equal((await early).ok, false);
+  assert.equal(s.sockets.length, 0);
+
+  const pending = s.connection.connect({ url: NEW_URL, key: NEW_KEY });
+  await s.socket(1);
+  s.connection.disconnect();
+  assert.equal((await pending).ok, false);
+  await s.assertSaved(OLD_URL, OLD_KEY);
+});
+
+test('入力の誤りと保存先の違いは、接続せずに理由を示す', async t => {
+  const s = await setup(t);
+  for (const [options, message] of [
+    [{ url: `${NEW_URL}/sub/../`, key: NEW_KEY }, /https:\/\//],
+    [{ url: NEW_URL, key: 'short' }, /32〜512文字/],
+    [{ url: NEW_URL, key: '' }, /接続キーを入力/],
+  ]) {
+    const { ok, error } = await s.connection.connect(options);
+    assert.equal(ok, false);
+    assert.match(error, message);
+    assert.equal(s.connection.error, error);
+  }
+  assert.equal(s.sockets.length, 0);
+  await s.assertSaved(OLD_URL, OLD_KEY);
+});
+
+test('保存したキーで接続先の書き方だけを変えた場合も、認証後に保存する', async t => {
+  const s = await setup(t);
+  const result = s.connection.connect({ url: 'wss://old.example.test', key: '' });
+  const socket = await s.socket(1);
+  assert.equal(socket.options.headers.Authorization, `Bearer ${OLD_KEY}`);
+  socket.authenticate();
+  assert.equal((await result).ok, true);
+  assert.equal(s.connection.url, 'wss://old.example.test');
+});

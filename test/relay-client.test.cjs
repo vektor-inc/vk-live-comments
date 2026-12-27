@@ -8,30 +8,26 @@ const ROOM = 'abcdefghijklmnopqrstuv';
 const VIEWER_URL = `https://live.example.test/r/${ROOM}`;
 const MINUTES = 60 * 1000;
 
-// now はスリープ中も進み、awakeNow とタイマーは止まる時計
+// 経過時間はスリープ中も進む。sleep は時間だけを進め、期限を過ぎたタイマーは次の advance で動く
 function createClock() {
   let now = 0;
-  let awake = 0;
   let sequence = 0;
   const timers = new Map();
   return {
     now: () => now,
-    awakeNow: () => awake,
-    setTimeout(callback, ms) { timers.set(++sequence, { at: awake + ms, callback }); return sequence; },
+    setTimeout(callback, ms) { timers.set(++sequence, { at: now + ms, callback }); return sequence; },
     clearTimeout: id => timers.delete(id),
     sleep(ms) { now += ms; },
     advance(ms) {
-      const end = awake + ms;
+      const end = now + ms;
       for (;;) {
         const next = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
         if (!next) break;
         timers.delete(next[0]);
-        now += next[1].at - awake;
-        awake = next[1].at;
+        now = Math.max(now, next[1].at);
         next[1].callback();
       }
-      now += end - awake;
-      awake = end;
+      now = Math.max(now, end);
     },
   };
 }
@@ -52,6 +48,7 @@ function setup({ random = () => 1, reactionsEnabled = true, ...options } = {}) {
       if (!this.silent) this.deliver({ type: 'error', code: 'already_in_room' });
     }
     close() { this.closed = true; this.readyState = 3; }
+    terminate() { this.closed = true; this.terminated = true; this.readyState = 3; }
     deliver(data) {
       this.readyState = 1;
       this.dispatchEvent(Object.assign(new Event('message'), { data: typeof data === 'string' ? data : JSON.stringify(data) }));
@@ -132,8 +129,9 @@ test('起点から30分で再試行をやめる（スリープ中の時間も数
   const slept = setup();
   slept.join();
   slept.last().drop();
+  slept.client.suspend('sleeping');
   slept.clock.sleep(30 * MINUTES);
-  slept.client.resume();
+  slept.client.resume('sleeping');
   assert.equal(slept.client.status.phase, 'error');
   assert.equal(slept.sockets.length, 1);
 });
@@ -167,13 +165,13 @@ test('接続が60秒続くまで、回数と起点の記録を消さない', () 
 });
 
 test('60秒の間にスリープやオフラインを挟むと記録を消さない', () => {
-  for (const interrupt of [t => t.clock.sleep(10000), t => t.client.suspend()]) {
+  for (const reason of ['sleeping', 'offline']) {
     const t = setup();
     t.connect();
     t.last().drop();
     t.clock.advance(1000);
     t.authenticate();
-    interrupt(t);
+    t.client.suspend(reason);
     t.clock.advance(60000);
     assert.equal(t.client.retries, 1);
   }
@@ -183,9 +181,9 @@ test('復帰すると接続を捨て、待たずに接続し直して同じ部�
   const t = setup();
   t.join();
   const first = t.last();
-  t.client.suspend();
-  t.client.resume();
-  assert.equal(first.closed, true);
+  t.client.suspend('sleeping');
+  t.client.resume('sleeping');
+  assert.equal(first.terminated, true);
   assert.equal(t.sockets.length, 2);
   assert.equal(t.client.status.viewerUrl, VIEWER_URL);
   t.authenticate();
@@ -196,7 +194,8 @@ test('切断や再接続の中止の後は、復帰しても接続しない', ()
   const disconnected = setup();
   disconnected.join();
   disconnected.client.disconnect();
-  disconnected.client.resume();
+  disconnected.client.suspend('sleeping');
+  disconnected.client.resume('sleeping');
   disconnected.clock.advance(MINUTES);
   assert.equal(disconnected.sockets.length, 1);
   assert.equal(disconnected.client.status.viewerUrl, '');
@@ -204,7 +203,8 @@ test('切断や再接続の中止の後は、復帰しても接続しない', ()
   const rejected = setup();
   rejected.connect();
   rejected.last().drop(4401);
-  rejected.client.resume();
+  rejected.client.suspend('offline');
+  rejected.client.resume('offline');
   rejected.clock.advance(MINUTES);
   assert.equal(rejected.sockets.length, 1);
 });
@@ -372,26 +372,144 @@ test('部屋の作成や復帰の応答が10秒無ければ接続し直し、待
   }
 });
 
-test('応答待ちの間にスリープを挟んだ場合は、切れたとみなさず待ち直す', () => {
+test('応答の期限が復帰の通知より先に来ても、復帰の処理に任せる', () => {
+  const prepared = {
+    生存確認: t => { t.join(); t.last().silent = true; t.clock.advance(30000); },
+    部屋の作成: t => { t.connect(); t.authenticate(); },
+    接続の試行: t => t.connect(),
+    再試行の待機: t => { t.connect(); t.last().drop(); },
+  };
+  for (const [name, prepare] of Object.entries(prepared)) {
+    const t = setup();
+    prepare(t);
+    const count = t.sockets.length;
+    const socket = t.last();
+    const { phase } = t.client.status;
+    t.client.suspend('sleeping');
+    t.clock.sleep(MINUTES);
+    t.clock.advance(0);
+    assert.equal(t.sockets.length, count, name);
+    assert.equal(t.client.status.phase, phase, name);
+    t.client.resume('sleeping');
+    assert.equal(t.sockets.length, count + 1, name);
+    assert.ok(socket.closed, name);
+  }
+});
+
+test('応答待ちの間にスリープを挟んだ接続が残る場合は、待ち直す', () => {
   const t = setup();
   t.join();
   t.last().silent = true;
   t.clock.advance(30000);
+  // 復帰した時点でオフラインのため、接続し直さない
+  t.client.suspend('sleeping');
+  t.client.suspend('offline');
   t.clock.sleep(60 * MINUTES);
-  t.clock.advance(10000);
+  t.client.resume('sleeping');
+  t.clock.advance(0);
   assert.equal(t.client.status.phase, 'connected');
   assert.equal(t.last().probes, 2);
   t.clock.advance(10000);
   assert.equal(t.client.status.phase, 'reconnecting');
+});
 
-  const requesting = setup();
-  requesting.connect();
-  requesting.authenticate();
-  requesting.clock.sleep(MINUTES);
-  requesting.clock.advance(10000);
-  assert.equal(requesting.client.status.phase, 'connected');
-  requesting.clock.advance(10000);
-  assert.equal(requesting.client.status.phase, 'reconnecting');
+test('スリープとオフラインは、両方が解消した時に一度だけ接続し直す', () => {
+  for (const order of [['sleeping', 'offline'], ['offline', 'sleeping']]) {
+    const t = setup();
+    t.join();
+    t.client.suspend('offline');
+    t.client.suspend('sleeping');
+    t.client.resume(order[0]);
+    assert.equal(t.sockets.length, 1, order[0]);
+    t.client.resume(order[1]);
+    assert.equal(t.sockets.length, 2, order[1]);
+    t.client.resume(order[0]);
+    t.client.resume(order[1]);
+    assert.equal(t.sockets.length, 2);
+  }
+});
+
+test('中断の後に利用者が始めた接続は、復帰の通知で捨てない', () => {
+  const t = setup();
+  t.join();
+  t.client.suspend('sleeping');
+  t.client.suspend('offline');
+  t.client.resume('sleeping');
+  t.client.disconnect();
+  t.connect();
+  const manual = t.last();
+  const count = t.sockets.length;
+  t.client.resume('offline');
+  assert.equal(t.sockets.length, count);
+  assert.equal(manual.closed, false);
+  // 利用者の接続のままなので、認証できれば部屋へ戻る
+  t.authenticate();
+  assert.deepEqual(manual.sent, [{ type: 'joinRoom', roomId: ROOM }]);
+});
+
+test('期限を過ぎて届いた認証は、タイマーより先に処理しても受け付けない', () => {
+  const attempt = setup();
+  const result = attempt.connect();
+  attempt.clock.sleep(10000);
+  attempt.authenticate();
+  assert.equal(attempt.client.status.phase, 'reconnecting');
+  assert.equal(attempt.last().terminated, true);
+  attempt.client.disconnect();
+
+  const limit = setup();
+  limit.connect();
+  limit.last().drop();
+  limit.clock.advance(1000);
+  limit.clock.sleep(30 * MINUTES);
+  limit.authenticate();
+  assert.equal(limit.client.status.phase, 'error');
+  return result.then(authenticated => assert.equal(authenticated, false));
+});
+
+test('切れた接続はすぐに閉じ、利用者の切断は通知してから閉じる', () => {
+  const t = setup();
+  t.join();
+  const lost = t.last();
+  lost.drop();
+  assert.equal(lost.terminated, true);
+  t.clock.advance(1000);
+  const open = t.last();
+  t.client.disconnect();
+  assert.equal(open.closed, true);
+  assert.equal(open.terminated, undefined);
+  // 切断の応答を待つ接続は、次の接続を始める前に閉じる
+  t.connect();
+  assert.equal(open.terminated, true);
+});
+
+test('受信サイズの上限・圧縮なし・転送なし・切断の期限を通信層に指定する', () => {
+  const t = setup();
+  t.connect();
+  const { maxPayload, perMessageDeflate, followRedirects, closeTimeout } = t.last().options;
+  assert.deepEqual({ maxPayload, perMessageDeflate, followRedirects, closeTimeout }, { maxPayload: 4096, perMessageDeflate: false, followRedirects: false, closeTimeout: 3000 });
+});
+
+test('connect は、認証できたら true、拒否・切断・次の接続では false を返す', async () => {
+  const t = setup();
+  const retried = t.connect();
+  t.last().drop();
+  t.clock.advance(1000);
+  t.authenticate();
+  assert.equal(await retried, true);
+
+  const rejected = t.connect();
+  t.last().drop(4401);
+  assert.equal(await rejected, false);
+
+  const disconnected = t.connect();
+  t.client.disconnect();
+  assert.equal(await disconnected, false);
+
+  const replaced = t.connect();
+  const next = t.connect();
+  assert.equal(await replaced, false);
+  t.authenticate();
+  assert.equal(await next, true);
 });
 
 test('応答待ちより短い間隔で確かめても、期限を掛け直さずに通信断を検知する', () => {

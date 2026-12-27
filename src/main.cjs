@@ -5,9 +5,12 @@ const { YouTubeChat, videoIdFrom } = require('./youtube.cjs');
 const { KeyStore } = require('./key-store.cjs');
 const { RelayKey } = require('./relay-key.cjs');
 const { CommentPlayback } = require('./comment-playback.cjs');
-const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout, loadReactionsEnabled, saveReactionsEnabled, loadRelayUrl, saveRelayUrl } = require('./preferences.cjs');
+const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout, loadReactionsEnabled, saveReactionsEnabled } = require('./preferences.cjs');
 const { RelayClient } = require('./relay-client.cjs');
-const { relayUrlOptions, parseRelayUrl, validBroadcasterKey } = require('./relay-url.cjs');
+const { RelayConnection } = require('./relay-connection.cjs');
+const { watchRelayInterruptions } = require('./relay-interruptions.cjs');
+const { relayUrlOptions } = require('./relay-url.cjs');
+const WebSocket = require('ws');
 const { validLayout } = require('./comment-layout.cjs');
 const { selectStreamComments } = require('./chat-stream.cjs');
 
@@ -18,14 +21,10 @@ if (hiddenTest) {
 }
 const keyStore = new KeyStore(path.join(app.getPath('userData'), 'youtube-api-key.enc'), safeStorage);
 const preferencesFile = path.join(app.getPath('userData'), 'preferences.json');
-const relayKey = new RelayKey(path.join(app.getPath('userData'), 'relay-broadcaster-key.enc'), safeStorage);
+const relayKey = new RelayKey(path.join(app.getPath('userData'), 'relay-connection.enc'), safeStorage);
 const relayOptions = relayUrlOptions(process.argv);
-let relayUrl = loadRelayUrl(preferencesFile, relayOptions);
-// 画面の案内に使う、接続キーの保存先。送ってよいかは接続のたびに暗号化した中身で判定する
-let relayKeyOrigin = parseRelayUrl(relayUrl, relayOptions)?.origin || '';
 let reactionsEnabled = loadReactionsEnabled(preferencesFile);
-let relayRequest = 0;
-let onlineTimer;
+let stopWatchingInterruptions;
 let outputMode = loadOutputMode(preferencesFile);
 let accentColor = loadColor(preferencesFile);
 let entranceEffect = loadEffect(preferencesFile);
@@ -41,7 +40,6 @@ let overlay;
 let fontSize = 32;
 let displayId;
 const comments = [];
-const ONLINE_CHECK_MS = 3000;
 const webPreferences = { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true };
 
 function displays() {
@@ -64,7 +62,7 @@ function showReactions(counts) {
 }
 
 function state() {
-  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayUrl, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayKeyOrigin }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {
@@ -95,25 +93,13 @@ const playback = new CommentPlayback({ onChange: publish, delaySeconds: loadDela
 const youtube = new YouTubeChat({ onComment: addComment, onStatus: publish });
 const relay = new RelayClient({
   WebSocketImpl: WebSocket,
-  // os.uptime はスリープ中も進み、端末の時刻の変更に影響されない
-  clock: { now: () => os.uptime() * 1000, awakeNow: () => performance.now(), setTimeout, clearTimeout },
-  onStatus: publish,
+  // macOS の performance.now はスリープ中も進み、端末の時刻の変更に影響されない
+  clock: { now: () => performance.now(), setTimeout, clearTimeout },
+  onStatus: status => { relayConnection.statusChanged(status.phase); publish(); },
   onReactions: showReactions,
   reactionsEnabled,
 });
-
-// スリープとオフラインからの復帰を接続へ伝える
-function watchRelayInterruptions() {
-  powerMonitor.on('suspend', () => relay.suspend());
-  powerMonitor.on('resume', () => relay.resume());
-  let online = net.isOnline();
-  onlineTimer = setInterval(() => {
-    if (net.isOnline() === online) return;
-    online = !online;
-    if (online) relay.resume();
-    else relay.suspend();
-  }, ONLINE_CHECK_MS);
-}
+const relayConnection = new RelayConnection({ client: relay, store: relayKey, urlOptions: relayOptions, onChange: publish });
 
 function hideOutputs() {
   streamSuppressed = true;
@@ -161,7 +147,7 @@ async function createWindows() {
   ]));
   globalShortcut.register('CommandOrControl+Shift+Backspace', hideOutputs);
   for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(name, () => { placeOverlay(); publish(); });
-  watchRelayInterruptions();
+  stopWatchingInterruptions = watchRelayInterruptions({ powerMonitor, net, client: relay });
 }
 
 function handle(channel, action) {
@@ -282,32 +268,8 @@ handle('reactions-enabled', async enabled => {
 });
 // 中継サーバーを使わずに、5種類を2つずつ表示する
 handle('reactions-test', () => showReactions({ heart: 2, clap: 2, surprised: 2, cracker: 2, hundred: 2 }));
-handle('relay-connect', async options => {
-  const request = ++relayRequest;
-  try {
-    const target = parseRelayUrl(options?.url, relayOptions);
-    if (!target) throw new Error('中継サーバーの URL は https:// か wss:// で始まる、ホスト名までの形で入力してください。');
-    const enteredKey = typeof options.key === 'string' ? options.key.trim() : '';
-    if (!enteredKey && !relayKey.hasSavedKey) throw new Error('接続キーを入力してください。');
-    if (enteredKey && !validBroadcasterKey(enteredKey)) throw new Error('接続キーは、空白を含まない半角の英数字と記号で32〜512文字です。');
-    // 保存したキーは、保存したときの中継サーバーにだけ送る
-    const key = enteredKey || await relayKey.load(target.origin);
-    if (enteredKey) {
-      await relayKey.save(target.origin, enteredKey);
-      relayKeyOrigin = target.origin;
-    }
-    await saveRelayUrl(preferencesFile, target.url, relayOptions);
-    relayUrl = target.url;
-    if (request !== relayRequest) return { ok: false, error: '接続を中止しました。' };
-    relay.connect({ endpoint: target.endpoint, key });
-    return { ok: true };
-  } catch (error) {
-    if (typeof error.savedOrigin === 'string') relayKeyOrigin = error.savedOrigin;
-    publish();
-    return { ok: false, error: error.message };
-  }
-});
-handle('relay-disconnect', () => { relayRequest++; relay.disconnect(); });
+handle('relay-connect', options => relayConnection.connect(options));
+handle('relay-disconnect', () => relayConnection.disconnect());
 handle('relay-create-room', () => relay.createRoom());
 // コピーする値はレンダラーから受け取らず、検証済みの公開 URL だけを使う
 handle('relay-copy-url', () => {
@@ -319,4 +281,4 @@ handle('relay-copy-url', () => {
 
 app.whenReady().then(createWindows);
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { quitting = true; clearTimeout(streamTimer); playback.dispose(); youtube.disconnect(); clearInterval(onlineTimer); relay.disconnect(); globalShortcut.unregisterAll(); });
+app.on('will-quit', () => { quitting = true; clearTimeout(streamTimer); playback.dispose(); youtube.disconnect(); stopWatchingInterruptions?.(); relay.disconnect(); globalShortcut.unregisterAll(); });
