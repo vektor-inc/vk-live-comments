@@ -10,10 +10,22 @@
     // 画面全体を案内に差し替えるため、表示はされない
     unavailable: { text: '切断', tone: 'idle' },
   };
+  // 接続中は、チャットを受け取れているかに合わせる
+  const CHAT_PILLS = {
+    quota: { text: '取得停止', tone: 'warning' },
+    unavailable: { text: '取得停止', tone: 'warning' },
+    error: { text: '再試行中', tone: 'warning' },
+    disabled: { text: '接続中', tone: 'idle' },
+    none: { text: '配信待ち', tone: 'idle' },
+    waiting: { text: '配信待ち', tone: 'idle' },
+  };
+  // このページにコメントを出せず、YouTube で読んでもらう状態
+  const LINK_STATUSES = ['disabled', 'quota', 'unavailable'];
+  const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
   // 一覧にコメントが無い間の文
   const EMPTY = {
-    disabled: ['このページには、', 'チャットを表示できません。', 'コメントは YouTube で', '確認してください。'],
+    disabled: ['このページでは、', 'チャットを表示できません。', 'コメントは YouTube で', '確認してください。'],
     none: ['配信の映像が指定されると、', 'チャットが表示されます。'],
     waiting: ['配信が始まると、', 'コメントが表示されます。'],
     active: ['まだコメントはありません。'],
@@ -61,11 +73,25 @@
     return (phase === 'connected' && EMPTY[chatStatus]) || [];
   }
 
+  function pillFor(connection, ended) {
+    const { phase, chatStatus } = connection;
+    if (ended) return PILLS.closed;
+    if (phase === 'closed') return { text: '受付終了', tone: 'idle' };
+    return (phase === 'connected' && CHAT_PILLS[chatStatus]) || PILLS[phase];
+  }
+
+  // YouTube へのリンクを出す場所。帯に文があれば帯の中、無ければ一覧が空の間の文の下
+  function linkFor({ phase, chatStatus, videoId }, ended, bandShown) {
+    if (ended || !VIDEO_ID.test(videoId ?? '')) return null;
+    if (phase !== 'closed' && !(phase === 'connected' && LINK_STATUSES.includes(chatStatus))) return null;
+    return { place: bandShown ? 'band' : 'empty', url: `https://www.youtube.com/watch?v=${videoId}` };
+  }
+
   /**
-   * @param {{phase: string, everConnected: boolean, enabled: boolean, chatStatus: ?string, closeReason: string}} connection 接続の状態。
+   * @param {{phase: string, everConnected: boolean, enabled: boolean, chatStatus: ?string, closeReason: string, videoId: ?string}} connection 接続の状態。
    * @param {{limited: boolean, notice: boolean}} sender 送信の状態。
    * @param {boolean} [hasMessages] 一覧にコメントがあるか。
-   * @return {Object} pill、band、buttons（ready / off / limited）、line、noticeShown（送信の案内を出しているか）、empty（一覧が空の間の文）。
+   * @return {Object} pill、band、buttons（ready / off / limited）、line、noticeShown（送信の案内を出しているか）、empty（一覧が空の間の文）、link（YouTube へのリンク）。
    */
   window.viewerState = (connection, { limited, notice }, hasMessages = false) => {
     const { phase, enabled } = connection;
@@ -83,7 +109,8 @@
       }
       if (enabled) buttons = limited ? 'limited' : 'ready';
     }
-    const pill = ended ? PILLS.closed : phase === 'closed' ? { text: '受付終了', tone: 'idle' } : PILLS[phase];
-    return { pill, band: band(connection, hasMessages), buttons, line, noticeShown, empty: emptyChat(connection, hasMessages) };
+    const shown = band(connection, hasMessages);
+    const link = linkFor(connection, ended, shown.text.length > 0);
+    return { pill: pillFor(connection, ended), band: shown, buttons, line, noticeShown, empty: emptyChat(connection, hasMessages), link };
   };
 })();

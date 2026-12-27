@@ -95,7 +95,8 @@
     scroller.addEventListener('scroll', follow);
     // 画面の向きや帯の表示で高さが変わっても、最下部を見ていた場合は最下部のままにする
     new ResizeObserver(() => {
-      if (stick) toBottom();
+      // コメントが無い間の文は、収まらない場合も先頭から見せる
+      if (stick && items.size) toBottom();
     }).observe(scroller);
     button.addEventListener('click', () => {
       // ボタンは消えるため、フォーカスを一覧へ移す

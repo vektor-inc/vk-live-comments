@@ -109,8 +109,8 @@ async function createBroadcaster(port) {
     const url = `${origin}/r/${room.roomId}`;
     const page = await open(url, { colorScheme: 'light', reducedMotion: 'no-preference' });
 
-    // 接続できると受信中になり、映像は未指定
-    await pill(page, '受信中');
+    // API キーの無いサーバーは、接続できると「接続中」になる。映像は未指定
+    await pill(page, '接続中');
     assert.deepEqual(await disabled(page), all('false'));
     assert.equal(await bandText(page), '');
     assert.equal(await page.locator('#video-note').textContent(), '配信の映像は、まだ指定されていません。指定されると、ここに表示されます。');
@@ -122,7 +122,7 @@ async function createBroadcaster(port) {
     const regions = await page.locator('[role="status"], [role="alert"], [aria-live]').evaluateAll(list => list.map(el => ({
       id: el.id, mixed: el.querySelectorAll('button, [role="status"], [role="alert"], [aria-live]').length,
     })));
-    assert.deepEqual(regions, ['band-text', 'band-announce', 'chat-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
+    assert.deepEqual(regions, ['band-text', 'band-announce', 'chat-empty', 'chat-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
     assert.equal(await page.locator('#retry').evaluate(el => el.closest('[role="status"], [role="alert"], [aria-live]')), null);
 
     // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
@@ -130,7 +130,7 @@ async function createBroadcaster(port) {
     const shared = await open(`${url}?fbclid=Shared123&utm_source=sns`, {}, async target => {
       target.on('websocket', socket => sharedSockets.push(socket.url()));
     });
-    await pill(shared, '受信中');
+    await pill(shared, '接続中');
     assert.deepEqual(sharedSockets, [`${origin.replace('http:', 'ws:')}/ws/rooms/${room.roomId}`]);
     await shared.context().close();
 
@@ -153,6 +153,26 @@ async function createBroadcaster(port) {
     broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
     await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
     await page.frameLocator('#video iframe').locator('body').waitFor();
+
+    // このページでコメントを読めない場合は、YouTube で開くリンクを出す
+    const link = page.locator('#empty-link');
+    assert.equal(await link.getAttribute('href'), `https://www.youtube.com/watch?v=${SECOND_VIDEO}`);
+    assert.equal(await link.getAttribute('target'), '_blank');
+    assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+    assert.ok((await box(page, '#empty-link')).height >= 44);
+    assert.equal(await page.locator('#band-link').isHidden(), true);
+    await shot(page, 'phone-youtube-link');
+
+    // 低い画面でも、最初の画面にリアクションボタンが収まる
+    for (const size of [{ width: 320, height: 568 }, { width: 375, height: 550 }]) {
+      await page.setViewportSize(size);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      assert.ok((await box(page, '#buttons')).bottom <= size.height, `${size.width}x${size.height}: ${(await box(page, '#buttons')).bottom}`);
+      // 空の状態の文は、先頭が隠れない
+      await until(async () => (await box(page, '#chat-empty')).top >= (await box(page, '#chat-scroll')).top, `${size.width}x${size.height} の文`);
+      await shot(page, `phone-first-view-${size.width}x${size.height}`);
+    }
+    await page.setViewportSize(PHONE);
 
     // 押すと手元に反応が出て、まとめて配信者へ届く。初回だけ案内を出す
     await page.getByRole('button', { name: 'ハートを送る' }).click();
@@ -270,7 +290,7 @@ async function createBroadcaster(port) {
     const names = ['ハートを送る', '拍手を送る', '驚いている顔を送る', 'クラッカーを送る', '100点を送る'];
     await page.evaluate(() => document.activeElement.blur());
     await page.reload();
-    await pill(page, '受信中');
+    await pill(page, '接続中');
     const focused = [];
     for (let i = 0; i < 9 && focused.length < 6; i++) {
       await page.keyboard.press('Tab');
@@ -305,7 +325,7 @@ async function createBroadcaster(port) {
     broadcaster.close();
     await line(page, 'いまはリアクションを受け付けていません。');
     assert.deepEqual(await disabled(page), all('true'));
-    assert.equal(await page.locator('#pill-text').textContent(), '受信中');
+    assert.equal(await page.locator('#pill-text').textContent(), '接続中');
     const back = await createBroadcaster(port);
     await back.room({ type: 'joinRoom', roomId: room.roomId });
     await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');

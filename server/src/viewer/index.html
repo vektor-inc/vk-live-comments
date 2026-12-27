@@ -26,11 +26,15 @@
       <div class="band" id="band" tabindex="-1">
         <p id="band-text" role="status"></p>
         <button type="button" class="retry" id="retry" hidden>再接続する</button>
+        <a class="youtube-link" id="band-link" target="_blank" rel="noopener noreferrer" hidden>YouTube でコメントを開く</a>
         <span class="visually-hidden" id="band-announce" role="status"></span>
       </div>
       <div class="chat-body">
         <div class="chat-scroll" id="chat-scroll" tabindex="0" role="region" aria-label="コメント一覧">
-          <p class="empty chat-empty" id="chat-empty"></p>
+          <div class="chat-state" id="chat-state">
+            <p class="empty chat-empty" id="chat-empty" role="status"></p>
+            <a class="youtube-link" id="empty-link" target="_blank" rel="noopener noreferrer" hidden>YouTube でコメントを開く</a>
+          </div>
           <ul class="chat-list" id="chat-list"></ul>
         </div>
         <button type="button" class="chat-new" id="chat-new" hidden></button>

@@ -61,6 +61,7 @@ p {
   display: inline-block;
 }
 
+a:focus-visible,
 button:focus-visible,
 .band:focus-visible {
   outline: 3px solid var(--accent);
@@ -207,6 +208,22 @@ h2 {
   cursor: pointer;
 }
 
+/* YouTube へのリンク */
+.youtube-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--accent);
+  font-size: .875rem;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+/* 帯の中は、帯の文字色に合わせる */
+.band .youtube-link {
+  color: inherit;
+}
+
 .empty {
   color: var(--muted);
   font-size: .875rem;
@@ -217,7 +234,14 @@ h2 {
 .chat-body {
   position: relative;
   flex: 1;
-  min-height: 10rem;
+  min-height: 7rem;
+}
+
+/* 低い画面では、リアクションボタンが最初の画面に収まる高さにとどめる */
+@media (min-height: 40em) {
+  .chat-body {
+    min-height: 10rem;
+  }
 }
 
 .chat-scroll {
@@ -235,9 +259,13 @@ h2 {
   outline-offset: -3px;
 }
 
-.chat-empty {
+/* 文が出る前から置き、空の間は場所を取らない */
+.chat-state.filled {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   margin: auto;
-  padding: 16px;
+  padding: 8px 16px;
 }
 
 /* コメントが少ない間は、下に寄せる */

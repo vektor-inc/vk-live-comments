@@ -28,6 +28,38 @@ test('コメントが無い理由ごとに、違う文を出す', () => {
   assert.equal(view({ phase: 'reconnecting' }).empty, '');
 });
 
+test('チャットの状態ごとに、状態の表示を切り替える', () => {
+  for (const [chatStatus, text, tone] of [
+    ['active', '受信中', 'active'], [null, '受信中', 'active'], ['quota', '取得停止', 'warning'], ['unavailable', '取得停止', 'warning'],
+    ['error', '再試行中', 'warning'], ['disabled', '接続中', 'idle'], ['none', '配信待ち', 'idle'], ['waiting', '配信待ち', 'idle'],
+    ['ended', '配信終了', 'idle'],
+  ]) {
+    const state = { phase: 'connected', everConnected: true, enabled: true, chatStatus, closeReason: '' };
+    assert.deepEqual({ ...viewerState(state, idle).pill }, { text, tone }, String(chatStatus));
+  }
+  // 接続の状態が「接続中」でなければ、チャットの状態で上書きしない
+  assert.equal(view({ phase: 'reconnecting', chatStatus: 'quota' }).pill, '再接続中');
+});
+
+test('YouTube へのリンクは、動画があり、このページで読めない場合だけ、1か所に出す', () => {
+  const link = (connection, hasMessages = false) => {
+    const state = { phase: 'connected', everConnected: true, enabled: true, chatStatus: 'quota', closeReason: '', videoId: 'dQw4w9WgXcQ', ...connection };
+    const found = viewerState(state, idle, hasMessages).link;
+    return found && { ...found };
+  };
+  const url = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
+  for (const chatStatus of ['disabled', 'quota', 'unavailable']) {
+    assert.deepEqual(link({ chatStatus }), { place: 'empty', url });
+    assert.deepEqual(link({ chatStatus }, true), { place: 'band', url });
+  }
+  assert.deepEqual(link({ phase: 'closed', closeReason: 'max_lifetime' }), { place: 'band', url });
+  for (const chatStatus of ['none', 'waiting', 'active', 'error', 'ended', null]) assert.equal(link({ chatStatus }), null, String(chatStatus));
+  assert.equal(link({ phase: 'closed', closeReason: 'ended' }), null);
+  assert.equal(link({ phase: 'reconnecting' }), null);
+  // 動画 ID は、形を確かめてから URL にする
+  for (const videoId of [null, '', 'short', 'dQw4w9WgXcQx', 'dQw4w9WgXc&', 'javascript:1']) assert.equal(link({ videoId }), null, String(videoId));
+});
+
 test('コメントがある間は、新しい分が届かない理由を帯に出す', () => {
   assert.equal(view({}, true).band, '');
   assert.equal(view({}, true).empty, '');
