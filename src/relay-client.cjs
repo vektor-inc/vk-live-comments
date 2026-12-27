@@ -54,12 +54,13 @@ class RelayClient {
    * @param {Function} [options.random] 0 以上 1 未満の乱数。
    * @param {Function} [options.onStatus] 状態が変わったときに呼ぶ。
    * @param {Function} [options.onReactions] 種類ごとの回数を受け取る。
+   * @param {Function} [options.isOnline] 呼んだ時点で回線がつながっていれば true を返す。
    * @param {boolean} [options.reactionsEnabled] 保存してある表示の設定。
    * @param {number} [options.probeIntervalMs] 生存確認を送る間隔。
    * @param {number} [options.replyTimeoutMs] 応答を待つ時間。
    */
-  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
-    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
+  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, isOnline = () => true, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
+    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, isOnline, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
     this.generation = 0;
     this.socket = null;
     // 利用者の操作で始めた最初の試行の接続のうち、始めた後に中断していないもの
@@ -103,7 +104,8 @@ class RelayClient {
     this.authenticated = false;
     this.inRoom = false;
     this.pending = null;
-    this.probes = 0;
+    // 応答を待っている生存確認の送信時刻（送った順）
+    this.probes = [];
     this.viewerUrl = '';
   }
 
@@ -267,10 +269,10 @@ class RelayClient {
     if (this.key && !this.manualSocket) this.lost({ immediately: true });
   }
 
-  // 認証から60秒以後に中継サーバーから届いた時点で、再試行の記録を消す。時間の経過だけでは無言の通信断と区別できない。
-  // 中断を挟んだ接続は、解消した時に作り直すため、中断の最中かどうかだけを確かめる
-  confirmStability() {
-    if (this.sleeping || this.offline || this.clock.now() < this.stableAt) return;
+  // 認証から60秒以後に送った生存確認へ応答が届いた時点で、再試行の記録を消す。時間の経過や、先に送られていた受信では、
+  // 無言の通信断と区別できない。回線の監視には間隔があるため、今の状態も確かめる
+  confirmStability(sentAt) {
+    if (sentAt < this.stableAt || this.sleeping || this.offline || !this.isOnline()) return;
     this.resetRecord();
   }
 
@@ -297,7 +299,7 @@ class RelayClient {
   }
 
   probe() {
-    this.probes++;
+    this.probes.push(this.clock.now());
     this.expectReply('alive', () => this.probe());
     this.send(PROBE_MESSAGE);
   }
@@ -329,7 +331,6 @@ class RelayClient {
       return;
     }
     if (!this.authenticated) return;
-    this.confirmStability();
 
     // 表示のオン／オフの通知は、保存してある設定が正なので使わない
     if (message.type === 'room') this.enterRoom(message);
@@ -340,8 +341,8 @@ class RelayClient {
       this.leaveRoom('公開 URL の受付が終了しました。続ける場合は、新しい公開 URL を作ってください。');
     } else if (message.type === 'error') {
       // 応答は送った順に届くため、先に送った生存確認の分から引く
-      if (this.probes > 0 && PROBE_ERRORS.includes(message.code)) {
-        this.probes--;
+      if (this.probes.length > 0 && PROBE_ERRORS.includes(message.code)) {
+        this.confirmStability(this.probes.shift());
         return;
       }
       // no_room は表示の設定などへの応答で、部屋の作成や復帰の応答ではない。部屋の終了は先に roomClosed で届く

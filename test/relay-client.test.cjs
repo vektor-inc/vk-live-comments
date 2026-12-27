@@ -221,33 +221,68 @@ test('回線の切断を検知する前に60秒を過ぎても、何も届かな
   assert.notEqual(t.client.retryStartedAt, null);
 });
 
-test('60秒以後に何か届いた時点で記録を消し、それより前の受信では消さない', () => {
-  const messages = {
-    生存確認の応答: { type: 'error', code: 'room_not_found' },
-    リアクション: { type: 'reactions', counts: { heart: 1 } },
-  };
-  for (const [name, message] of Object.entries(messages)) {
-    // 生存確認は55秒に1回だけ送り、応答は60秒をまたいで届く
+test('60秒以後に送った生存確認の応答で、記録を消す', () => {
+  const t = retried();
+  t.clock.advance(59999);
+  assert.equal(t.client.retries, 1);
+  t.clock.advance(1);
+  assert.equal(t.client.retries, 0);
+  assert.equal(t.client.retryStartedAt, null);
+});
+
+test('60秒より前に送った生存確認の応答と、ほかの受信では、記録を消さない', () => {
+  for (const code of ['already_in_room', 'room_not_found']) {
+    // 生存確認は55秒に送り、応答は60秒より後に届く
     const t = retried({ probeIntervalMs: 55000 });
     t.last().silent = true;
-    t.clock.advance(55000);
-    t.clock.advance(4999);
-    t.last().deliver({ type: 'reactions', counts: { clap: 1 } });
-    assert.equal(t.client.retries, 1, name);
-    t.clock.advance(1);
-    assert.equal(t.client.retries, 1, name);
-    t.last().deliver(message);
-    assert.equal(t.client.retries, 0, name);
-    assert.equal(t.client.retryStartedAt, null, name);
+    t.clock.advance(61000);
+    t.last().deliver({ type: 'reactions', counts: { heart: 1 } });
+    t.last().deliver({ type: 'error', code });
+    assert.equal(t.client.retries, 1, code);
+    assert.notEqual(t.client.retryStartedAt, null, code);
+    // 次の生存確認（110秒）の応答で消える
+    t.last().silent = false;
+    t.clock.advance(49000);
+    assert.equal(t.client.retries, 0, code);
   }
 });
 
-test('中断の最中に届いた場合は、60秒を過ぎていても記録を消さない', () => {
+test('応答は送った順に対応づけ、後の確認を送った後に届く前の応答では消さない', () => {
+  const t = retried();
+  t.last().silent = true;
+  t.clock.advance(30000);
+  // 30秒の確認には、ほかの受信だけが届いて、次の60秒の確認を送る
+  t.last().deliver({ type: 'reactions', counts: { heart: 1 } });
+  t.clock.advance(30000);
+  assert.equal(t.client.probes.length, 2);
+  t.last().deliver({ type: 'error', code: 'already_in_room' });
+  assert.equal(t.client.retries, 1);
+  t.last().deliver({ type: 'error', code: 'already_in_room' });
+  assert.equal(t.client.retries, 0);
+});
+
+test('回線の監視より先に受信を処理しても、回線が切れていれば記録を消さない', () => {
+  let online = true;
+  const t = retried({ isOnline: () => online });
+  t.clock.advance(30000);
+  t.last().silent = true;
+  t.clock.advance(30000);
+  // 60秒の確認を送った後で回線が切れ、監視が伝える前に、受信待ちだった応答を処理する
+  online = false;
+  t.last().deliver({ type: 'error', code: 'already_in_room' });
+  assert.equal(t.client.offline, false);
+  assert.equal(t.client.retries, 1);
+  assert.notEqual(t.client.retryStartedAt, null);
+});
+
+test('中断の最中に届いた場合は、60秒以後に送った確認の応答でも記録を消さない', () => {
   for (const reason of ['sleeping', 'offline']) {
     const t = retried();
     t.client.suspend(reason);
     t.clock.sleep(2 * MINUTES);
-    t.last().deliver({ type: 'reactions', counts: { heart: 1 } });
+    // この確認への応答は、中断の最中にすぐ届く
+    t.client.probe();
+    assert.equal(t.last().probes, 1, reason);
     assert.equal(t.client.retries, 1, reason);
   }
 });

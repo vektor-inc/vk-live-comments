@@ -97,6 +97,7 @@ const relay = new RelayClient({
   clock: { now: () => performance.now(), setTimeout, clearTimeout },
   onStatus: status => { relayConnection.statusChanged(status.phase); publish(); },
   onReactions: showReactions,
+  isOnline: () => net.isOnline(),
   reactionsEnabled,
 });
 const relayConnection = new RelayConnection({ client: relay, store: relayKey, urlOptions: relayOptions, onChange: publish, beforeConnect: () => interruptions?.check() });
