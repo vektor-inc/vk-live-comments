@@ -193,7 +193,25 @@ function renderReactions(state) {
   $('open-viewer-settings').hidden = state.relay.phase === 'connected';
 }
 
-function renderRelay({ phase, message, url, viewerUrl, canCreateRoom, hasSavedKey }) {
+// 接続キーの保存先と比べるための形。送ってよいかの判定はメインプロセスが行う
+function relayOrigin(text) {
+  try {
+    const url = new URL(text.trim());
+    return `${url.protocol === 'wss:' ? 'https:' : url.protocol}//${url.host}`;
+  } catch { return ''; }
+}
+
+function renderRelayKey({ hasSavedKey, keyOrigin }) {
+  const url = $('relay-url').value.trim();
+  const changed = hasSavedKey && url !== '' && relayOrigin(url) !== keyOrigin;
+  $('relay-key').required = !hasSavedKey || changed;
+  $('relay-key').placeholder = changed
+    ? '接続先が変わったため、接続キーを入力'
+    : hasSavedKey ? '保存済みのキーを使用（変更するときだけ入力）' : '接続キーを入力';
+  $('relay-key-status').textContent = changed ? '再入力が必要' : hasSavedKey ? '保存済み' : '未保存';
+}
+
+function renderRelay({ phase, message, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin }) {
   const busy = ['connecting', 'reconnecting', 'connected'].includes(phase);
   // 入力中の URL は上書きせず、保存された値が変わったときだけ反映する
   if (url !== shownRelayUrl) { $('relay-url').value = url; shownRelayUrl = url; }
@@ -201,9 +219,7 @@ function renderRelay({ phase, message, url, viewerUrl, canCreateRoom, hasSavedKe
   $('relay-status').classList.toggle('active', phase === 'connected');
   $('relay-url').disabled = busy || relayOperation;
   $('relay-key').disabled = busy || relayOperation;
-  $('relay-key').required = !hasSavedKey;
-  $('relay-key').placeholder = hasSavedKey ? '保存済みのキーを使用（変更するときだけ入力）' : '接続キーを入力';
-  $('relay-key-status').textContent = hasSavedKey ? '保存済み' : '未保存';
+  renderRelayKey({ hasSavedKey, keyOrigin });
   $('relay-connect').textContent = phase === 'error' ? '再接続する' : '中継サーバーに接続';
   $('relay-connect').disabled = busy || relayOperation;
   $('relay-disconnect').disabled = !busy;
@@ -415,6 +431,7 @@ $('open-viewer-settings').addEventListener('click', () => {
   const target = $('relay-url').disabled ? $('relay-disconnect') : $('relay-url');
   target.focus({ preventScroll: true });
 });
+$('relay-url').addEventListener('input', () => current && renderRelayKey(current.relay));
 $('relay-form').addEventListener('submit', event => {
   event.preventDefault();
   perform(async () => {

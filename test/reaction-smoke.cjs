@@ -267,10 +267,44 @@ async function createViewer(port, roomId) {
     assert.equal(await page.locator('#viewer-url-block').isHidden(), true);
     await page.locator('#relay-connect').click();
     await status('接続中');
+
+    // 保存先と違うホストへは、保存した接続キーを送らない
+    await page.locator('#relay-disconnect').click();
+    await status('未接続');
+    let received = 0;
+    const other = net.createServer(socket => { received++; socket.destroy(); });
+    await new Promise(resolve => other.listen(0, '127.0.0.1', resolve));
+    const otherUrl = `ws://127.0.0.1:${other.address().port}`;
+    await page.locator('#relay-url').fill(otherUrl);
+    assert.equal(await page.locator('#relay-key-status').textContent(), '再入力が必要');
+    assert.equal(await page.locator('#relay-key').getAttribute('required'), '');
+    assert.match(await page.locator('#relay-key').getAttribute('placeholder'), /接続先が変わった/);
+    await page.locator('.viewer-section').screenshot({ path: path.join(output, 'viewer-section-key-required.png') });
+    // 画面の入力チェックを通さず呼んでも、メインプロセスが拒否する
+    const rejected = await page.evaluate(url => window.liveComments.connectRelay({ url, key: '' }), otherUrl);
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.error, /接続キーを入力/);
+    // 保存してある URL を書き換えても、送らない
+    await app.close();
+    const preferences = JSON.parse(await fs.readFile(path.join(profile, 'preferences.json'), 'utf8'));
+    await fs.writeFile(path.join(profile, 'preferences.json'), JSON.stringify({ ...preferences, relayUrl: otherUrl }));
+    ({ page, overlay } = await launch());
+    await page.waitForFunction(url => document.getElementById('relay-url').value === url, otherUrl);
+    const tampered = await page.evaluate(url => window.liveComments.connectRelay({ url, key: '' }), otherUrl);
+    assert.equal(tampered.ok, false);
+    await wait(500);
+    assert.equal(received, 0);
+    other.close();
+    // 元の URL に戻せば、保存したキーで接続できる
+    await page.locator('#relay-url').fill(proxyUrl);
+    assert.equal(await page.locator('#relay-key-status').textContent(), '保存済み');
+    await page.locator('#relay-connect').click();
+    await status('接続中');
     assert.equal(logs.includes(KEY), false);
     console.log('PASS: 中継サーバーへの接続・公開URL・コピー・接続キーの非開示・通常の平文URLの拒否');
     console.log('PASS: リアクションの表示・24個の上限・右端と左端の帯・オフ・動きを減らす設定・OBS用');
     console.log('PASS: 自動の再接続と切断後の接続で同じ部屋へ戻り、過去分を表示しない・再起動後の復元');
+    console.log('PASS: 接続キーは保存先の中継サーバーにだけ送り、接続先が変わると再入力を求める');
     console.log(`スクリーンショット: ${output}`);
   } finally {
     viewer?.socket.close();

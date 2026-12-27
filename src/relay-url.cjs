@@ -16,7 +16,7 @@ function relayUrlOptions(argv) {
  *
  * @param {string} value 入力された URL。
  * @param {{allowLoopback?: boolean}} [options] true の場合だけループバックの ws を許す。
- * @return {{url: string, endpoint: string}|null} 使えない URL は null。
+ * @return {{url: string, endpoint: string, origin: string}|null} 使えない URL は null。origin は接続キーを紐づける単位。
  */
 function parseRelayUrl(value, { allowLoopback = false } = {}) {
   if (typeof value !== 'string') return null;
@@ -29,7 +29,9 @@ function parseRelayUrl(value, { allowLoopback = false } = {}) {
   const testOnly = allowLoopback && url.protocol === 'ws:' && LOOPBACK_HOSTS.includes(url.hostname);
   if ((!secure && !testOnly) || !url.hostname || url.pathname !== '/') return null;
   const scheme = url.protocol === 'https:' ? 'wss:' : url.protocol;
-  return { url: `${url.protocol}//${url.host}`, endpoint: `${scheme}//${url.host}/ws/broadcaster` };
+  // https と wss は同じ中継サーバーとして扱い、ポートは区別する
+  const origin = `${secure ? 'https:' : url.protocol}//${url.host}`;
+  return { url: `${url.protocol}//${url.host}`, endpoint: `${scheme}//${url.host}/ws/broadcaster`, origin };
 }
 
 /**

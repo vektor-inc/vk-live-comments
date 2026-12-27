@@ -11,6 +11,11 @@ const STABLE_MS = 60000;
 const SLEEP_GAP_MS = 5000;
 const MAX_MESSAGE_LENGTH = 4096;
 const OPEN = 1;
+const PROBE_INTERVAL_MS = 30000;
+const REPLY_TIMEOUT_MS = 10000;
+// 生存確認に使う、どの部屋でもない ID。部屋にいれば already_in_room、いなければ room_not_found が返るだけで何も変わらない
+const PROBE_MESSAGE = Object.freeze({ type: 'joinRoom', roomId: 'relay-alive-probe-0000' });
+const PROBE_ERRORS = ['already_in_room', 'room_not_found'];
 
 const INCOMPATIBLE = '中継サーバーに接続できませんでした。アプリと中継サーバーのバージョンを確認してください。';
 // 再接続しない切断コードと、表示する理由
@@ -50,9 +55,11 @@ class RelayClient {
    * @param {Function} [options.onStatus] 状態が変わったときに呼ぶ。
    * @param {Function} [options.onReactions] 種類ごとの回数を受け取る。
    * @param {boolean} [options.reactionsEnabled] 保存してある表示の設定。
+   * @param {number} [options.probeIntervalMs] 生存確認を送る間隔。
+   * @param {number} [options.replyTimeoutMs] 応答を待つ時間。
    */
-  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, reactionsEnabled = true }) {
-    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, reactionsEnabled });
+  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
+    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
     this.generation = 0;
     this.socket = null;
     this.endpoint = null;
@@ -84,6 +91,7 @@ class RelayClient {
     this.authenticated = false;
     this.inRoom = false;
     this.pending = null;
+    this.probes = 0;
     this.viewerUrl = '';
   }
 
@@ -215,11 +223,52 @@ class RelayClient {
     if (this.socket?.readyState === OPEN) this.socket.send(JSON.stringify(message));
   }
 
+  // 期限までに応答が無ければ切れたとみなす。タイマーはスリープ中に止まるため、挟んだ場合は待ち直す
+  expectReply(name, retry) {
+    const startedAt = this.clock.now();
+    const awakeStartedAt = this.clock.awakeNow();
+    this.setTimer(name, this.replyTimeoutMs, () => {
+      const slept = (this.clock.now() - startedAt) - (this.clock.awakeNow() - awakeStartedAt) >= SLEEP_GAP_MS;
+      if (slept) retry();
+      else this.lost();
+    });
+  }
+
+  // 無言の通信断に気づくため、一定の間隔で応答を確かめる
+  scheduleProbe() {
+    this.setTimer('probe', this.probeIntervalMs, () => {
+      this.scheduleProbe();
+      // 部屋の作成や復帰の応答待ちは、その期限で確かめる。前の確認を待つ間は、期限を掛け直さない
+      if (!this.pending && this.timers.alive === undefined) this.probe();
+    });
+  }
+
+  probe() {
+    this.probes++;
+    this.expectReply('alive', () => this.probe());
+    this.send(PROBE_MESSAGE);
+  }
+
+  // 部屋を作る・部屋へ戻る要求を送り、応答が無ければ切れたとみなす
+  request(pending, message) {
+    this.pending = pending;
+    const wait = () => this.expectReply('request', wait);
+    wait();
+    this.send(message);
+  }
+
+  settleRequest() {
+    this.pending = null;
+    this.clearTimer('request');
+  }
+
   receive(data, createRoom) {
     if (typeof data !== 'string' || data.length > MAX_MESSAGE_LENGTH) return;
     let message;
     try { message = JSON.parse(data); } catch { return; }
     if (!message || typeof message !== 'object') return;
+    // 何か届けば、接続は生きている
+    this.clearTimer('alive');
 
     // 認証の完了までは、ほかのメッセージを受け付けない
     if (message.type === 'authenticated') {
@@ -236,8 +285,13 @@ class RelayClient {
     } else if (message.type === 'roomClosed') {
       this.leaveRoom('公開 URL の受付が終了しました。続ける場合は、新しい公開 URL を作ってください。');
     } else if (message.type === 'error') {
+      // 応答は送った順に届くため、先に送った生存確認の分から引く
+      if (this.probes > 0 && PROBE_ERRORS.includes(message.code)) {
+        this.probes--;
+        return;
+      }
       const joining = this.pending === 'join';
-      this.pending = null;
+      this.settleRequest();
       if (message.code === 'room_not_found' && joining) this.leaveRoom('前の公開 URL は使えなくなりました。続ける場合は、新しい公開 URL を作ってください。');
       else this.update('connected', '中継サーバーが操作を受け付けませんでした。切断して、接続し直してください。');
     }
@@ -249,9 +303,9 @@ class RelayClient {
     this.clearTimer('attempt');
     this.clearTimer('limit');
     this.watchStability();
+    this.scheduleProbe();
     if (this.roomId) {
-      this.pending = 'join';
-      this.send({ type: 'joinRoom', roomId: this.roomId });
+      this.request('join', { type: 'joinRoom', roomId: this.roomId });
       this.update('connected', '中継サーバー 接続中');
     } else if (createRoom) {
       this.phase = 'connected';
@@ -261,15 +315,14 @@ class RelayClient {
 
   createRoom() {
     if (!this.authenticated || this.inRoom || this.pending) return;
-    this.pending = 'create';
-    this.send({ type: 'createRoom' });
+    this.request('create', { type: 'createRoom' });
     this.update('connected', '公開 URL を作っています…');
   }
 
   enterRoom({ roomId, viewerUrl, reactionsEnabled }) {
     if (!this.pending || typeof roomId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(roomId)) return;
     if (this.pending === 'join' && roomId !== this.roomId) return;
-    this.pending = null;
+    this.settleRequest();
     this.inRoom = true;
     this.roomId = roomId;
     this.viewerUrl = validViewerUrl(viewerUrl, roomId) ? viewerUrl : '';
@@ -281,7 +334,7 @@ class RelayClient {
   leaveRoom(message) {
     this.roomId = null;
     this.inRoom = false;
-    this.pending = null;
+    this.settleRequest();
     this.viewerUrl = '';
     this.update('connected', message);
   }
@@ -292,4 +345,4 @@ class RelayClient {
   }
 }
 
-module.exports = { RelayClient, reactionCounts };
+module.exports = { RelayClient, reactionCounts, PROBE_MESSAGE };

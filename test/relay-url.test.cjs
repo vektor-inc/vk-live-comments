@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const { relayUrlOptions, parseRelayUrl, validViewerUrl, validBroadcasterKey } = require('../src/relay-url.cjs');
 
 test('https と wss の URL を、配信者の接続先にする', () => {
-  assert.deepEqual(parseRelayUrl(' https://relay.example.com/ '), { url: 'https://relay.example.com', endpoint: 'wss://relay.example.com/ws/broadcaster' });
-  assert.deepEqual(parseRelayUrl('wss://relay.example.com:8443'), { url: 'wss://relay.example.com:8443', endpoint: 'wss://relay.example.com:8443/ws/broadcaster' });
+  assert.deepEqual(parseRelayUrl(' https://relay.example.com/ '), { url: 'https://relay.example.com', endpoint: 'wss://relay.example.com/ws/broadcaster', origin: 'https://relay.example.com' });
+  assert.deepEqual(parseRelayUrl('wss://relay.example.com:8443'), { url: 'wss://relay.example.com:8443', endpoint: 'wss://relay.example.com:8443/ws/broadcaster', origin: 'https://relay.example.com:8443' });
 });
 
 test('平文・ユーザー情報・クエリ・ハッシュ・パス付きの URL を拒否する', () => {

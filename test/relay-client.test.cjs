@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { RelayClient, reactionCounts } = require('../src/relay-client.cjs');
+const { RelayClient, reactionCounts, PROBE_MESSAGE } = require('../src/relay-client.cjs');
 
 const KEY = 'dummy-broadcaster-key-for-unit-test-0001';
 const ENDPOINT = 'wss://relay.example.test/ws/broadcaster';
@@ -36,7 +36,7 @@ function createClock() {
   };
 }
 
-function setup({ random = () => 1, reactionsEnabled = true } = {}) {
+function setup({ random = () => 1, reactionsEnabled = true, ...options } = {}) {
   const sockets = [];
   class FakeSocket extends EventTarget {
     constructor(url, options) {
@@ -44,7 +44,13 @@ function setup({ random = () => 1, reactionsEnabled = true } = {}) {
       Object.assign(this, { url, options, readyState: 0, sent: [], closed: false });
       sockets.push(this);
     }
-    send(data) { this.sent.push(JSON.parse(data)); }
+    // 生存確認には、silent にしない限り中継サーバーと同じ応答を返す
+    send(data) {
+      const message = JSON.parse(data);
+      if (message.roomId !== PROBE_MESSAGE.roomId) { this.sent.push(message); return; }
+      this.probes = (this.probes || 0) + 1;
+      if (!this.silent) this.deliver({ type: 'error', code: 'already_in_room' });
+    }
     close() { this.closed = true; this.readyState = 3; }
     deliver(data) {
       this.readyState = 1;
@@ -58,7 +64,7 @@ function setup({ random = () => 1, reactionsEnabled = true } = {}) {
   const clock = createClock();
   const reactions = [];
   const statuses = [];
-  const client = new RelayClient({ WebSocketImpl: FakeSocket, clock, random, reactionsEnabled, onReactions: c => reactions.push(c), onStatus: s => statuses.push(s) });
+  const client = new RelayClient({ WebSocketImpl: FakeSocket, clock, random, reactionsEnabled, onReactions: c => reactions.push(c), onStatus: s => statuses.push(s), ...options });
   const last = () => sockets.at(-1);
   const authenticate = () => last().deliver({ type: 'authenticated' });
   const room = (extra = {}) => last().deliver({ type: 'room', roomId: ROOM, viewerUrl: VIEWER_URL, reactionsEnabled: true, ...extra });
@@ -293,4 +299,105 @@ test('サーバーからの値を検証し、不正なものは使わない', ()
   assert.equal(t.client.status.viewerUrl, '');
   assert.match(t.client.status.message, /公開 URL を受け取れません/);
   assert.deepEqual(t.reactions, []);
+});
+
+test('認証後は30秒ごとに生存を確かめ、応答があれば接続を保つ', () => {
+  const t = setup();
+  t.join();
+  const statuses = t.statuses.length;
+  t.clock.advance(29999);
+  assert.equal(t.last().probes, undefined);
+  t.clock.advance(1);
+  assert.equal(t.last().probes, 1);
+  t.clock.advance(5 * MINUTES);
+  assert.equal(t.last().probes, 11);
+  assert.equal(t.sockets.length, 1);
+  // 生存確認の応答で、表示する状態を変えない
+  assert.equal(t.statuses.length, statuses);
+});
+
+test('生存確認に10秒応答が無ければ、切れたとみなして接続し直す', () => {
+  const t = setup();
+  t.join();
+  t.last().silent = true;
+  t.clock.advance(39999);
+  assert.equal(t.client.status.phase, 'connected');
+  t.clock.advance(1);
+  assert.equal(t.client.status.phase, 'reconnecting');
+  assert.equal(t.last().closed, true);
+  t.clock.advance(1000);
+  t.authenticate();
+  assert.deepEqual(t.last().sent, [{ type: 'joinRoom', roomId: ROOM }]);
+});
+
+test('生存確認のほかのメッセージが届けば、切れたとみなさない', () => {
+  const t = setup();
+  t.join();
+  t.last().silent = true;
+  t.clock.advance(30000);
+  t.last().deliver({ type: 'reactions', counts: { heart: 1 } });
+  t.clock.advance(20000);
+  assert.equal(t.client.status.phase, 'connected');
+});
+
+test('生存確認の応答を、部屋の作成の応答と取り違えない', () => {
+  const t = setup();
+  t.connect();
+  t.last().drop();
+  t.clock.advance(1000);
+  t.authenticate();
+  t.last().silent = true;
+  t.clock.advance(30000);
+  // 生存確認の応答が届く前に、利用者が公開 URL を作る
+  t.client.createRoom();
+  t.last().deliver({ type: 'error', code: 'room_not_found' });
+  assert.equal(t.client.pending, 'create');
+  assert.equal(t.client.status.canCreateRoom, false);
+  t.room();
+  assert.equal(t.client.status.viewerUrl, VIEWER_URL);
+});
+
+test('部屋の作成や復帰の応答が10秒無ければ接続し直し、待つ間は生存確認を送らない', () => {
+  for (const prepare of [t => t.connect(), t => { t.join(); t.client.disconnect(); t.connect(); }]) {
+    const t = setup();
+    prepare(t);
+    t.authenticate();
+    const socket = t.last();
+    t.clock.advance(9999);
+    assert.equal(socket.closed, false);
+    t.clock.advance(1);
+    assert.equal(socket.closed, true);
+    assert.equal(t.client.status.phase, 'reconnecting');
+    assert.equal(socket.probes, undefined);
+  }
+});
+
+test('応答待ちの間にスリープを挟んだ場合は、切れたとみなさず待ち直す', () => {
+  const t = setup();
+  t.join();
+  t.last().silent = true;
+  t.clock.advance(30000);
+  t.clock.sleep(60 * MINUTES);
+  t.clock.advance(10000);
+  assert.equal(t.client.status.phase, 'connected');
+  assert.equal(t.last().probes, 2);
+  t.clock.advance(10000);
+  assert.equal(t.client.status.phase, 'reconnecting');
+
+  const requesting = setup();
+  requesting.connect();
+  requesting.authenticate();
+  requesting.clock.sleep(MINUTES);
+  requesting.clock.advance(10000);
+  assert.equal(requesting.client.status.phase, 'connected');
+  requesting.clock.advance(10000);
+  assert.equal(requesting.client.status.phase, 'reconnecting');
+});
+
+test('応答待ちより短い間隔で確かめても、期限を掛け直さずに通信断を検知する', () => {
+  const t = setup({ probeIntervalMs: 150, replyTimeoutMs: 300 });
+  t.join();
+  t.last().silent = true;
+  t.clock.advance(450);
+  assert.equal(t.client.status.phase, 'reconnecting');
 });

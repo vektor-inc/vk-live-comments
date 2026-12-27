@@ -4,8 +4,9 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 class KeyStore {
-  constructor(file, encryption, label = 'APIキー') {
+  constructor(file, encryption, label = 'APIキー', maxLength = 512) {
     this.label = label;
+    this.maxLength = maxLength;
     this.file = file;
     this.encryption = encryption;
     this.hasSavedKey = fs.existsSync(file);
@@ -25,7 +26,7 @@ class KeyStore {
   }
 
   async write(key) {
-    if (typeof key !== 'string' || !key.trim() || key.length > 512) throw new Error(`${this.label}を入力してください。`);
+    if (typeof key !== 'string' || !key.trim() || key.length > this.maxLength) throw new Error(`${this.label}を入力してください。`);
     await this.requireEncryption();
     const encrypted = await this.encryption.encryptStringAsync(key.trim());
     if (!Buffer.isBuffer(encrypted) || !encrypted.length) throw new Error(`${this.label}を暗号化できませんでした。`);

@@ -3,6 +3,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { YouTubeChat, videoIdFrom } = require('./youtube.cjs');
 const { KeyStore } = require('./key-store.cjs');
+const { RelayKey } = require('./relay-key.cjs');
 const { CommentPlayback } = require('./comment-playback.cjs');
 const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout, loadReactionsEnabled, saveReactionsEnabled, loadRelayUrl, saveRelayUrl } = require('./preferences.cjs');
 const { RelayClient } = require('./relay-client.cjs');
@@ -17,9 +18,11 @@ if (hiddenTest) {
 }
 const keyStore = new KeyStore(path.join(app.getPath('userData'), 'youtube-api-key.enc'), safeStorage);
 const preferencesFile = path.join(app.getPath('userData'), 'preferences.json');
-const relayKeyStore = new KeyStore(path.join(app.getPath('userData'), 'relay-broadcaster-key.enc'), safeStorage, '接続キー');
+const relayKey = new RelayKey(path.join(app.getPath('userData'), 'relay-broadcaster-key.enc'), safeStorage);
 const relayOptions = relayUrlOptions(process.argv);
 let relayUrl = loadRelayUrl(preferencesFile, relayOptions);
+// 画面の案内に使う、接続キーの保存先。送ってよいかは接続のたびに暗号化した中身で判定する
+let relayKeyOrigin = parseRelayUrl(relayUrl, relayOptions)?.origin || '';
 let reactionsEnabled = loadReactionsEnabled(preferencesFile);
 let relayRequest = 0;
 let onlineTimer;
@@ -61,7 +64,7 @@ function showReactions(counts) {
 }
 
 function state() {
-  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayUrl, hasSavedKey: relayKeyStore.hasSavedKey }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayUrl, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayKeyOrigin }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {
@@ -285,16 +288,24 @@ handle('relay-connect', async options => {
     const target = parseRelayUrl(options?.url, relayOptions);
     if (!target) throw new Error('中継サーバーの URL は https:// か wss:// で始まる、ホスト名までの形で入力してください。');
     const enteredKey = typeof options.key === 'string' ? options.key.trim() : '';
-    const key = enteredKey || (relayKeyStore.hasSavedKey ? await relayKeyStore.load() : '');
-    if (!key) throw new Error('接続キーを入力してください。');
-    if (!validBroadcasterKey(key)) throw new Error('接続キーは、空白を含まない半角の英数字と記号で32〜512文字です。');
-    if (enteredKey) await relayKeyStore.save(enteredKey);
+    if (!enteredKey && !relayKey.hasSavedKey) throw new Error('接続キーを入力してください。');
+    if (enteredKey && !validBroadcasterKey(enteredKey)) throw new Error('接続キーは、空白を含まない半角の英数字と記号で32〜512文字です。');
+    // 保存したキーは、保存したときの中継サーバーにだけ送る
+    const key = enteredKey || await relayKey.load(target.origin);
+    if (enteredKey) {
+      await relayKey.save(target.origin, enteredKey);
+      relayKeyOrigin = target.origin;
+    }
     await saveRelayUrl(preferencesFile, target.url, relayOptions);
     relayUrl = target.url;
     if (request !== relayRequest) return { ok: false, error: '接続を中止しました。' };
     relay.connect({ endpoint: target.endpoint, key });
     return { ok: true };
-  } catch (error) { publish(); return { ok: false, error: error.message }; }
+  } catch (error) {
+    if (typeof error.savedOrigin === 'string') relayKeyOrigin = error.savedOrigin;
+    publish();
+    return { ok: false, error: error.message };
+  }
 });
 handle('relay-disconnect', () => { relayRequest++; relay.disconnect(); });
 handle('relay-create-room', () => relay.createRoom());
