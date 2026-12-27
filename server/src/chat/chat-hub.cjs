@@ -3,6 +3,7 @@ const { send } = require('../send.cjs');
 const { parseItems } = require('./chat-items.cjs');
 const { createOutbox, historyFrames } = require('./chat-outbox.cjs');
 const { createHistoryGate } = require('./history-gate.cjs');
+const { createModeration } = require('./moderation.cjs');
 const { createYouTubeApi } = require('./youtube-api.cjs');
 
 const SECOND = 1000;
@@ -46,7 +47,7 @@ function remember(collection, limit) {
  * @param {Object} options.logger        記録先。固定の文だけを渡す。
  * @param {Function} [options.fetchImpl] fetch。
  * @param {Function} options.onEnded     ルームの配信が終了したかを受け取る（room, ended）。
- * @param {number} options.historyBytesPerWindow     履歴を送り始める量の上限（全体）。
+ * @param {number} options.historyBytesPerWindow     期間ごとに履歴を送る量の上限（全体）。
  * @param {number} options.historyRoomBytesPerWindow 同じく、ルームごとの上限。
  * @return {Object} enabled / sync / join / leave / stop。
  */
@@ -56,8 +57,8 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
   const entries = new Map();
   const outboxes = new Map();
   const gate = createHistoryGate({ clock, totalBytes: historyBytesPerWindow, roomBytes: historyRoomBytesPerWindow });
-  // 配信者の接続が切れた時点で未送信だった削除と追放。同じルームへ戻ったら送る
-  const carried = new WeakMap();
+  // ルームで指定した動画の削除と追放。配信者が同じルームへ戻るたびに、全部を送り直す
+  const ledgers = new WeakMap();
   // ルームが指定している動画と、直近の取得による待ち時間
   const bindings = new Map();
   const roomNotBefore = new WeakMap();
@@ -85,33 +86,48 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     return box;
   }
 
+  function record(room, change) {
+    if (!ledgers.has(room)) ledgers.set(room, createModeration());
+    ledgers.get(room).add(change);
+  }
+
+  // 動画の、ここまでの削除と追放
+  const moderationOf = (entry) => ({
+    videoId: entry.videoId,
+    ids: [...entry.removed],
+    authors: [...entry.banned].map(([by, before]) => ({ by, before })),
+  });
+
+  // held は、参加した時点の直近の一覧に、順番を待つ間の追加分を足して、削除されたものを除いた内容
+  function historyFor(entry, held) {
+    const same = held.length === entry.buffer.length && held.every((message, i) => message === entry.buffer[i]);
+    if (!same) return historyFrames(entry.videoId, held);
+    // 同じ内容は、動画ごとに組み立てたものを使い回す
+    entry.history ??= historyFrames(entry.videoId, entry.buffer);
+    return entry.history;
+  }
+
   // 視聴者へ直近の一覧を送る。ほかの配信が滞らないように、順番と量を限る
   function sendHistory(socket, room) {
     const box = outbox(socket, room);
     const entry = bindings.get(room);
     if (!entry?.buffer.length) return;
-    box.hold();
-    gate.request(room, socket, () => {
-      // 同じ内容は、動画ごとに組み立てたものを使い回す
-      entry.history ??= historyFrames(entry.videoId, entry.buffer);
-      const { bytes, frames } = entry.history;
-      return { bytes, start: () => box.start(frames) };
+    box.hold(entry.buffer);
+    gate.request(room, socket, {
+      offer: () => box.offerHistory((held) => historyFor(entry, held)),
+      send: () => box.sendHistory(),
     });
   }
 
-  // 接続した時と動画が変わった時に送る、直近の一覧。配信者には、切れている間の削除も伝える
-  function sendSnapshot(socket, room) {
+  // 接続した時と動画が変わった時に送る、直近の一覧。配信者には、moderation で指定した削除と追放を先に伝える
+  function sendSnapshot(socket, room, moderation = []) {
     const entry = bindings.get(room);
     if (!socket.isBroadcaster) {
       sendHistory(socket, room);
-    } else if (entry) {
-      outbox(socket, room).push({
-        videoId: entry.videoId,
-        ids: [...entry.removed],
-        authors: [...entry.banned].map(([by, before]) => ({ by, before })),
-        items: entry.buffer,
-      });
+      return;
     }
+    for (const change of moderation) outbox(socket, room).push(change);
+    if (entry) outbox(socket, room).push({ videoId: entry.videoId, items: entry.buffer });
   }
 
   function setStatus(entry, status, log = true) {
@@ -189,6 +205,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     remember(entry.banned, BANNED_LIMIT);
 
     const items = [...added.values()];
+    for (const room of entry.rooms) record(room, { videoId: entry.videoId, ids, authors });
     entry.buffer = [...entry.buffer, ...items]
       .filter((message) => !entry.removed.has(message.id) && !(message.at <= entry.banned.get(message.by)))
       .slice(-BUFFER_ITEMS);
@@ -376,6 +393,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       if (blocked.until > clock.now() && entry.status !== 'ended') setStatus(entry, blocked.status);
       bindings.set(room, entry);
       entry.rooms.add(room);
+      record(room, moderationOf(entry));
     }
     // 破棄したルームの追加分は捨て、削除と追放は配信者へ送りきる
     if (closed) {
@@ -389,7 +407,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       gate.cancel(room, socket);
       outbox(socket, room).push({ videoId: videoId || '', reset: true });
       sendStatus(socket, room);
-      sendSnapshot(socket, room);
+      sendSnapshot(socket, room, entry ? [moderationOf(entry)] : []);
     }
     onEnded(room, entry?.status === 'ended');
   }
@@ -398,10 +416,6 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     const box = outboxes.get(socket);
     if (!box) return;
     gate.cancel(box.room, socket);
-    if (socket.isBroadcaster) {
-      const pending = box.take();
-      if (pending.length) carried.set(box.room, [...(carried.get(box.room) ?? []), ...pending]);
-    }
     box.stop();
     outboxes.delete(socket);
   }
@@ -419,7 +433,8 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     sync(room, closed = false) {
       if (!enabled) return;
       const videoId = closed ? '' : room.videoId;
-      if ((bindings.get(room)?.videoId ?? '') !== videoId) rebind(room, videoId, closed);
+      // 破棄は、映像の指定が無いルームでも後始末する
+      if (closed || (bindings.get(room)?.videoId ?? '') !== videoId) rebind(room, videoId, closed);
       const entry = bindings.get(room);
       if (entry) schedule(entry);
     },
@@ -428,13 +443,9 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     join(socket, room) {
       sendStatus(socket, room);
       if (!enabled) return;
-      if (socket.isBroadcaster) {
-        for (const removal of carried.get(room) ?? []) outbox(socket, room).push(removal);
-        carried.delete(room);
-      } else {
-        outbox(socket, room).push({ videoId: bindings.get(room)?.videoId ?? '', reset: true });
-      }
-      sendSnapshot(socket, room);
+      if (!socket.isBroadcaster) outbox(socket, room).push({ videoId: bindings.get(room)?.videoId ?? '', reset: true });
+      // 配信者には、このルームで指定した全部の動画の分を、戻るたびに送り直す
+      sendSnapshot(socket, room, ledgers.get(room)?.changes());
     },
 
     stop() {

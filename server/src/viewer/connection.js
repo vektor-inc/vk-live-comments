@@ -258,6 +258,9 @@
         this.update();
       } else if (message?.type === 'chat' && Array.isArray(message.items)) {
         this.onChat({ type: 'chat', reset: message.reset === true, items: message.items.filter(isMessage) });
+      } else if (message?.type === 'chatRemove' && (message.all === true || message.scope === 'room')) {
+        // 個別に消せない場合は、一覧を捨てる
+        this.onChat({ type: 'chat', reset: true, items: [] });
       } else if (message?.type === 'chatRemove' && Array.isArray(message.ids) && Array.isArray(message.authors)) {
         const authors = message.authors.filter((ban) => typeof ban?.by === 'string' && Number.isFinite(ban.before));
         this.onChat({ type: 'chatRemove', ids: message.ids.filter((id) => typeof id === 'string'), authors });

@@ -1,5 +1,7 @@
 // 1接続あたりの送信を小分けにして、送信待ちの上限（64KiB）と、Mac アプリの受信上限（4096バイト）に収める
+const { WebSocket } = require('ws');
 const { send, sendData } = require('../send.cjs');
+const { createModeration } = require('./moderation.cjs');
 
 const MAX_FRAME_BYTES = 4000;
 const WINDOW_BYTES = 16 * 1024;
@@ -12,22 +14,14 @@ const MAX_CLOSING_BYTES = 32 * 1024;
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 
 // queue の先頭から、上限に収まる分を frame へ移す。空の frame には、必ず1件は入れる
-function fill(frame, key, queue, size) {
+function fill(frame, queue) {
+  let size = bytes(frame);
   while (queue.length) {
     const next = bytes(queue[0]) + 1;
-    const empty = !(frame.ids?.length || frame.authors?.length || frame.items?.length);
-    if (size + next > MAX_FRAME_BYTES && !empty) break;
-    frame[key].push(queue.shift());
+    if (size + next > MAX_FRAME_BYTES && frame.items.length) break;
+    frame.items.push(queue.shift());
     size += next;
   }
-  return size;
-}
-
-// 削除と追放の1まとまりから、1通分を取り出す
-function removalFrame(removal) {
-  const frame = { type: 'chatRemove', videoId: removal.videoId, ids: [], authors: [] };
-  fill(frame, 'authors', removal.authors, fill(frame, 'ids', removal.ids, bytes(frame)));
-  return frame;
 }
 
 /**
@@ -35,59 +29,52 @@ function removalFrame(removal) {
  *
  * @param {string} videoId 動画 ID。
  * @param {Object[]} items コメント。
- * @return {{bytes: number, frames: string[]}} 合計の大きさと、1通ごとの JSON。
+ * @return {Object[]} 1通ごとの { data: JSON, bytes, items }。
  */
 function historyFrames(videoId, items) {
   const queue = [...items];
-  const history = { bytes: 0, frames: [] };
+  const frames = [];
   while (queue.length) {
     const frame = { type: 'chat', videoId, items: [] };
-    fill(frame, 'items', queue, bytes(frame));
+    fill(frame, queue);
     const data = JSON.stringify(frame);
-    history.frames.push(data);
-    history.bytes += Buffer.byteLength(data);
+    frames.push({ data, bytes: Buffer.byteLength(data), items: frame.items });
   }
-  return history;
+  return frames;
 }
+
+// 削除されたか、追放された投稿者のコメント
+const isRemoved = (item, { ids = [], authors = [] }) => ids.includes(item.id)
+  || authors.some((ban) => ban.by === item.by && item.at <= ban.before);
 
 /**
  * @param {Object} socket 送り先。
  * @param {Object} clock  setTimeout / clearTimeout を持つ時計。
- * @return {Object} push / hold / start / close / take / stop。
+ * @return {Object} push / hold / offerHistory / sendHistory / close / stop。
  */
 function createOutbox(socket, clock) {
   let reset = false;
-  // 削除と追放は、どの動画のものかを保って順に持つ
-  let removals = [];
-  let history = [];
+  const removals = createModeration();
   let items = [];
   let videoId = '';
-  // 直近の一覧を送る順番を待つ間は、追加分を送らない
+  // 直近の一覧を送り終えるまでは、追加分を送らない
   let held = false;
+  // 送っている途中の、直近の一覧の残り
+  let history = null;
   let timer = null;
   // 今の期間に送った大きさ
   let spent = 0;
 
-  const waiting = () => reset || removals.length > 0 || (!held && (history.length > 0 || items.length > 0));
+  const waiting = () => reset || !removals.empty || (!held && items.length > 0);
 
-  // 一覧を捨てる指示、削除と追放、直近の一覧、追加の順に1通送る。送った大きさを返し、送れなければ null
+  // 一覧を捨てる指示、削除と追放、追加の順に1通送る。送った大きさを返し、送れなければ null
   function sendNext() {
-    if (!reset && removals.length) {
-      const [removal] = removals;
-      const frame = removalFrame(removal);
-      if (!removal.ids.length && !removal.authors.length) removals.shift();
-      if (send(socket, frame)) return bytes(frame);
-      // 送れなかった削除と追放は、次の接続へ引き継げるように戻す
-      removals.unshift({ videoId: frame.videoId, ids: frame.ids, authors: frame.authors });
-      return null;
+    let frame = !reset && removals.next(MAX_FRAME_BYTES);
+    if (!frame) {
+      frame = { type: 'chat', videoId, ...(reset ? { reset: true } : {}), items: [] };
+      reset = false;
+      if (!held) fill(frame, items);
     }
-    if (!reset && history.length) {
-      const data = history.shift();
-      return sendData(socket, data) ? Buffer.byteLength(data) : null;
-    }
-    const frame = { type: 'chat', videoId, ...(reset ? { reset: true } : {}), items: [] };
-    reset = false;
-    if (!held) fill(frame, 'items', items, bytes(frame));
     return send(socket, frame) ? bytes(frame) : null;
   }
 
@@ -106,49 +93,53 @@ function createOutbox(socket, clock) {
     }, WINDOW_MS);
   }
 
-  // 未送信の削除と追放を取り出す
-  function take() {
-    return removals.splice(0);
+  function release() {
+    held = false;
+    history = null;
+    flush();
   }
 
   return {
-    take,
-
     stop() {
       clock.clearTimeout(timer);
       timer = null;
       spent = 0;
       reset = false;
       held = false;
-      removals = [];
-      history = [];
+      history = null;
+      removals.clear();
       items = [];
     },
 
     /**
      * @param {Object} change
-     * @param {string} change.videoId     どの動画の内容か。
+     * @param {string} [change.videoId]   どの動画の内容か。
      * @param {boolean} [change.reset]    表示中の一覧を捨ててもらう。
+     * @param {string} [change.scope]     'room' は、ルームで受け取った全部を消す指示。
+     * @param {boolean} [change.all]      その動画の全部を消す指示。
      * @param {string[]} [change.ids]     削除されたコメントの ID。
      * @param {Object[]} [change.authors] 追放された投稿者の { by, before }。
      * @param {Object[]} [change.items]   追加するコメント。
      */
     push(change) {
-      const { ids = [], authors = [] } = change;
       if (change.reset) {
-        history = [];
         items = [];
         videoId = change.videoId;
         held = false;
+        history = null;
         reset = true;
         // 視聴者は一覧ごと捨てる。配信者は前の動画のコメントを持ち続けるため、削除と追放は残す
-        if (!socket.isBroadcaster) removals = [];
+        if (!socket.isBroadcaster) removals.clear();
       }
-      if (ids.length || authors.length) {
-        removals.push({ videoId: change.videoId, ids: [...ids], authors: [...authors] });
-        // 消すコメントは、送る前の分からも外す
-        items = items.filter((item) => !ids.includes(item.id)
-          && !(change.videoId === videoId && authors.some((ban) => ban.by === item.by && item.at <= ban.before)));
+      removals.add(change);
+      // 消すコメントは、送る前の分からも外す
+      if (change.videoId === videoId && (change.ids?.length || change.authors?.length)) {
+        items = items.filter((item) => !isRemoved(item, change));
+        const rest = history?.flatMap((frame) => frame.items) ?? [];
+        if (rest.some((item) => isRemoved(item, change))) {
+          history = historyFrames(videoId, rest.filter((item) => !isRemoved(item, change)));
+          if (!history.length) release();
+        }
       }
       if (change.items?.length) {
         videoId = change.videoId;
@@ -157,33 +148,57 @@ function createOutbox(socket, clock) {
       flush();
     },
 
-    // 直近の一覧を送れるまで、追加分を止めておく
-    hold() {
+    // 直近の一覧を送れるまで、追加分を一覧の後ろに足して止めておく
+    hold(recent) {
       held = true;
+      history = null;
+      items = [...recent];
     },
 
-    // 止めていた間の分は直近の一覧に含まれるため、置き換える
-    start(frames) {
-      held = false;
-      removals = [];
-      items = [];
-      history = [...frames];
-      flush();
+    /**
+     * 直近の一覧の、次の1通の大きさを調べる。
+     *
+     * @param {Function} build 止めている一覧を受け取り、送る形（historyFrames の形）を返す。
+     * @return {?number} 大きさ。今は送れない場合は 0、送るものが無い場合は null。
+     */
+    offerHistory(build) {
+      if (!held || socket.readyState !== WebSocket.OPEN) return null;
+      if (reset || !removals.empty || spent >= WINDOW_BYTES) return 0;
+      if (!history) {
+        history = [...build(items)];
+        items = [];
+      }
+      if (history.length) return history[0].bytes;
+      release();
+      return null;
+    },
+
+    // offerHistory() で調べた1通を送る。まだ残りがあれば true
+    sendHistory() {
+      const frame = history.shift();
+      if (!sendData(socket, frame.data)) return false;
+      spent += frame.bytes;
+      if (history.length) {
+        flush();
+        return true;
+      }
+      release();
+      return false;
     },
 
     // ルームを終える前に、未送信の削除と追放を、間隔を空けずに送る
     close() {
-      const pending = take();
-      const size = pending.reduce((sum, removal) => sum + bytes(removal), 0);
-      if (size > MAX_CLOSING_BYTES) {
-        for (const id of new Set(pending.map((removal) => removal.videoId))) {
-          send(socket, { type: 'chatRemove', videoId: id, ids: [], authors: [], all: true });
+      const changes = removals.changes();
+      const frames = [];
+      for (let frame = removals.next(MAX_FRAME_BYTES); frame; frame = removals.next(MAX_FRAME_BYTES)) frames.push(frame);
+      if (frames.reduce((sum, frame) => sum + bytes(frame), 0) > MAX_CLOSING_BYTES) {
+        for (const change of changes) {
+          send(socket, change.scope ? { type: 'chatRemove', scope: change.scope }
+            : { type: 'chatRemove', videoId: change.videoId, ids: [], authors: [], all: true });
         }
         return;
       }
-      for (const removal of pending) {
-        while (removal.ids.length || removal.authors.length) send(socket, removalFrame(removal));
-      }
+      for (const frame of frames) send(socket, frame);
     },
   };
 }

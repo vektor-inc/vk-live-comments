@@ -1,11 +1,11 @@
-// 視聴者へ直近の一覧（履歴）を送り始める量を、一定の期間ごとに限る。超える分は順番を待つ
+// 視聴者へ直近の一覧（履歴）を送る量を、一定の期間ごとに限る。超える分は次の期間を待つ
 const WINDOW_MS = 250;
 
 /**
  * @param {Object} options
  * @param {Object} options.clock      setTimeout / clearTimeout を持つ時計。
- * @param {number} options.totalBytes 1期間に送り始める量（全体）。
- * @param {number} options.roomBytes  1期間に送り始める量（ルームごと）。
+ * @param {number} options.totalBytes 1期間に送る量（全体）。1通の上限以上にする。
+ * @param {number} options.roomBytes  1期間に送る量（ルームごと）。1通の上限以上にする。
  * @return {Object} request / cancel / stop。
  */
 function createHistoryGate({ clock, totalBytes, roomBytes }) {
@@ -15,27 +15,33 @@ function createHistoryGate({ clock, totalBytes, roomBytes }) {
   let used = 0;
   let timer = null;
 
-  // 期間の最初の1件は、上限より大きくても通す。後回しになり続けないようにする
-  const fits = (spent, limit, size) => spent === 0 || spent + size <= limit;
+  // ルームの中の、今送れる最初の接続の1通を送る。送れない接続は飛ばし、終わった接続は外す
+  function sendOne(room, queue) {
+    for (const [socket, job] of queue) {
+      const size = job.offer();
+      if (size === null) queue.delete(socket);
+      if (!size) continue;
+      const spent = roomUsed.get(room) ?? 0;
+      if (used + size > totalBytes || spent + size > roomBytes) return false;
+      used += size;
+      roomUsed.set(room, spent + size);
+      if (!job.send()) queue.delete(socket);
+      return true;
+    }
+    return false;
+  }
 
-  // ルームを順に回して、上限に収まる間、1件ずつ送り始める
+  // ルームを順に回して、上限に収まる間、1通ずつ送る
   function grant() {
     let progressed = true;
     while (progressed) {
       progressed = false;
       for (const [room, queue] of [...queues]) {
-        const [socket, prepare] = queue.entries().next().value;
-        const { bytes, start } = prepare();
-        const spent = roomUsed.get(room) ?? 0;
-        if (!fits(used, totalBytes, bytes) || !fits(spent, roomBytes, bytes)) continue;
-        used += bytes;
-        roomUsed.set(room, spent + bytes);
+        const sent = sendOne(room, queue);
+        if (sent) progressed = true;
         // 送ったルームは後ろへ回す
-        queue.delete(socket);
-        queues.delete(room);
-        if (queue.size) queues.set(room, queue);
-        progressed = true;
-        start();
+        if (sent || !queue.size) queues.delete(room);
+        if (sent && queue.size) queues.set(room, queue);
       }
     }
   }
@@ -53,13 +59,14 @@ function createHistoryGate({ clock, totalBytes, roomBytes }) {
 
   return {
     /**
-     * @param {Object} room      接続が参加しているルーム。
-     * @param {Object} socket    送り先。同じ接続の前の依頼は置き換える。
-     * @param {Function} prepare 送る量と送り始める処理（{ bytes, start }）を返す。
+     * @param {Object} room   接続が参加しているルーム。
+     * @param {Object} socket 送り先。同じ接続の前の依頼は置き換える。
+     * @param {Object} job    offer()（次の1通の大きさ。今は送れなければ 0、もう無ければ null）と、
+     *                        send()（送って、残りがあれば true）。
      */
-    request(room, socket, prepare) {
+    request(room, socket, job) {
       if (!queues.has(room)) queues.set(room, new Map());
-      queues.get(room).set(socket, prepare);
+      queues.get(room).set(socket, job);
       grant();
       arm();
     },

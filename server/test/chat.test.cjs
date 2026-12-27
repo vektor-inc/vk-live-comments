@@ -7,6 +7,10 @@ const { MAX_FRAME_BYTES } = require('../src/chat/chat-outbox.cjs');
 const { parseItems } = require('../src/chat/chat-items.cjs');
 const { authorKey } = require('../src/chat/author-key.cjs');
 const { classify } = require('../src/chat/youtube-api.cjs');
+// 削除が Mac アプリの一覧に反映されることは、アプリ側の実装で確かめる
+const { CommentList } = require('../../src/comment-list.cjs');
+const { CommentPlayback } = require('../../src/comment-playback.cjs');
+const { relayComments, relayRemovals } = require('../../src/relay-chat.cjs');
 
 const API_KEY = 'dummy-youtube-api-key-for-test-0001';
 const VIDEO = 'dQw4w9WgXcQ';
@@ -425,50 +429,170 @@ async function firstFetch(context) {
   await context.broadcaster.sync();
 }
 
-// 削除の通知が1回の送信の期間に収まらない件数
-const manyDeletes = (count) => ({ items: Array.from({ length: count }, (_, i) => deleted(`${'x'.repeat(100)}${i}`)) });
+// 削除の通知が1回の送信の期間（16KiB）に収まらない件数
+const fillers = (count) => Array.from({ length: count }, (_, i) => deleted(`${'x'.repeat(100)}${i}`));
 const removedIds = (messages, videoId) => messages.filter((m) => m.type === 'chatRemove' && m.videoId === videoId).flatMap((m) => m.ids);
 
-test('未送信の削除は、動画の切り替え・接続し直し・ルームの終了で失われない', async (t) => {
-  for (const step of ['switch', 'reconnect', 'end']) {
-    const context = await setup(t, { video: '' });
-    context.youtube.pages.push(manyDeletes(220));
-    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
-    await context.broadcaster.sync();
-    await firstFetch(context);
-    assert.ok(removedIds(context.broadcaster.inbox, VIDEO).length < 220, step);
-    let client = context.broadcaster;
-    if (step === 'end') client.send({ type: 'endRoom' });
-    else client.send({ type: 'setVideo', videoId: OTHER });
+// Mac アプリの受け取り。部屋に入っている間の通知だけを反映する（relay-client.cjs と main.cjs）
+function createMac() {
+  const playback = new CommentPlayback({ onChange() {}, schedule: () => 1, cancel() {}, delaySeconds: 0 });
+  const list = new CommentList({ playback });
+  let roomId = null;
+  const discard = (matches) => list.discard((c) => c.relayRoomId !== undefined && matches(c));
+  return {
+    add: (comment) => list.add(comment),
+    ids: () => list.comments.map((c) => c.id.slice('youtube:'.length)).sort(),
+    roomLost: (id) => discard((c) => c.relayRoomId === id),
+    receive(messages) {
+      for (const message of messages) {
+        if (message.type === 'room') roomId = message.roomId;
+        else if (message.type === 'roomClosed') roomId = null;
+        else if (!roomId) continue;
+        else if (message.type === 'chat') relayComments(message).forEach((c) => list.add({ ...c, relayRoomId: roomId }));
+        else if (message.type === 'chatRemove') {
+          const change = relayRemovals(message);
+          if (!change) continue;
+          if (change.scope) discard((c) => c.relayRoomId === roomId);
+          else if (change.all) discard((c) => c.videoId === change.videoId);
+          else list.remove(change);
+        }
+      }
+    },
+  };
+}
+
+// 時計を進めずに、予約した取得を1回実行する
+async function poll(context) {
+  for (let round = 0; round < 3; round += 1) {
+    context.clock.advance(0);
+    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+  await context.broadcaster.sync();
+}
+
+/**
+ * 旧動画のコメント3件を Mac が受け取った後で、1件を削除、1件の投稿者を追放する。
+ * 削除と追放の通知は、送信の期間に収まらない削除の後ろに並ぶ。
+ */
+async function moderated(t) {
+  const context = await setup(t, { video: '' });
+  const mac = createMac();
+  mac.receive([{ type: 'room', roomId: context.roomId }]);
+  context.youtube.pages.push({ items: [text('keep'), text('gone'), text('ban', 'b', { channel: 'UC-banned' })] });
+  context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+  await context.broadcaster.sync();
+  await poll(context);
+  mac.receive(take(context.broadcaster));
+  assert.deepEqual(mac.ids(), ['ban', 'gone', 'keep']);
+  context.youtube.pages.push({ items: [...fillers(300), deleted('gone'), banned('UC-banned')] });
+  context.clock.advance(10 * SECOND);
+  for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  await context.broadcaster.sync();
+  return { ...context, mac };
+}
+
+async function rejoin(context, client) {
+  await context.disconnect(client);
+  const next = await context.newBroadcaster();
+  next.send({ type: 'subscribeChat' });
+  next.send({ type: 'joinRoom', roomId: context.roomId });
+  await next.sync();
+  return next;
+}
+
+test('削除と追放は、切り替え・解除・終了・接続し直しを経ても Mac の一覧に反映される', async (t) => {
+  const send = (client, message) => client.send(message);
+  const change = (videoId) => async (context, client) => {
+    send(client, { type: 'setVideo', videoId });
     await client.sync();
+    return client;
+  };
+  const end = async (context, client) => {
+    send(client, { type: 'endRoom' });
+    await client.sync();
+    return client;
+  };
+  // 受け取った分を、届く前に回線が切れたものとして捨てる
+  const lose = async (context, client) => {
+    take(client);
+    return rejoin(context, client);
+  };
+  const reconnect = async (context, client) => {
+    context.mac.receive(take(client));
+    return rejoin(context, client);
+  };
+  const table = {
+    動画の切り替え: [change(OTHER)],
+    動画の指定の解除: [change('')],
+    ルームの終了: [end],
+    解除の直後の終了: [change(''), end],
+    同じ動画のまま到着前の切断: [lose],
+    切り替え後の到着前の切断: [change(OTHER), lose],
+    解除後の到着前の切断: [change(''), lose],
+    同じルームへの復帰: [change(OTHER), reconnect],
+    復帰直後の再切断: [change(OTHER), lose, lose, lose],
+  };
+  for (const [label, steps] of Object.entries(table)) {
+    const context = await moderated(t);
+    // 別の動画で直接取得したコメントには、効かない
+    context.mac.add({ id: 'youtube:direct', videoId: 'zyxwvutsrqp', authorKey: authorKey('UC-banned'), timestamp: at(1), text: 'd' });
+    let client = context.broadcaster;
+    for (const step of steps) client = await step(context, client);
+    await context.advance(3 * SECOND);
     const received = take(client);
-    if (step === 'reconnect') {
-      await context.disconnect(client);
-      client = await context.newBroadcaster();
-      client.send({ type: 'subscribeChat' });
-      client.send({ type: 'joinRoom', roomId: context.roomId });
-    }
-    await context.advance(2 * SECOND);
-    received.push(...take(client));
-    assert.equal(new Set(removedIds(received, VIDEO)).size, 220, step);
-    assert.deepEqual(removedIds(received, OTHER), [], step);
-    if (step === 'end') {
-      assert.ok(received.findIndex((m) => m.type === 'roomClosed') > received.findLastIndex((m) => m.type === 'chatRemove'));
-    }
+    context.mac.receive(received);
+    assert.deepEqual(context.mac.ids(), ['direct', 'keep'], label);
+    assert.deepEqual(removedIds(received, OTHER), [], label);
+    // 同じ記録を重ねて送らない
+    const sent = removedIds(received, VIDEO);
+    assert.equal(sent.length, new Set(sent).size, label);
   }
 });
 
-test('ルームの終了時に削除が多すぎる場合は、その動画の中継分すべてを消すように伝える', async (t) => {
-  const context = await setup(t, { video: '' });
-  context.youtube.pages.push(manyDeletes(500));
-  context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
-  await context.broadcaster.sync();
-  await firstFetch(context);
-  context.broadcaster.send({ type: 'endRoom' });
-  await context.broadcaster.sync();
-  const messages = take(context.broadcaster);
-  assert.deepEqual(messages.filter((m) => m.all), [{ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true }]);
-  assert.equal(context.broadcaster.socket.readyState, context.broadcaster.socket.OPEN);
+test('復帰と再切断を繰り返しても、引き継ぐ削除と追放は増えない', async (t) => {
+  const context = await moderated(t);
+  let client = context.broadcaster;
+  const counts = [];
+  for (let i = 0; i < 4; i += 1) {
+    client = await rejoin(context, client);
+    await context.advance(3 * SECOND);
+    counts.push(removedIds(take(client), VIDEO).length);
+  }
+  assert.deepEqual(counts, [301, 301, 301, 301]);
+});
+
+test('ルームを終えてすぐ次のルームを作っても、前のルームの通知は届かない', async (t) => {
+  for (const unset of [false, true]) {
+    const context = await moderated(t);
+    const client = context.broadcaster;
+    if (unset) client.send({ type: 'setVideo', videoId: '' });
+    client.send({ type: 'endRoom' });
+    client.send({ type: 'createRoom' });
+    await client.sync();
+    await context.advance(3 * SECOND);
+    const received = take(client);
+    const closed = received.findIndex((m) => m.type === 'roomClosed');
+    assert.ok(closed >= 0);
+    assert.deepEqual(received.slice(closed).filter((m) => m.type === 'chatRemove' || m.type === 'chat'), [], String(unset));
+    context.mac.receive(received);
+    assert.deepEqual(context.mac.ids(), ['keep'], String(unset));
+  }
+});
+
+test('保持できる量を超える動画は、その動画の中継分すべてを消すように伝える', async (t) => {
+  const context = await moderated(t);
+  for (let page = 0; page < 5; page += 1) {
+    context.youtube.pages.push({ items: fillers(500).map((item, i) => deleted(`${page}-${i}-${'y'.repeat(20)}`)) });
+    await context.advance(10 * SECOND);
+  }
+  take(context.broadcaster);
+  const client = await rejoin(context, context.broadcaster);
+  await context.advance(3 * SECOND);
+  const received = take(client);
+  assert.deepEqual(received.filter((m) => m.all), [{ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true }]);
+  context.mac.receive(received);
+  // 中継分は一度消え、今の動画の直近の一覧が届き直す
+  assert.deepEqual(context.mac.ids(), ['keep']);
 });
 
 test('履歴の送信が集中しても他のルームの配信は進み、待った視聴者にも履歴が届く', async (t) => {
@@ -499,6 +623,59 @@ test('履歴の送信が集中しても他のルームの配信は進み、待�
     assert.deepEqual(ids.slice(0, 30), items.map((item) => item.id));
     assert.equal(ids.length, 31);
   }
+});
+
+test('履歴を待つ間に直近の件数を超える新着と削除が届いても、欠けも重複もなく届く', async (t) => {
+  const context = await setup(t, { limits: { historyBytesPerWindow: 4000, historyRoomBytesPerWindow: 4000 } });
+  const page = (from, count) => Array.from({ length: count }, (_, i) => text(`n${from + i}`, `本文 ${from + i}`, { seconds: from + i }));
+  context.youtube.pages.push({ items: page(0, 50) });
+  await context.advance(SECOND);
+  const viewers = [];
+  // 履歴は1件ずつ送るため、後ろの視聴者は、次の取得より長く待つ
+  for (let i = 0; i < 60; i += 1) viewers.push(await context.viewer());
+  await context.settle();
+  const last = viewers.at(-1);
+  assert.equal(chatItems(last.inbox).length, 0);
+  context.youtube.pages.push({ items: [...page(50, 60), deleted('n3'), deleted('n55')] });
+  await context.advance(60 * SECOND);
+  const expected = page(0, 110).map((item) => item.id).filter((id) => id !== 'n3' && id !== 'n55');
+  const messages = take(last);
+  const shown = new Set();
+  for (const message of messages) {
+    if (message.type === 'chat') {
+      for (const item of message.items) {
+        assert.equal(shown.has(item.id), false, item.id);
+        shown.add(item.id);
+      }
+    } else if (message.type === 'chatRemove') {
+      for (const id of message.ids) shown.delete(id);
+    }
+  }
+  const got = chatItems(messages).map((item) => item.id).filter((id) => id !== 'n3' && id !== 'n55');
+  assert.deepEqual(got, expected);
+});
+
+test('履歴は期間ごとに上限の範囲で送り、切れた接続は後ろを止めない', async (t) => {
+  const context = await setup(t, { limits: { historyBytesPerWindow: 16000, historyRoomBytesPerWindow: 8000 } });
+  const items = Array.from({ length: 50 }, (_, i) => text(`big${i}`, '長'.repeat(500), { seconds: i }));
+  context.youtube.pages.push({ items });
+  await context.advance(SECOND);
+  const viewers = [];
+  for (let i = 0; i < 4; i += 1) viewers.push(await context.viewer());
+  await context.settle();
+  const size = (client) => client.inbox.filter((m) => m.type === 'chat' && m.items.length).reduce((sum, m) => sum + Buffer.byteLength(JSON.stringify(m)), 0);
+  const total = () => viewers.slice(1).reduce((sum, client) => sum + size(client), 0);
+  // 先頭の接続は、順番が来ている途中で切れる
+  await context.disconnect(viewers[0]);
+  let before = total();
+  for (let window = 0; window < 200; window += 1) {
+    context.clock.advance(250);
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    await Promise.all(viewers.slice(1).map((client) => client.sync()));
+    assert.ok(total() - before <= 8000, `${total() - before}`);
+    before = total();
+  }
+  for (const viewer of viewers.slice(1)) assert.deepEqual(chatItems(viewer.inbox).map((item) => item.id), items.map((item) => item.id));
 });
 
 test('動画の変更・ルームの終了・サーバー停止で、通信とタイマーを止め、古い結果を混ぜない', async (t) => {
