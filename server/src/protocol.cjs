@@ -3,6 +3,8 @@ const REACTIONS = ['heart', 'clap', 'surprised', 'cracker', 'hundred'];
 const MAX_PAYLOAD_BYTES = 1024;
 // 1通の中の、1種類あたりの回数の上限
 const MAX_COUNT_PER_MESSAGE = 100;
+// YouTube の動画 ID。空文字は映像の指定の解除
+const VIDEO_ID = /^(?:[A-Za-z0-9_-]{11})?$/;
 
 // 配信者が送れるメッセージと、type 以外の項目の型
 const BROADCASTER_MESSAGES = {
@@ -10,6 +12,7 @@ const BROADCASTER_MESSAGES = {
   joinRoom: { roomId: 'string' },
   endRoom: {},
   setReactionsEnabled: { enabled: 'boolean' },
+  setVideo: { videoId: 'string' },
 };
 
 /**
@@ -58,7 +61,8 @@ function parseBroadcasterMessage(data) {
   }
   const fields = BROADCASTER_MESSAGES[message.type];
   const valid = hasExactKeys(message, ['type', ...Object.keys(fields)])
-    && Object.entries(fields).every(([name, type]) => typeof message[name] === type);
+    && Object.entries(fields).every(([name, type]) => typeof message[name] === type)
+    && (message.type !== 'setVideo' || VIDEO_ID.test(message.videoId));
   return valid ? message : null;
 }
 

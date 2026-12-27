@@ -147,6 +147,11 @@ input[type='range'] { accent-color: var(--accent); padding: 0; height: 24px; cur
 .viewer-url-row input { margin-bottom: 0; }
 .viewer-url-block .help { margin: var(--xs) 0 0; }
 .viewer-url-block .copy-status:empty { margin: 0; }
+.viewer-video-form { margin-top: var(--m); padding-top: var(--m); border-top: 1px solid var(--line); }
+/* .connection-section input / .connection-message と後勝ちで上書きするため、この位置より上へ移動しないこと */
+.viewer-video-form input { margin-bottom: var(--xs); }
+.viewer-video-form button { width: 100%; }
+.viewer-video-form .connection-message { margin-top: var(--xs); }
 .notice { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); width: min(600px, 90vw); border: 1px solid var(--danger); color: var(--danger); background: var(--panel); padding: 16px 24px; border-radius: 8px; box-shadow: 0 8px 24px #0003; }
 @media (max-width: 900px) { .workspace { padding: var(--s); gap: var(--s); } .inbox, .preview-section, .connection-section, .reaction-settings { padding: var(--s); } .section-heading { gap: var(--xs); } .section-heading button { font-size: 12px; padding: 10px; } }
 @media (max-width: 720px) { .workspace { grid-template-columns: 1fr; } .app-header { padding: var(--s); } .comment-list { max-height: 340px; } }

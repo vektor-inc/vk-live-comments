@@ -8,6 +8,7 @@ const MAX_RETRY_DELAY_MS = 30000;
 const RETRY_LIMIT_MS = 30 * 60 * 1000;
 const STABLE_MS = 60000;
 const MAX_MESSAGE_LENGTH = 4096;
+const VIDEO_ID = /^(?:[A-Za-z0-9_-]{11})?$/;
 const OPEN = 1;
 const PROBE_INTERVAL_MS = 30000;
 const REPLY_TIMEOUT_MS = 10000;
@@ -90,6 +91,8 @@ class RelayClient {
       phase: this.phase,
       message: this.message,
       viewerUrl: this.viewerUrl,
+      inRoom: this.inRoom,
+      videoId: this.videoId,
       canCreateRoom: this.phase === 'connected' && !this.inRoom && !this.pending,
     };
   }
@@ -110,6 +113,8 @@ class RelayClient {
     // 応答を待っている生存確認の送信時刻（送った順）
     this.probes = [];
     this.viewerUrl = '';
+    // 視聴者ページに映している動画。null は、ルームの外か、中継サーバーが未対応
+    this.videoId = null;
   }
 
   update(phase, message) {
@@ -390,12 +395,13 @@ class RelayClient {
     this.update('connected', '公開 URL を作っています…');
   }
 
-  enterRoom({ roomId, viewerUrl, reactionsEnabled }) {
+  enterRoom({ roomId, viewerUrl, reactionsEnabled, videoId }) {
     if (!this.pending || typeof roomId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(roomId)) return;
     if (this.pending === 'join' && roomId !== this.roomId) return;
     this.settleRequest();
     this.inRoom = true;
     this.viewerUrl = validViewerUrl(viewerUrl, roomId) ? viewerUrl : '';
+    this.videoId = typeof videoId === 'string' && VIDEO_ID.test(videoId) ? videoId : null;
     // 公開 URL を使えない応答では、覚えている部屋を置き換えない
     if (this.viewerUrl) this.room = { endpoint: this.endpoint, roomId };
     // 保存してある設定を正として、中継サーバー側の値を合わせる
@@ -408,7 +414,22 @@ class RelayClient {
     this.inRoom = false;
     this.settleRequest();
     this.viewerUrl = '';
+    this.videoId = null;
     this.update('connected', message);
+  }
+
+  /**
+   * 視聴者ページに映す動画を指定する。未対応の中継サーバーは知らないメッセージで切断するため、送らない。
+   *
+   * @param {string} videoId 動画 ID。空文字は指定の解除。
+   * @return {boolean} 送った場合は true。
+   */
+  setVideo(videoId) {
+    if (!this.inRoom || this.videoId === null || !VIDEO_ID.test(videoId)) return false;
+    this.send({ type: 'setVideo', videoId });
+    this.videoId = videoId;
+    this.onStatus(this.status);
+    return true;
   }
 
   setReactionsEnabled(enabled) {

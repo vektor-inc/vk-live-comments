@@ -182,6 +182,7 @@ function updateCountdowns() {
 
 let reactionOperation = false;
 const relayForm = window.relayForm.create();
+const videoForm = window.viewerVideoForm.create();
 let shownRelayUrl;
 let shownViewerUrl = '';
 
@@ -203,6 +204,32 @@ function renderRelayKey({ hasSavedKey, keyOrigin }) {
     ? '接続先が変わったため、接続キーを入力'
     : hasSavedKey ? '保存済みのキーを使用（変更するときだけ入力）' : '接続キーを入力';
   $('relay-key-status').textContent = changed ? '再入力が必要' : hasSavedKey ? '保存済み' : '未保存';
+}
+
+function renderVideoForm(relay) {
+  const value = $('viewer-video').value;
+  const { message, error } = videoForm.status(relay, value);
+  // 同じ文を書き直すと読み上げが繰り返されるため、変わった時だけ入れる
+  if ($('viewer-video-message').textContent !== message) $('viewer-video-message').textContent = message;
+  $('viewer-video-message').classList.toggle('error', error);
+  $('apply-video').disabled = !relay.inRoom || relay.videoId === null;
+}
+
+async function applyVideo() {
+  const value = $('viewer-video').value;
+  const result = await api.setVideo(value);
+  if (result.ok) videoForm.applied(value, result.videoId);
+  else if (result.invalid) videoForm.invalid();
+  renderVideoForm(current.relay);
+}
+
+// 配信URL の欄の値を写す。送信はしない
+async function prefillVideo() {
+  const source = $('video-url').value.trim();
+  if (!videoForm.canPrefill($('viewer-video').value) || !source) return;
+  if (!(await api.parseVideo(source)).ok || !videoForm.canPrefill($('viewer-video').value)) return;
+  $('viewer-video').value = source;
+  if (current) renderVideoForm(current.relay);
 }
 
 function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin }) {
@@ -300,6 +327,9 @@ function render(state) {
   $('connection-message').classList.toggle('error', phase === 'error');
   renderReactions(state);
   renderRelay(state.relay);
+  const enteredRoom = videoForm.entered(state.relay, $('viewer-video').value);
+  renderVideoForm(state.relay);
+  if (enteredRoom) perform(applyVideo);
   renderList();
 }
 
@@ -465,6 +495,15 @@ $('relay-disconnect').addEventListener('click', () => perform(() => {
   return result;
 }));
 $('create-room').addEventListener('click', () => perform(() => api.createRoom()));
+$('video-url').addEventListener('change', () => perform(prefillVideo));
+$('viewer-video').addEventListener('input', () => {
+  videoForm.edited(Boolean(current?.relay.inRoom));
+  if (current) renderVideoForm(current.relay);
+});
+$('viewer-video-form').addEventListener('submit', event => {
+  event.preventDefault();
+  perform(applyVideo);
+});
 $('copy-viewer-url').addEventListener('click', () => perform(async () => {
   const result = await api.copyViewerUrl();
   if (!result.ok) throw new Error(result.error);

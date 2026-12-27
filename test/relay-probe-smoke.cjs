@@ -71,14 +71,14 @@ function createProxy(port) {
     await until(() => broadcaster.messages.length === 3);
     const { roomId } = broadcaster.messages[2];
     const viewer = await connect(`ws://127.0.0.1:${port}/ws/rooms/${roomId}`, { Origin: ORIGIN });
-    await until(() => viewer.messages.length === 1);
+    await until(() => viewer.messages.length === 2);
     viewer.send({ type: 'reaction', counts: { heart: 3 } });
     // まとめて送る前（0.25秒以内）に生存確認を挟む
     await wait(50);
     broadcaster.send(PROBE_MESSAGE);
     await until(() => broadcaster.messages.length === 5);
     assert.deepEqual(broadcaster.messages.slice(3), [{ type: 'error', code: 'already_in_room' }, { type: 'reactions', counts: { heart: 3 } }]);
-    assert.equal(viewer.messages.length, 1);
+    assert.equal(viewer.messages.length, 2);
     assert.equal(viewer.socket.readyState, WebSocket.OPEN);
     assert.equal(relay.stats().rooms, 1);
     viewer.socket.close();

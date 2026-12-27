@@ -1,0 +1,78 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { REACTIONS } = require('./protocol.cjs');
+
+const ROOM_PAGE = /^\/r\/[A-Za-z0-9_-]{22}$/;
+const DIRECTORY = path.join(__dirname, 'viewer');
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+// 配信する資産はこの一覧だけ
+const ASSETS = [
+  'viewer.css',
+  'connection.js',
+  'sender.js',
+  'view-state.js',
+  'view.js',
+  'main.js',
+  ...REACTIONS.map((name) => `reactions/${name}.svg`),
+];
+
+/**
+ * 視聴者ページと資産を、起動時に読み込んだ固定の一覧から返す。リクエストのパスからファイルは探さない。
+ *
+ * @param {string} allowedOrigin 視聴者ページのオリジン。
+ * @return {{handle: Function}} handle は、視聴者ページの要求に応えた場合だけ true を返す。
+ */
+function createViewerPage(allowedOrigin) {
+  // 'self' で WebSocket を許可しないブラウザがあるため、同じオリジンの ws / wss も書く
+  const socketOrigin = allowedOrigin.replace(/^http/, 'ws');
+  const headers = {
+    'Content-Security-Policy': [
+      "default-src 'none'",
+      "script-src 'self'",
+      "style-src 'self'",
+      "img-src 'self'",
+      `connect-src 'self' ${socketOrigin}`,
+      'frame-src https://www.youtube-nocookie.com',
+      "base-uri 'none'",
+      "form-action 'none'",
+      "frame-ancestors 'none'",
+    ].join('; '),
+    'X-Content-Type-Options': 'nosniff',
+    // YouTube の埋め込みは Referer が必要。ルーム ID を含むパスは外部へ渡さない
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-Robots-Tag': 'noindex',
+    Connection: 'close',
+  };
+
+  function load(file, cacheControl) {
+    return {
+      body: fs.readFileSync(path.join(DIRECTORY, file)),
+      headers: { ...headers, 'Content-Type': TYPES[path.extname(file)], 'Cache-Control': cacheControl },
+    };
+  }
+
+  const page = load('index.html', 'no-store');
+  const assets = new Map(ASSETS.map((file) => [`/assets/${file}`, load(file, 'public, max-age=300')]));
+
+  return {
+    handle(request, response) {
+      if (request.method !== 'GET') {
+        return false;
+      }
+      const found = ROOM_PAGE.test(request.url) ? page : assets.get(request.url);
+      if (!found) {
+        return false;
+      }
+      response.writeHead(200, { ...found.headers, 'Content-Length': found.body.length });
+      response.end(found.body);
+      return true;
+    },
+  };
+}
+
+module.exports = { createViewerPage };

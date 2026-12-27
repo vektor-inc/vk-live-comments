@@ -9,6 +9,7 @@ const { MAX_PAYLOAD_BYTES, parseBroadcasterMessage, parseReactionMessage } = req
 const { createRateLimiter } = require('./rate-limiter.cjs');
 const { createRoomStore } = require('./room-store.cjs');
 const { send, sendPing, sendPong } = require('./send.cjs');
+const { createViewerPage } = require('./viewer-page.cjs');
 
 const HEARTBEAT_INTERVAL_MS = 30 * 1000;
 const SHUTDOWN_GRACE_MS = 1000;
@@ -54,6 +55,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
   const limiter = createRateLimiter(clock);
   const failures = createFailureLog({ clock, logger, windowMs: limits.authFailureLogWindowMs });
   const closing = createClosingLimit(limits.maxClosing);
+  const viewerPage = createViewerPage(config.allowedOrigin);
   // pong は送信待ちの上限を確かめてから送るため、ws の自動応答は使わない
   const webSockets = new WebSocketServer({
     noServer: true,
@@ -113,6 +115,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       roomId: room.id,
       viewerUrl: `${config.allowedOrigin}/r/${room.id}`,
       reactionsEnabled: room.reactionsEnabled,
+      videoId: room.videoId,
       expiresAt: new Date(room.expiresAt).toISOString(),
     });
   }
@@ -163,6 +166,8 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       rooms.destroy(socket.room, 'ended');
     } else if (message.type === 'setReactionsEnabled') {
       rooms.setReactionsEnabled(socket.room, message.enabled);
+    } else if (message.type === 'setVideo') {
+      rooms.setVideo(socket.room, message.videoId);
     }
   }
 
@@ -261,11 +266,12 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     socket.hits = [];
     setUp(socket, handleViewerMessage);
 
-    // ルームに加えて、現在のオン／オフを伝える
+    // ルームに加えて、現在の受け付け状態と映像を伝える
     socket.room = room;
     room.viewers.add(socket);
     viewers.add(socket);
-    send(socket, { type: 'reactionsEnabled', enabled: room.reactionsEnabled });
+    send(socket, { type: 'reactionsEnabled', enabled: rooms.isAccepting(room) });
+    send(socket, { type: 'video', videoId: room.videoId });
   }
 
   // 応答の無い接続を切る
@@ -282,13 +288,16 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     }
   }
 
-  // 画面は持たず、稼働確認だけに応える。応答後は接続を閉じる
+  // 視聴者ページと稼働確認に応える。応答後は接続を閉じる
   const httpOptions = {
     headersTimeout: limits.requestTimeoutMs,
     requestTimeout: limits.requestTimeoutMs,
     connectionsCheckingInterval: HTTP_CHECK_INTERVAL_MS,
   };
   const httpServer = http.createServer(httpOptions, (request, response) => {
+    if (viewerPage.handle(request, response)) {
+      return;
+    }
     const healthy = request.method === 'GET' && request.url === '/healthz';
     response.writeHead(healthy ? 200 : 404, {
       'Content-Type': 'text/plain; charset=utf-8',

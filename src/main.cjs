@@ -273,6 +273,21 @@ handle('reactions-test', () => showReactions({ heart: 2, clap: 2, surprised: 2, 
 handle('relay-connect', options => relayConnection.connect(options));
 handle('relay-disconnect', () => relayConnection.disconnect());
 handle('relay-create-room', () => relay.createRoom());
+// 配信 URL の欄の値を写せるかを確かめる
+handle('viewer-video-parse', value => {
+  try { return { ok: true, videoId: videoIdFrom(value) }; }
+  catch { return { ok: false }; }
+});
+// 視聴者ページに映す動画を指定する。空欄は指定の解除
+handle('viewer-video', value => {
+  if (typeof value !== 'string') return { ok: false };
+  let videoId = '';
+  if (value.trim()) {
+    try { videoId = videoIdFrom(value); }
+    catch { return { ok: false, invalid: true }; }
+  }
+  return relay.setVideo(videoId) ? { ok: true, videoId } : { ok: false };
+});
 // コピーする値はレンダラーから受け取らず、検証済みの公開 URL だけを使う
 handle('relay-copy-url', () => {
   const { viewerUrl } = relay.status;

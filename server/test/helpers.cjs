@@ -176,10 +176,11 @@ async function startServer(t, config = {}, limits = {}) {
     return { client, room, roomId: room.roomId };
   }
 
-  // 接続直後に届くオン／オフの状態まで受け取って返す
+  // 接続直後に届く受け付け状態と映像まで受け取って返す
   async function viewer(roomId, headers = {}) {
     const client = await connect(`/ws/rooms/${roomId}`, { origin: ORIGIN, headers });
     client.state = await client.next();
+    client.video = await client.next();
     return client;
   }
 

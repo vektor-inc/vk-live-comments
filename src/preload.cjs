@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('liveComments', {
   connectRelay: options => ipcRenderer.invoke('relay-connect', options),
   disconnectRelay: () => ipcRenderer.invoke('relay-disconnect'),
   createRoom: () => ipcRenderer.invoke('relay-create-room'),
+  parseVideo: value => ipcRenderer.invoke('viewer-video-parse', value),
+  setVideo: value => ipcRenderer.invoke('viewer-video', value),
   copyViewerUrl: () => ipcRenderer.invoke('relay-copy-url'),
   onState: subscribe('state'),
   onReactions: subscribe('reactions'),

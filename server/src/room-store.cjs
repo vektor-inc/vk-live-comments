@@ -58,6 +58,19 @@ function createRoomStore({ clock, logger }) {
     return true;
   }
 
+  function sendToViewers(room, message) {
+    for (const viewer of room.viewers) {
+      send(viewer, message);
+    }
+  }
+
+  // 配信者の有無で視聴者の受け付け状態が変わったことを知らせる。表示がオフの間は変化しない
+  function announceAccepting(room) {
+    if (room.reactionsEnabled) {
+      sendToViewers(room, { type: 'reactionsEnabled', enabled: room.broadcaster !== null });
+    }
+  }
+
   /**
    * ルームを破棄して、視聴者と配信者へ知らせる。
    *
@@ -92,6 +105,10 @@ function createRoomStore({ clock, logger }) {
     logger.info(`ルームを破棄しました: ${reason}`);
   }
 
+  function isAccepting(room) {
+    return room.reactionsEnabled && room.broadcaster !== null;
+  }
+
   return {
     destroy,
 
@@ -101,6 +118,7 @@ function createRoomStore({ clock, logger }) {
         viewers: new Set(),
         broadcaster: null,
         reactionsEnabled: true,
+        videoId: '',
         pending: {},
         reservations: [],
         flushTimer: null,
@@ -136,6 +154,7 @@ function createRoomStore({ clock, logger }) {
      */
     attach(room, socket) {
       const previous = room.broadcaster === socket ? null : room.broadcaster;
+      const returned = room.broadcaster === null;
       if (previous) {
         previous.room = null;
         discardPending(room);
@@ -145,6 +164,9 @@ function createRoomStore({ clock, logger }) {
       room.idleDeadline = null;
       room.broadcaster = socket;
       socket.room = room;
+      if (returned) {
+        announceAccepting(room);
+      }
       return previous;
     },
 
@@ -156,6 +178,7 @@ function createRoomStore({ clock, logger }) {
       room.broadcaster = null;
       socket.room = null;
       discardPending(room);
+      announceAccepting(room);
       room.idleDeadline = clock.now() + BROADCASTER_TIMEOUT_MS;
       room.idleTimer = clock.setTimeout(() => destroy(room, 'broadcaster_timeout'), BROADCASTER_TIMEOUT_MS);
     },
@@ -165,15 +188,24 @@ function createRoomStore({ clock, logger }) {
       if (!enabled) {
         discardPending(room);
       }
-      for (const socket of [room.broadcaster, ...room.viewers]) {
-        if (socket) {
-          send(socket, { type: 'reactionsEnabled', enabled });
-        }
+      // 配信者には設定そのものを、視聴者には受け付けられる状態かを返す
+      if (room.broadcaster) {
+        send(room.broadcaster, { type: 'reactionsEnabled', enabled });
       }
+      sendToViewers(room, { type: 'reactionsEnabled', enabled: isAccepting(room) });
     },
 
     // 配信者が受け取れる状態か
-    isAccepting: (room) => room.reactionsEnabled && room.broadcaster !== null,
+    isAccepting,
+
+    // 映像の指定を覚えて、変わった場合だけ視聴者へ知らせる
+    setVideo(room, videoId) {
+      if (room.videoId === videoId) {
+        return;
+      }
+      room.videoId = videoId;
+      sendToViewers(room, { type: 'video', videoId });
+    },
 
     /**
      * 受け付けたリアクションを、次の送信分に足す。
