@@ -129,6 +129,8 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     entry.timer = null;
     entry.abort?.abort();
     entry.abort = null;
+    entry.outdated?.abort();
+    entry.outdated = null;
   }
 
   // 全部の動画の取得を止める。重なった場合は、期限が長いほうを残す
@@ -138,7 +140,11 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     logger.info(LOG[blocked.status]);
     for (const entry of entries.values()) {
       if (entry.status === 'ended') continue;
-      halt(entry);
+      clock.clearTimeout(entry.timer);
+      entry.timer = null;
+      // 通信中の要求は中止せずに残し、停止の理由だけを受け取る。順番によらず、長いほうの期限にする
+      entry.outdated ??= entry.abort;
+      entry.abort = null;
       setStatus(entry, blocked.status, false);
       schedule(entry);
     }
@@ -227,11 +233,19 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     }
   }
 
+  // 全体停止より後に届いた応答は、停止の理由だけを使う
+  function stale(entry, failure) {
+    if (failure === 'quota' || failure === 'key') fail(entry, failure);
+  }
+
   // 動画から、ライブチャットの ID を得る
   async function findChat(entry, signal, current) {
     entry.videoNotBefore = clock.now() + VIDEO_INTERVAL_MS;
     const { data, failure } = await request('videos', { part: 'liveStreamingDetails', id: entry.videoId }, signal);
-    if (!current()) return;
+    if (!current()) {
+      if (!signal.aborted) stale(entry, failure);
+      return;
+    }
     if (failure) {
       fail(entry, failure);
       return;
@@ -264,7 +278,10 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     const params = { liveChatId: entry.chatId, part: 'snippet,authorDetails', maxResults: '200' };
     if (entry.pageToken) params.pageToken = entry.pageToken;
     const { data, failure } = await request('liveChat/messages', params, signal);
-    if (!current()) return;
+    if (!current()) {
+      if (!signal.aborted) stale(entry, failure);
+      return;
+    }
     stamp();
     if (failure) {
       fail(entry, failure);
@@ -307,6 +324,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       logger.error(`チャットの処理中にエラーが発生しました: ${error?.name || 'Error'}`);
       entry.videoNotBefore = entry.chatNotBefore = clock.now() + MAX_BACKOFF_MS;
     }
+    if (entry.outdated === controller) entry.outdated = null;
     // 止めた後に戻ってきた古い処理は、次を予約しない
     if (entry.abort !== controller) return;
     entry.abort = null;
@@ -330,7 +348,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       entry = {
         videoId, rooms: new Set(), status: 'waiting', chatId: null, pageToken: null, obtained: false,
         buffer: [], history: null, seen: new Set(), removed: new Set(), banned: new Map(),
-        chatNotBefore: 0, videoNotBefore: 0, failures: 0, timer: null, abort: null, expiry: null,
+        chatNotBefore: 0, videoNotBefore: 0, failures: 0, timer: null, abort: null, outdated: null, expiry: null,
       };
       entries.set(videoId, entry);
     }

@@ -324,7 +324,8 @@ test('重なった全体停止は、応答の順にかかわらず期限を短�
   const quota = failure(403, 'quotaExceeded');
   const config = failure(400, 'keyInvalid');
   for (const [first, second, status, minutes] of [
-    [quota, ok, 'quota', 15], [config, ok, 'config', 60], [quota, config, 'quota', 15], [config, quota, 'config', 60],
+    [quota, ok, 'quota', 15], [config, ok, 'config', 60], [quota, config, 'config', 60], [config, quota, 'config', 60],
+    [quota, quota, 'quota', 15], [config, failure(500, 'backendError'), 'config', 60],
   ]) {
     const context = await setup(t, { video: '' });
     const second_ = await context.room(OTHER);
@@ -340,25 +341,31 @@ test('重なった全体停止は、応答の順にかかわらず期限を短�
     assert.ok(one && two);
     context.youtube.defer = false;
     const viewerStatus = status === 'config' ? 'unavailable' : status;
+    // 1件目の時点では、1件目の理由を伝える
+    const firstStatus = first === config ? 'unavailable' : first === quota ? 'quota' : viewerStatus;
 
     // 1件目の失敗の時点で、通信中の別の動画にも停止を伝える
     one.release(first);
     await context.settle();
-    for (const viewer of viewers) assert.equal(statuses(take(viewer)).at(-1), viewerStatus);
-    assert.equal(two.signal.aborted, true);
+    for (const viewer of viewers) assert.equal(statuses(take(viewer)).at(-1), firstStatus);
+    // 通信中の要求は、停止の理由を受け取れるように残す
+    assert.equal(two.signal.aborted, false);
 
     two.release(second);
     await context.settle();
     for (const viewer of viewers) {
       const messages = take(viewer);
-      assert.deepEqual(statuses(messages), []);
+      // 後の応答が期限を延ばす場合だけ、表示を変える
+      assert.deepEqual(statuses(messages), firstStatus === viewerStatus ? [] : [viewerStatus]);
       assert.deepEqual(chatItems(messages), []);
     }
     const count = context.youtube.calls.length;
     await context.advance((minutes - 1) * MINUTE);
     assert.equal(context.youtube.calls.length, count, `${status} ${minutes}`);
+    context.youtube.pages.push({ items: [] }, { items: [] });
     await context.advance(2 * MINUTE);
     assert.ok(context.youtube.calls.length > count);
+    for (const viewer of viewers) assert.equal(statuses(take(viewer)).at(-1), 'active', `${status} ${minutes}`);
   }
 });
 
