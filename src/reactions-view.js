@@ -20,14 +20,22 @@ window.reactionsView = {
       timers.set(image, setTimeout(() => { timers.delete(image); image.remove(); }, ms));
     }
 
-    // 表示の途中で「動きを減らす」がオンになったら、その時の位置と濃さで止め、静止表示の時間で消す
+    // 動かさずに表示する場合の置き場所。重ならないように高さを散らす
+    function placeStill(image) {
+      image.style.bottom = `${4 + Math.random() * 56}vh`;
+    }
+
+    // 表示の途中で「動きを減らす」がオンになったら、見えているものはその時の位置と濃さで止め、
+    // まだ現れていないものは静止表示にする。どちらも静止表示の時間で消す
     reducedMotion.addEventListener('change', () => {
       if (!reducedMotion.matches) return;
       for (const image of timers.keys()) {
         const animations = image.getAnimations();
         if (!animations.length) continue;
         for (const animation of animations) {
-          animation.commitStyles();
+          const waiting = animation.effect.getComputedTiming().progress === 0;
+          if (waiting) placeStill(image);
+          else animation.commitStyles();
           animation.cancel();
         }
         removeAfter(image, stillDuration);
@@ -49,8 +57,7 @@ window.reactionsView = {
 
       let lifetime = stillDuration;
       if (still) {
-        // 動かさない場合は、重ならないように高さを散らして置く
-        image.style.bottom = `${4 + Math.random() * 56}vh`;
+        placeStill(image);
       } else {
         const duration = 2400 + Math.random() * 800;
         const delay = Math.random() * 400;

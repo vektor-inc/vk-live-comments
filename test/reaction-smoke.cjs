@@ -298,12 +298,15 @@ async function createViewer(port, roomId) {
     const floatThenReduce = async () => {
       await page.locator('#test-reactions').click();
       await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
-      // 現れる前のものと、浮かんでいる途中のものが混ざる時点で止めて比べる
-      await overlay.evaluate(() => {
-        for (const [index, image] of [...document.querySelectorAll('.reaction')].entries()) {
-          for (const animation of image.getAnimations()) { animation.pause(); animation.currentTime = 100 + index * 200; }
-        }
-      });
+      // 偶数番目は開始待ち、奇数番目は浮かんでいる途中にして止める
+      const waiting = await overlay.evaluate(() => [...document.querySelectorAll('.reaction')].map((image, index) => {
+        const [animation] = image.getAnimations();
+        const { delay, duration } = animation.effect.getTiming();
+        animation.pause();
+        animation.currentTime = index % 2 ? delay + duration * (.15 + index * .06) : delay / 2;
+        return animation.effect.getComputedTiming().progress === 0;
+      }));
+      assert.deepEqual(waiting, waiting.map((_, index) => index % 2 === 0));
       const before = await appearance();
       await overlay.emulateMedia({ reducedMotion: 'reduce' });
       await overlay.waitForFunction(() => [...document.querySelectorAll('.reaction')].every(image => !image.getAnimations().length));
@@ -313,8 +316,17 @@ async function createViewer(port, roomId) {
     const after = await appearance();
     assert.equal(after.length, before.length);
     for (const [index, values] of after.entries()) {
-      for (const [key, value] of values.entries()) assert.ok(Math.abs(value - before[index][key]) < .5 / (key === 4 ? 50 : 1), `${index}番目の${key}: ${before[index][key]} → ${value}`);
+      if (index % 2) {
+        for (const [key, value] of values.entries()) assert.ok(Math.abs(value - before[index][key]) < .5 / (key === 4 ? 50 : 1), `${index}番目の${key}: ${before[index][key]} → ${value}`);
+      } else {
+        // 開始待ちだったものは、見える状態で画面内に置く
+        assert.equal(before[index][4], 0);
+        assert.equal(values[4], 1, `${index}番目の濃さ`);
+        const [, y, , height] = values;
+        assert.ok(y >= 0 && y + height <= await overlay.evaluate(() => innerHeight), `${index}番目の高さの位置: ${y}`);
+      }
     }
+    await overlay.screenshot({ path: path.join(output, 'reactions-reduced.png') });
     await wait(700);
     assert.equal(await items.count(), 10);
     // 動いていた場合の残り時間（2.4秒以上）より先に消える
