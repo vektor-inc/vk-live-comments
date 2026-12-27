@@ -451,10 +451,14 @@ async function createViewer(port, roomId) {
     await app.evaluate(({ safeStorage }) => {
       const decrypt = safeStorage.decryptStringAsync.bind(safeStorage);
       const held = new Promise(resolve => { globalThis.release = resolve; });
-      safeStorage.decryptStringAsync = async buffer => { await held; return decrypt(buffer); };
+      safeStorage.decryptStringAsync = async buffer => { globalThis.reading = true; await held; return decrypt(buffer); };
     });
+    // 保存に失敗した入力は残っているため、空にして保存したキーを使う
+    await page.locator('#relay-key').fill('');
     await page.locator('#relay-connect').click();
-    await page.waitForFunction(() => document.getElementById('relay-url').disabled);
+    for (let i = 0; i < 500 && !await app.evaluate(() => globalThis.reading); i++) await wait(20);
+    assert.equal(await app.evaluate(() => globalThis.reading), true);
+    assert.equal(await page.locator('#relay-url').isDisabled(), true);
     await page.locator('#relay-disconnect').click();
     await page.waitForFunction(() => ['relay-url', 'relay-key', 'relay-connect'].every(id => !document.getElementById(id).disabled));
     await page.locator('#relay-key').fill(KEY);
