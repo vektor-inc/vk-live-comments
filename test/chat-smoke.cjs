@@ -183,7 +183,7 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
 
     // 帯が出た状態でコメントがあっても、低い画面の最初の画面にリアクションボタンが収まる
     const history = Array.from({ length: 50 }, (_, i) => ({ id: `s${i}`, name: `視聴者 ${i}`, text: `コメント ${i} 本文が少し長めの行です`, avatar: '', by: 'k', at: i }));
-    for (const size of [{ width: 320, height: 568 }, { width: 375, height: 550 }, { width: 568, height: 320 }, { width: 667, height: 375 }]) {
+    for (const size of [{ width: 320, height: 480 }, { width: 320, height: 568 }, { width: 375, height: 550 }, { width: 375, height: 667 }, { width: 500, height: 600 }, { width: 568, height: 320 }, { width: 667, height: 375 }]) {
       for (const status of ['quota', 'unavailable', 'error']) {
         const label = `${status} ${size.width}x${size.height}`;
         const small = await browser.newContext({ viewport: size });
@@ -229,6 +229,30 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
           assert.equal(await reachable(target), true, `${label} ${await target.getAttribute('id')}`);
         }
         await view.screenshot({ path: path.join(output, `chat-band-new-${status}-${size.width}x${size.height}.png`) });
+
+        // キーボードで移動した帯のリンクと一覧は、固定したボタンの裏に隠れない
+        await view.evaluate(() => window.scrollTo(0, 0));
+        await view.locator('h1').evaluate(el => { el.tabIndex = -1; el.focus({ preventScroll: true }); });
+        const focused = [];
+        for (let i = 0; i < 8; i += 1) {
+          await view.keyboard.press('Tab');
+          const target = await view.evaluate(() => {
+            const el = document.activeElement;
+            if (el.closest('.reactions')) return null;
+            const box = el.getBoundingClientRect();
+            const reactions = document.querySelector('.reactions');
+            const sticky = getComputedStyle(reactions).position === 'sticky';
+            const limit = sticky ? Math.min(innerHeight, reactions.getBoundingClientRect().top) : innerHeight;
+            return { id: el.id || el.tagName, top: box.top, bottom: box.bottom, limit };
+          });
+          if (!target) break;
+          // 外部を止めているため、映像の欄（iframe）の中は確かめない
+          if (target.id === 'IFRAME') continue;
+          assert.ok(target.top >= -1 && target.bottom <= target.limit + 1, `${label}: ${JSON.stringify(target)}`);
+          focused.push(target.id);
+        }
+        assert.ok(focused.includes('chat-scroll'), `${label}: ${focused}`);
+        if (status !== 'error') assert.ok(focused.includes('band-link'), `${label}: ${focused}`);
         await small.close();
       }
     }

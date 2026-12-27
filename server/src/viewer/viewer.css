@@ -381,6 +381,11 @@ h2 {
 
 /* 低い画面や文字を大きくした場合は固定せず、画面を塞がない */
 @media (min-height: 30em) {
+  /* キーボードで移動した要素が、固定したボタンの裏に隠れないようにする */
+  html {
+    scroll-padding-bottom: 8rem;
+  }
+
   .reactions {
     position: sticky;
     bottom: 0;
