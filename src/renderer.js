@@ -193,17 +193,11 @@ function renderReactions(state) {
   $('open-viewer-settings').hidden = state.relay.phase === 'connected';
 }
 
-// 接続キーの保存先と比べるための形。送ってよいかの判定はメインプロセスが行う
-function relayOrigin(text) {
-  try {
-    const url = new URL(text.trim());
-    return `${url.protocol === 'wss:' ? 'https:' : url.protocol}//${url.host}`;
-  } catch { return ''; }
-}
-
 function renderRelayKey({ hasSavedKey, keyOrigin }) {
   const url = $('relay-url').value.trim();
-  const changed = hasSavedKey && url !== '' && relayOrigin(url) !== keyOrigin;
+  const savedMatches = hasSavedKey && window.relayForm.origin(url) === keyOrigin;
+  // 保存したキー、または入力して消したキーと、接続先が違う
+  const changed = !savedMatches && ((hasSavedKey && url !== '') || relayForm.needsKey(url, $('relay-key').value));
   $('relay-key').required = !hasSavedKey || changed;
   $('relay-key').placeholder = changed
     ? '接続先が変わったため、接続キーを入力'
@@ -214,7 +208,11 @@ function renderRelayKey({ hasSavedKey, keyOrigin }) {
 function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin }) {
   const busy = ['connecting', 'reconnecting', 'connected'].includes(phase);
   // 入力中の URL は上書きせず、保存された値が変わったときだけ反映する
-  if (url !== shownRelayUrl) { $('relay-url').value = url; shownRelayUrl = url; }
+  if (url !== shownRelayUrl) {
+    $('relay-url').value = url;
+    shownRelayUrl = url;
+    relayForm.discardMovedKey(url, $('relay-key'));
+  }
   $('relay-status').textContent = { idle: '未接続', connecting: '接続中…', reconnecting: '再接続中…', connected: '接続中', error: '接続エラー' }[phase];
   $('relay-status').classList.toggle('active', phase === 'connected');
   $('relay-url').disabled = busy || relayForm.operating;
@@ -435,11 +433,22 @@ $('open-viewer-settings').addEventListener('click', () => {
   target.focus({ preventScroll: true });
 });
 $('relay-url').addEventListener('input', () => current && renderRelayKey(current.relay));
+// 打っている途中では消さず、URL の入力を確定した時に確かめる
+$('relay-url').addEventListener('change', () => {
+  relayForm.discardMovedKey($('relay-url').value, $('relay-key'));
+  if (current) renderRelayKey(current.relay);
+});
+$('relay-key').addEventListener('input', () => {
+  relayForm.keyEntered($('relay-url').value, $('relay-key').value);
+  if (current) renderRelayKey(current.relay);
+});
 $('relay-form').addEventListener('submit', event => {
   event.preventDefault();
   perform(async () => {
+    // 接続先を変えた後の入力は送らず、入れ直しを求める
+    if (relayForm.discardMovedKey($('relay-url').value, $('relay-key'))) return renderRelayKey(current.relay);
     const options = { url: $('relay-url').value, key: $('relay-key').value };
-    const id = relayForm.start();
+    const id = relayForm.start(options.url, options.key);
     render(current);
     let saved = false;
     try {

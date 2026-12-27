@@ -465,6 +465,33 @@ async function createViewer(port, roomId) {
     assert.equal(await page.locator('#relay-status').textContent(), '接続中');
     await page.locator('#relay-disconnect').click();
     await status('未接続');
+
+    // 接続先を変えたら、入力中の接続キーを入れ直す
+    await app.evaluate(({ ipcMain }) => {
+      const connect = ipcMain._invokeHandlers.get('relay-connect');
+      globalThis.requests = [];
+      ipcMain._invokeHandlers.set('relay-connect', (event, options) => { globalThis.requests.push(options); return connect(event, options); });
+    });
+    // 接続できないループバックへの接続を、取り消す
+    const [firstUrl, secondUrl] = ['ws://127.0.0.1:1', 'ws://127.0.0.1:2'];
+    await page.locator('#relay-url').fill(firstUrl);
+    await page.locator('#relay-key').fill(KEY);
+    await page.locator('#relay-connect').click();
+    await status('再接続中…');
+    await page.locator('#relay-disconnect').click();
+    await status('未接続');
+    assert.equal(await page.locator('#relay-key').inputValue(), KEY);
+    await page.locator('#relay-url').fill(secondUrl);
+    await page.locator('#relay-key').focus();
+    assert.equal(await page.locator('#relay-key').inputValue(), '');
+    assert.equal(await page.locator('#relay-key-status').textContent(), '再入力が必要');
+    await page.locator('#relay-connect').click();
+    await page.locator('#relay-url').fill(proxyUrl);
+    await page.locator('#relay-connect').click();
+    await status('接続中');
+    assert.deepEqual(await app.evaluate(() => globalThis.requests), [{ url: firstUrl, key: KEY }, { url: proxyUrl, key: '' }]);
+    await page.locator('#relay-disconnect').click();
+    await status('未接続');
     assert.equal(logs.includes(KEY), false);
     console.log('PASS: 中継サーバーへの接続・公開URL・コピー・接続キーの非開示・通常の平文URLの拒否');
     console.log('PASS: リアクションの表示・24個の上限・右端と左端の帯・オフ・動きを減らす設定・OBS用');
