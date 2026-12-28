@@ -951,16 +951,24 @@ test('前の映像が無い指定では、切り替え先のコメントを外�
 });
 
 test('戻った時に映像が変わっていた場合も、切り替え先の手元のコメントを一緒に外す', async () => {
-  const t = createMacLike();
-  sendOne(t.socket);
-  t.list.add(comment('destination', { videoId: OTHER_VIDEO }));
-  const lost = changeVideo(t, OTHER_VIDEO);
-  closeWith(t.socket, 1006);
-  assert.equal(await lost.result, false);
+  // 切れる前の映像が指定されている場合と、指定されていない場合
+  for (const before of [VIDEO, '']) {
+    const t = createMacLike();
+    if (!before) {
+      const cleared = changeVideo(t, '');
+      t.socket.deliver({ type: 'video', videoId: '' });
+      await cleared.result;
+    }
+    t.list.add(comment('destination', { videoId: OTHER_VIDEO }));
+    const lost = changeVideo(t, OTHER_VIDEO);
+    closeWith(t.socket, 1006);
+    assert.equal(await lost.result, false);
+    assert.equal(t.list.comments.length, 1);
 
-  t.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
-  const socket = t.sockets.at(-1);
-  socket.deliver({ type: 'authenticated', chat: true });
-  socket.deliver({ type: 'room', roomId: ROOM, viewerUrl: `https://relay.example.test/r/${ROOM}`, reactionsEnabled: true, videoId: OTHER_VIDEO });
-  assert.deepEqual(ids(t.list), []);
+    t.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+    const socket = t.sockets.at(-1);
+    socket.deliver({ type: 'authenticated', chat: true });
+    socket.deliver({ type: 'room', roomId: ROOM, viewerUrl: `https://relay.example.test/r/${ROOM}`, reactionsEnabled: true, videoId: OTHER_VIDEO });
+    assert.deepEqual(ids(t.list), [], before);
+  }
 });

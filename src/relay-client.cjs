@@ -136,7 +136,10 @@ class RelayClient {
   // 部屋の映像が確定した。チャットを受け取る接続で映像が変わった場合は、前の映像と切り替え先の映像のコメントを
   // まとめて外してもらう。前の映像は削除と追放が届かなくなり、切り替え先は届き直す直近の一覧から戻る。
   // 前の映像があり、コメントを外した場合は true
-  assignVideo(videoId, changed = false) {
+  assignVideo(videoId) {
+    // 映像の指定が無かった部屋に指定した場合も、変わったと扱う
+    const changed = this.assigned?.roomId === this.enteredRoomId && this.assigned.videoId !== videoId;
+    if (this.chatSubscribed) this.assigned = { roomId: this.enteredRoomId, videoId };
     const previous = [...this.roomVideos.get(this.enteredRoomId) ?? []].filter(id => id !== videoId);
     this.roomVideos.delete(this.enteredRoomId);
     this.rememberVideo(videoId);
@@ -604,11 +607,10 @@ class RelayClient {
     this.videoRequests.shift();
     this.clearTimer('video');
     if (this.videoRequests.length > 0) this.expectVideo();
-    const changed = videoId !== this.videoId;
     this.videoId = videoId;
     const switched = this.switchedVideo?.roomId === this.enteredRoomId && this.switchedVideo.videoId === videoId;
     this.switchedVideo = null;
-    if (this.assignVideo(videoId, changed) || switched) request.onRemoved();
+    if (this.assignVideo(videoId) || switched) request.onRemoved();
     this.onStatus(this.status);
     request.resolve(true);
   }
