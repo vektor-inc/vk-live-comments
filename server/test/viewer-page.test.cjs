@@ -288,16 +288,45 @@ test('前の版のページが版の無い URL で読むスクリプトには、
   }
 });
 
-test('前の版のページの読み込み直しは一度だけで、記録できない場合はしない', () => {
+test('前の版のページの読み込み直しは一度だけで、読み込み直さない場合は案内を一度だけ出す', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/viewer/reload.js'), 'utf8');
-  const run = (sessionStorage) => {
+  const element = (tag) => ({
+    tag, children: [], attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    append(...nodes) { this.children.push(...nodes); },
+  });
+  const texts = (node) => [node.textContent, ...(node.children ?? []).flatMap(texts)].filter(Boolean);
+  // 前の版のページは、5つの URL から同じスクリプトを読む
+  const run = (sessionStorage, reload) => {
     let reloads = 0;
-    const context = vm.createContext({ sessionStorage, location: { reload: () => { reloads += 1; } } });
-    // 前の版のページは、5つの URL から同じスクリプトを読む
-    for (let i = 0; i < 5; i += 1) vm.runInContext(source, context);
-    return reloads;
+    const app = element('div');
+    const boxes = [];
+    const document = {
+      getElementById: (id) => (id === 'app' ? app : boxes.find((box) => box.id === id) ?? null),
+      createElement: element,
+      body: { prepend: (node) => boxes.push(node) },
+    };
+    const context = vm.createContext({ sessionStorage, document, location: { reload: () => { reloads += 1; reload?.(); } } });
+    context.window = context;
+    for (let i = 0; i < 5; i += 1) {
+      try { vm.runInContext(source, context); } catch (error) { assert.equal(error.message, 'refused'); }
+    }
+    return { reloads, app, boxes };
   };
   const stored = new Map();
-  assert.equal(run({ getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) }), 1);
-  assert.equal(run({ getItem: () => null, setItem: () => { throw new Error('blocked'); } }), 0);
+  const storage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
+  const first = run(storage);
+  assert.deepEqual([first.reloads, first.boxes.length], [1, 0]);
+
+  const cases = {
+    読み込み直しても前の版のまま: run(storage),
+    記録できない: run({ getItem: () => null, setItem: () => { throw new Error('blocked'); } }),
+    読み込み直しに失敗: run({ getItem: () => null, setItem() {} }, () => { throw new Error('refused'); }),
+  };
+  for (const [name, { boxes, app }] of Object.entries(cases)) {
+    assert.equal(boxes.length, 1, name);
+    assert.deepEqual(texts(boxes[0]), ['ページを読み込めませんでした。', '読み込み直す'], name);
+    assert.equal(app.attributes.hidden, '', name);
+  }
+  assert.equal(cases.記録できない.reloads, 0);
 });
