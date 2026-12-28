@@ -277,7 +277,7 @@ test('状態ごとの表示の名前、帯、ボタン、下の1行', () => {
   assert.deepEqual(view('reconnecting'), ['再接続中', '接続が切れました。自動で再接続しています。', false, 'off', '']);
   assert.deepEqual(view('reconnecting', { everConnected: false }),
     ['再接続中', '接続できていません。自動でもう一度試しています。', false, 'off', '']);
-  assert.deepEqual(view('failed'), ['切断', '接続が切れました。新しいコメントは表示されず、リアクションも送れません。', true, 'off', '']);
+  assert.deepEqual(view('failed'), ['切断', '接続が切れました。コメントを表示できず、リアクションも送れません。', true, 'off', '']);
   assert.deepEqual(view('failed', { everConnected: false }), ['切断', '接続できませんでした。', true, 'off', '']);
   assert.deepEqual(view('incompatible'),
     ['切断', '接続できませんでした。再読み込みしても直らない場合は、配信者にお知らせください。', true, 'off', '']);

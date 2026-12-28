@@ -57,7 +57,7 @@
     }
     if (phase === 'failed') {
       return everConnected
-        ? { text: ['接続が切れました。', '新しいコメントは表示されず、', 'リアクションも送れません。'], retry: true }
+        ? { text: ['接続が切れました。', 'コメントを表示できず、', 'リアクションも送れません。'], retry: true }
         : { text: ['接続できませんでした。'], retry: true };
     }
     if (phase === 'incompatible') {

@@ -424,7 +424,7 @@ async function createBroadcaster(port) {
     await pill(mocked, '再接続中');
     assert.equal(await mocked.locator('#band-announce').textContent(), '');
     await runUntil('切断');
-    assert.equal(await bandText(mocked), '接続が切れました。新しいコメントは表示されず、リアクションも送れません。');
+    assert.equal(await bandText(mocked), '接続が切れました。コメントを表示できず、リアクションも送れません。');
 
     // 内容の食い違いによる切断は、再接続せずに案内する
     mode = 'incompatible';
@@ -508,6 +508,20 @@ async function createBroadcaster(port) {
       }
       await wait(1000);
       assert.equal(documents, 2, label);
+      if (again) {
+        // 読み込み直さない場合は、案内と手動のリンクを1つだけ出し、「接続しています…」は残さない
+        const retry = view.getByRole('link', { name: '読み込み直す' });
+        assert.equal(await retry.count(), 1);
+        assert.equal(await view.getByRole('alert').getByText('ページを読み込めませんでした。').isVisible(), true);
+        assert.equal(await view.locator('#app').isHidden(), true);
+        await shot(view, 'phone-previous-page');
+        await view.setViewportSize({ width: 320, height: 480 });
+        await view.emulateMedia({ colorScheme: 'dark' });
+        await shot(view, 'phone-previous-page-320-dark');
+        await retry.click();
+        await until(() => documents === 3, label);
+        await retry.waitFor();
+      }
       await context.close();
     }
 

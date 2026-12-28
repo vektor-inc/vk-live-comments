@@ -387,6 +387,11 @@ h2 {
     scroll-padding-bottom: 8rem;
   }
 
+  /* 固定したボタンへの移動では、上の余白の分を打ち消して、ページを動かさない */
+  .reaction {
+    scroll-margin-bottom: -8rem;
+  }
+
   .reactions {
     position: sticky;
     bottom: 0;

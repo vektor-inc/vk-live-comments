@@ -251,6 +251,19 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
           assert.ok(target.top >= -1 && target.bottom <= target.limit + 1, `${label}: ${JSON.stringify(target)}`);
           focused.push(target.id);
         }
+        // 固定したボタンへ移動しても、ページは動かない
+        const moved = await view.evaluate(() => {
+          if (getComputedStyle(document.querySelector('.reactions')).position !== 'sticky') return [];
+          const range = document.documentElement.scrollHeight - innerHeight;
+          return [0, Math.min(40, range)].flatMap(y => [...document.querySelectorAll('.reaction')].map(button => {
+            document.activeElement.blur();
+            window.scrollTo(0, y);
+            const before = window.scrollY;
+            button.focus();
+            return window.scrollY - before;
+          }));
+        });
+        assert.deepEqual(moved.filter(Boolean), [], `${label}: ${moved}`);
         assert.ok(focused.includes('chat-scroll'), `${label}: ${focused}`);
         if (status !== 'error') assert.ok(focused.includes('band-link'), `${label}: ${focused}`);
         await small.close();
