@@ -582,6 +582,23 @@ test('閉じかけの接続は、切断の通知が届く前でもコメント�
   }
 });
 
+test('描き直しで作るコメントの投稿先は、接続前・確認中・再接続中・配信終了で変わらない', () => {
+  const p = createPage();
+  const target = () => p.comment.stream.target;
+  assert.equal(target(), 'waiting');
+  p.enable();
+  assert.equal(target(), 'waiting');
+  p.last().deliver({ type: 'video', videoId: 'dQw4w9WgXcQ' });
+  assert.equal(target(), 'ready');
+  p.last().drop();
+  assert.equal(target(), 'offline');
+  p.clock.advance(2 * SECOND);
+  p.enable();
+  assert.equal(target(), 'waiting');
+  p.last().drop(4000);
+  assert.equal(target(), 'closed');
+});
+
 // 出来事 → 案内が出るか、表示時間を数えるか
 test('送信の案内は、画面に出ていてタブが表示されている間だけ時間を数える', () => {
   // [名前, 案内を出した後の操作, 戻す操作, 操作中に出るか, 操作を続ける時間]

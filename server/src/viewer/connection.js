@@ -97,6 +97,11 @@
       this.onChange(this.state);
     }
 
+    // 今の接続が開いているか。読むだけで、再接続などは起こさない
+    get socketOpen() {
+      return this.socket?.readyState === 1;
+    }
+
     // 時刻の飛びでスリープを見つける
     tick() {
       const now = this.clock.wallNow();
@@ -322,7 +327,7 @@
       const { generation } = this;
       this.tick();
       return generation === this.generation && this.checkLine()
-        && this.phase === 'connected' && this.socket?.readyState === 1;
+        && this.phase === 'connected' && this.socketOpen;
     }
 
     /**

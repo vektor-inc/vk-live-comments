@@ -46,13 +46,14 @@ function createDocument(log) {
       getAttribute: (name) => self.attributes[name],
       removeAttribute(name) { delete self.attributes[name]; },
       addEventListener(type, listener) { listeners[type] = listener; },
-      dispatch(type) { listeners[type]?.({ type, preventDefault() {}, target: self }); },
+      dispatch(type, target = self) { listeners[type]?.({ type, preventDefault() {}, target }); },
       contains: (other) => Boolean(other) && other !== document.body,
       closest: () => (self.hidden ? self : null),
       focus() { document.activeElement = self; },
       scrollIntoView() { log.scrolled.push(id.replace('comment-', '')); },
       showModal() {},
       close() {},
+      remove() {},
     };
     return self;
   };
@@ -70,7 +71,31 @@ function createDocument(log) {
   return document;
 }
 
-async function setup() {
+// 中継サーバーとの接続の代わり
+function createSockets() {
+  const sockets = [];
+  class FakeSocket extends EventTarget {
+    constructor() {
+      super();
+      this.readyState = 0;
+      sockets.push(this);
+    }
+    send() {}
+    close() { this.readyState = 3; }
+    deliver(message) {
+      this.readyState = 1;
+      this.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(message) }));
+    }
+    drop() {
+      this.readyState = 3;
+      this.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+    }
+  }
+  return { sockets, FakeSocket };
+}
+
+// page を指定すると、main.js と接続を本物にして、配信の状態を接続から作る
+async function setup({ page = false } = {}) {
   const log = { announced: [], scrolled: [], posts: [] };
   const clock = createFakeClock();
   const document = createDocument(log);
@@ -103,15 +128,37 @@ async function setup() {
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
     Date: { now: () => clock.now() + elapsed },
   };
-  for (const file of ['composer.js', 'composer-view.js']) {
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8'), context);
+  const { sockets, FakeSocket } = createSockets();
+  if (page) {
+    Object.assign(window, {
+      WebSocket: FakeSocket,
+      addEventListener() {},
+      createViewerView: () => ({ render() {}, announce() {}, retract() {}, renderVideo() {}, showUnavailable() {}, pressed() {}, focusBand() {} }),
+      createChatList: () => ({ size: 0, reset() {}, add() {}, remove() {} }),
+      createEmojiPicker: () => ({ render() {} }),
+    });
+    const listeners = {};
+    document.hidden = false;
+    document.addEventListener = (type, listener) => { listeners[type] = listener; };
+    document.dispatch = (type) => listeners[type]?.();
+    Object.assign(context, {
+      navigator: { onLine: true },
+      location: { pathname: '/r/x', protocol: 'https:', host: 'relay.example.test' },
+      performance: { now: clock.now },
+    });
   }
-  const panel = window.createCommentPanel({ verify: () => ({ ...(connection.queue.shift() ?? connection.current) }) });
+  const files = ['composer.js', 'composer-view.js', ...page ? ['connection.js', 'sender.js', 'view-state.js', 'main.js'] : []];
+  vm.createContext(context);
+  // main.js がコメント欄を作るため、先に読み込んでおく
+  for (const file of files) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8'), context);
+  }
+  const panel = page ? null : window.createCommentPanel({ verify: () => ({ ...(connection.queue.shift() ?? connection.current) }) });
   const $ = document.getElementById;
   const input = $('comment-input');
 
   const t = {
-    log, lookup, connection,
+    log, lookup, connection, clock, document, sockets,
     // 配信の状態が、操作していない間に変わる
     move(next) {
       connection.current = next;
@@ -163,10 +210,27 @@ async function setup() {
     told: () => ({ announced: [...log.announced], scrolled: [...log.scrolled] }),
     focused: () => document.activeElement.id,
   };
-  panel.setStream(connection.current);
+  if (page) {
+    t.open = () => {
+      sockets.at(-1).deliver({ type: 'reactionsEnabled', enabled: true });
+      sockets.at(-1).deliver({ type: 'video', videoId: A });
+    };
+    t.react = (count) => {
+      const button = { dataset: { type: 'heart' }, getAttribute: () => 'false' };
+      for (let i = 0; i < count; i++) $('buttons').dispatch('click', { closest: () => button });
+    };
+    t.open();
+  } else panel.setStream(connection.current);
   await t.link();
   return t;
 }
+
+// コメント欄の、切断の間に保つ表示
+const offlineView = (t) => ({
+  lines: t.lines(),
+  link: !t.document.getElementById('comment-link').hidden,
+  disabled: t.document.getElementById('comment-send').getAttribute('aria-disabled'),
+});
 
 const quiet = { announced: [], scrolled: [] };
 const tell = (announced, ...scrolled) => ({ announced: announced ? [announced] : [], scrolled });
@@ -447,5 +511,58 @@ test('別の映像を映している間に届いた拒否と結果不明は、�
     t.watch();
     t.move(stream('ready'));
     assert.deepEqual(t.told(), told);
+  }
+});
+
+// 切断の通知が届く前に、画面を描き直すきっかけ。arrange は接続が閉じかける前の操作
+const REDRAWS = {
+  タブの表示の変化: { arrange: () => {}, redraw: (t) => t.document.dispatch('visibilitychange') },
+  リアクションの送信案内の期限: { arrange: (t) => { t.react(1); t.clock.advance(500); }, redraw: (t) => t.clock.advance(5000) },
+  リアクションの連打制限の解除: { arrange: (t) => { t.react(10); t.clock.advance(500); }, redraw: (t) => t.clock.advance(5500) },
+};
+// 送信を押してから、切断が分かるまで
+const DETECTIONS = {
+  送信を押した直後: async (t) => {
+    t.sockets.at(-1).readyState = 2;
+    await t.press();
+  },
+  チャットの確認の後: async (t) => {
+    let release;
+    t.lookup.wait = new Promise((resolve) => { release = resolve; });
+    await t.press();
+    t.sockets.at(-1).readyState = 2;
+    release();
+    await settle();
+  },
+};
+
+test('閉じかけの接続で送信が止まった後は、描き直しても切断の表示を保つ', async () => {
+  const offline = { lines: ['', '', OFFLINE], link: true, disabled: 'true' };
+  for (const [redrawName, { arrange, redraw }] of Object.entries(REDRAWS)) {
+    for (const [detectionName, detect] of Object.entries(DETECTIONS)) {
+      const name = `${redrawName} × ${detectionName}`;
+      const t = await setup({ page: true });
+      arrange(t);
+      t.watch();
+      await detect(t);
+      assert.deepEqual(offlineView(t), offline, name);
+      assert.deepEqual(t.told(), tell(OFFLINE, 'hint'), name);
+
+      // 描き直しでは、表示を保ち、読み上げと移動を繰り返さない
+      t.watch();
+      redraw(t);
+      assert.deepEqual(offlineView(t), offline, `${name} 描き直し`);
+      t.sockets.at(-1).drop();
+      assert.deepEqual(offlineView(t), offline, `${name} close`);
+      assert.deepEqual(t.told(), quiet, name);
+
+      // 再接続すると理由が消えて、送れる
+      t.clock.advance(2000);
+      t.open();
+      assert.deepEqual(offlineView(t), { lines: ['', '', ''], link: false, disabled: 'false' }, `${name} 再接続`);
+      const posts = t.log.posts.length;
+      await t.press();
+      assert.equal(t.log.posts.length, posts + 1, name);
+    }
   }
 });
