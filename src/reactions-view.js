@@ -44,14 +44,19 @@ window.reactionsView = {
 
     function spawn(type) {
       const still = reducedMotion.matches;
-      const image = document.createElement('img');
+      // 5種類は画像、それ以外は OS の絵文字を文字として出す。HTML としては挿入しない
+      const drawn = types.includes(type);
+      const image = document.createElement(drawn ? 'img' : 'span');
       image.className = 'reaction';
       image.dataset.type = type;
-      image.alt = '';
-      image.src = `assets/reactions/${type}.svg`;
+      if (drawn) {
+        image.alt = '';
+        image.src = `assets/reactions/${type}.svg`;
+      } else image.textContent = type;
       // 大きさは画面の高さの5〜7%。帯の左右1vwは、ゆれる幅として空ける
       const size = `min(${5 + Math.random() * 2}vh, 8vw)`;
       image.style.width = size;
+      if (!drawn) image.style.fontSize = size;
       image.style.left = `calc(1vw + ${Math.random()} * (8vw - ${size}))`;
       element.append(image);
 
@@ -83,7 +88,8 @@ window.reactionsView = {
       },
       show(counts) {
         if (!enabled) return;
-        const wanted = types.map(type => [type, Math.min(Number(counts?.[type]) || 0, limit)]);
+        const emojis = Object.keys(counts ?? {}).filter(name => !types.includes(name));
+        const wanted = [...types, ...emojis].map(type => [type, Math.min(Number(counts?.[type]) || 0, limit)]);
         // 種類が偏らないように1つずつ順番に出し、上限で打ち切る
         for (let round = 0; round < limit; round++) {
           for (const [type, count] of wanted) {

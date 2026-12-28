@@ -5,6 +5,8 @@ const { send } = require('./send.cjs');
 const BROADCASTER_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_LIFETIME_MS = 12 * 60 * 60 * 1000;
 const FLUSH_INTERVAL_MS = 250;
+// 1回にまとめる絵文字の種類の上限。配信画面に同時に表示できるのは24個までで、超える種類は表示しきれない
+const MAX_PENDING_EMOJI_KINDS = 24;
 
 const CLOSE_ROOM_CLOSED = 4000;
 const CLOSE_GOING_AWAY = 1001;
@@ -240,13 +242,23 @@ function createRoomStore({ clock, logger, onDestroy }) {
      */
     addReactions(room, counts, hit) {
       let rest = hit.count;
-      for (const name of REACTIONS) {
+      let emojiKinds = Object.keys(room.pending).filter((name) => !REACTIONS.includes(name)).length;
+      // 5種類を先に足し、絵文字の種類の上限に関係なく届ける
+      const emojis = Object.keys(counts).filter((name) => !REACTIONS.includes(name));
+      for (const name of [...REACTIONS, ...emojis]) {
         const count = Math.min(rest, Object.hasOwn(counts, name) ? counts[name] : 0);
-        if (count > 0) {
-          room.pending[name] = (room.pending[name] || 0) + count;
-          rest -= count;
+        if (count <= 0) continue;
+        if (!REACTIONS.includes(name) && !Object.hasOwn(room.pending, name)) {
+          if (emojiKinds >= MAX_PENDING_EMOJI_KINDS) continue;
+          emojiKinds += 1;
         }
+        room.pending[name] = (room.pending[name] || 0) + count;
+        rest -= count;
       }
+      // 捨てた分は、連打制限に数えない
+      hit.count -= rest;
+      // 採用した件数が無ければ、予約に残さない
+      if (hit.count === 0) return;
       room.reservations.push(hit);
       if (room.flushTimer === null) {
         room.flushTimer = clock.setTimeout(() => flush(room), FLUSH_INTERVAL_MS);

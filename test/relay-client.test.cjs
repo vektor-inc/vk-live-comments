@@ -637,6 +637,16 @@ test('届いたリアクションは、表示がオンで、今の接続が部�
   }
 });
 
+test('絵文字は1文字の名前だけを受け付け、回数は24まで', () => {
+  // 1文字と数える、異体字セレクタ・肌の色・結合した絵文字
+  assert.deepEqual(reactionCounts({ '🔥': 2, '❤️': 1, '👍🏽': 1, '👨‍👩‍👧': 1, '☕': 1e9, heart: 1 }), { heart: 1, '🔥': 2, '❤️': 1, '👍🏽': 1, '👨‍👩‍👧': 1, '☕': 24 });
+  // 文字、記号、2文字、絵文字の前後の文字、HTML、異体字セレクタの無いハート
+  for (const name of ['a', '5', '#', '❤', '🔥🔥', '🔥a', ' 🔥', '🔥\n', '<img src=x>', '__proto__', 'constructor', 'toString']) {
+    assert.equal(reactionCounts(JSON.parse(`{${JSON.stringify(name)}:1}`)), null, JSON.stringify(name));
+  }
+  assert.equal(reactionCounts({ '🔥': 0, '☕': '1', '🍵': 1.5 }), null);
+});
+
 test('サーバーからの値を検証し、不正なものは使わない', () => {
   assert.deepEqual(reactionCounts({ heart: 1e9, clap: -1, surprised: 1.5, cracker: '3', evil: 5 }), { heart: 24 });
   for (const bad of [null, 'heart', {}, { evil: 1 }, { heart: Infinity }]) assert.equal(reactionCounts(bad), null);

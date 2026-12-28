@@ -1,4 +1,4 @@
-// 視聴者ページのチャット一覧をブラウザ（非表示の Chromium）で操作して確かめる。事前に npm ci --prefix server が必要。
+// 視聴者ページのチャット一覧をブラウザ（非表示の Chromium）で操作して確かめる。事前に npm ci --prefix server と、Chromium の準備（npx playwright install chromium）が必要。
 // YouTube の API は偽物に差し替え、外部への通信は止める。
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');

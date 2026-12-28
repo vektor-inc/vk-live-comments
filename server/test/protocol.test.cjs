@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { parseBroadcasterMessage, parseReactionMessage } = require('../src/protocol.cjs');
+const { EMOJIS, parseBroadcasterMessage, parseReactionMessage } =require('../src/protocol.cjs');
 
 const accepted = (parse, text) => parse(Buffer.from(text)) !== null;
 
@@ -58,4 +58,22 @@ test('視聴者のメッセージは、型・種類・回数が正しい形だ�
   ]) {
     assert.equal(accepted(parseReactionMessage, text), expected, text);
   }
+});
+
+test('視聴者のメッセージの知らない名前は、その項目だけを捨てる', () => {
+  for (const [counts, expected] of [
+    ['{"heart":1,"🔥":2,"like":3}', { heart: 1, '🔥': 2 }],
+    ['{"__proto__":1,"constructor":1}', {}],
+  ]) {
+    assert.deepEqual(parseReactionMessage(Buffer.from(`{"type":"reaction","counts":${counts}}`)), expected, counts);
+  }
+});
+
+test('受け付ける絵文字は、重複の無い絵文字1文字だけで、Mac アプリでも通る', () => {
+  const groups = require('../src/viewer/emoji.js');
+  const emojis = groups.flatMap(([, items]) => items.map(([emoji]) => emoji));
+  assert.equal(groups.length, 7);
+  assert.equal(emojis.length, 64);
+  assert.equal(EMOJIS.size, 64);
+  for (const emoji of emojis) assert.match(emoji, /^\p{RGI_Emoji}$/v);
 });

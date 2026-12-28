@@ -1,4 +1,4 @@
-// 視聴者ページをブラウザ（非表示の Chromium）で操作して確かめる。事前に npm ci --prefix server が必要。
+// 視聴者ページをブラウザ（非表示の Chromium）で操作して確かめる。事前に npm ci --prefix server と、Chromium の準備（npx playwright install chromium）が必要。
 // YouTube の埋め込みは偽物に差し替え、ほかの外部への通信は止める。
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
@@ -83,24 +83,331 @@ async function createBroadcaster(port) {
   const pill = (page, text) => page.waitForFunction(text => document.getElementById('pill-text').textContent === text, text, { timeout: 15000 });
   const line = (page, text) => page.waitForFunction(text => document.getElementById('line-text').textContent === text, text, { timeout: 15000 });
   const bandText = page => page.locator('#band-text').textContent();
-  const buttons = page => page.locator('#buttons button');
+  // 送信する5種類のボタン。絵文字のパネルを開くボタンは別に確かめる
+  const buttons = page => page.locator('#buttons button[data-type]');
   const disabled = page => buttons(page).evaluateAll(list => list.map(el => el.getAttribute('aria-disabled')));
   const all = value => Array(5).fill(value);
   const box = (page, selector) => page.locator(selector).evaluate(el => el.getBoundingClientRect().toJSON());
   const noHorizontalScroll = page => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
-  const rows = page => buttons(page).evaluateAll(list => {
+  const rows = page => page.locator('#buttons button').evaluateAll(list => {
     const rects = list.map(el => el.getBoundingClientRect());
     const tops = [...new Set(rects.map(rect => Math.round(rect.top)))];
     return { counts: tops.map(top => rects.filter(rect => Math.round(rect.top) === top).length), width: Math.min(...rects.map(rect => rect.width)), height: Math.min(...rects.map(rect => rect.height)) };
   });
-  // 後の issue で増える6個目を、ダミーで足す
-  const addDummy = page => page.evaluate(() => {
-    const dummy = document.querySelector('#buttons button').cloneNode(true);
-    dummy.id = 'dummy';
-    document.getElementById('buttons').append(dummy);
-  });
-  const removeDummy = page => page.evaluate(() => document.getElementById('dummy').remove());
   const shot = (page, name) => page.screenshot({ path: path.join(output, `viewer-${name}.png`), animations: 'disabled' });
+
+  // 絵文字のパネルの開閉・キーボード・送信・配置
+  async function checkPicker() {
+    // 直前までの送信は別の接続だが、接続元が同じため、中継サーバーの連打制限の期間が明けるのを待つ
+    await wait(5500);
+    const broadcaster = await createBroadcaster(port);
+    const room = await broadcaster.room({ type: 'createRoom' });
+    broadcaster.send({ type: 'setVideo', videoId: FIRST_VIDEO });
+    const page = await open(`${origin}/r/${room.roomId}`, { colorScheme: 'light', reducedMotion: 'no-preference' });
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+    await page.frameLocator('#video iframe').locator('body').waitFor();
+
+    const panel = page.locator('#picker');
+    const opener = page.getByRole('button', { name: 'ほかの絵文字を選ぶ' });
+    const emoji = name => page.getByRole('button', { name: `${name}を送る`, exact: true });
+    const focused = () => page.evaluate(() => document.activeElement.getAttribute('aria-label'));
+    const isOpen = async () => {
+      const open = await panel.isVisible();
+      assert.equal(await opener.getAttribute('aria-expanded'), String(open));
+      return open;
+    };
+
+    assert.equal(await isOpen(), false);
+    await opener.click();
+    assert.equal(await isOpen(), true);
+    assert.equal(await page.getByRole('dialog', { name: '絵文字を選ぶ' }).count(), 1);
+    assert.equal(await panel.getByRole('group').count(), 7);
+    assert.equal(await panel.locator('.emoji').count(), 64);
+    assert.equal(await focused(), '笑顔を送る');
+    // 開いてもページは動かず、映像と5種類のボタンに重ならない
+    const inside = async label => {
+      const [picker, video, row] = [await box(page, '#picker'), await box(page, '#video'), await box(page, '#buttons')];
+      assert.ok(picker.top >= video.bottom - .5, `${label}: 映像 ${picker.top} / ${video.bottom}`);
+      assert.ok(picker.bottom <= row.top + .5, `${label}: ボタン ${picker.bottom} / ${row.top}`);
+      return picker;
+    };
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+    assert.equal((await inside('390x844')).height, 320);
+    // 見えている端どうしの間隔は「分類の中 < 分類どうし <= パネルの内側の余白」（issue #7）。
+    // 字面の端は、文字の箱の中心から文字サイズの半分として求める（文字列の左右は文字の箱の端）
+    const gaps = await page.evaluate(() => {
+      const panel = document.getElementById('picker');
+      const list = document.getElementById('picker-scroll');
+      const measure = element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const rect = range.getBoundingClientRect();
+        const half = parseFloat(getComputedStyle(element).fontSize) / 2;
+        const x = (rect.left + rect.right) / 2;
+        const y = (rect.top + rect.bottom) / 2;
+        return { text: { left: rect.left, right: rect.right, top: y - half, bottom: y + half }, glyph: { left: x - half, right: x + half, top: y - half, bottom: y + half } };
+      };
+      const text = element => measure(element).text;
+      const groups = [...list.querySelectorAll('.picker-group')].map(group => {
+        // 段はボタンの位置で分ける。字形の端はフォントによって同じ段でもずれる
+        const rows = new Map();
+        for (const button of group.querySelectorAll('.emoji')) {
+          const key = Math.round(button.getBoundingClientRect().top);
+          rows.set(key, [...rows.get(key) || [], measure(button.firstElementChild).glyph]);
+        }
+        const lines = [...rows.keys()].sort((a, b) => a - b).map(key => ({
+          glyphs: rows.get(key),
+          top: Math.min(...rows.get(key).map(glyph => glyph.top)),
+          bottom: Math.max(...rows.get(key).map(glyph => glyph.bottom)),
+        }));
+        return { heading: text(group.querySelector('h3')), lines, glyphs: lines.flatMap(line => line.glyphs) };
+      });
+      const rect = panel.getBoundingClientRect();
+      const style = getComputedStyle(panel);
+      const inner = {
+        top: rect.top + parseFloat(style.borderTopWidth),
+        left: rect.left + parseFloat(style.borderLeftWidth),
+        right: rect.right - parseFloat(style.borderRightWidth),
+        bottom: rect.bottom - parseFloat(style.borderBottomWidth),
+      };
+      const title = text(document.getElementById('picker-title'));
+      // 閉じる印の線の端は、20pxの絵の端から3px内側
+      const svg = document.querySelector('#picker-close svg').getBoundingClientRect();
+      const close = { left: svg.left + 3, right: svg.right - 3, top: svg.top + 3 };
+      const boxes = [title, close, ...groups.flatMap(group => [group.heading, ...group.glyphs])];
+      const margins = {
+        top: Math.min(title.top, close.top) - inner.top,
+        left: Math.min(...boxes.map(box => box.left)) - inner.left,
+        right: inner.right - Math.max(...boxes.map(box => box.right)),
+      };
+      // 下側は、一覧を最後まで送った状態で、最も下の字形まで
+      list.scrollTop = list.scrollHeight;
+      margins.bottom = inner.bottom - Math.max(...[...list.querySelectorAll('.emoji > span')].map(span => measure(span).glyph.bottom));
+      list.scrollTop = 0;
+      return {
+        margins,
+        groups: groups.slice(1).map((group, index) => group.heading.top - Math.max(...groups[index].glyphs.map(glyph => glyph.bottom))),
+        names: groups.map(group => group.lines[0].top - group.heading.bottom),
+        rows: groups.flatMap(group => group.lines.slice(1).map((line, index) => line.top - group.lines[index].bottom)),
+      };
+    });
+    assert.equal(gaps.groups.length, 6, JSON.stringify(gaps));
+    assert.ok(gaps.rows.length > 0 && Math.max(...gaps.names, ...gaps.rows) < Math.min(...gaps.groups), JSON.stringify(gaps));
+    assert.ok(Math.max(...gaps.groups) <= Math.min(...Object.values(gaps.margins)), JSON.stringify(gaps));
+    const cell = await box(page, '.emoji[tabindex="0"]');
+    assert.ok(cell.height >= 44 && cell.width >= 43.99, `${cell.width}x${cell.height}`);
+    await shot(page, 'picker-phone');
+
+    // Enter で送っても閉じず、手元の反応はパネルの中に出る
+    await page.keyboard.press('Enter');
+    assert.equal(await panel.locator('.float').count(), 1);
+    await until(() => broadcaster.reactions().length === 1);
+    assert.deepEqual(broadcaster.reactions()[0], { '😄': 1 });
+    assert.equal(await isOpen(), true);
+
+    // 矢印キーは前後と上下の行、Home / End は最初と最後
+    for (const [key, name] of [['ArrowLeft', '笑顔'], ['ArrowRight', 'うれし泣きの顔'], ['ArrowDown', '冷や汗の笑顔'], ['ArrowUp', 'うれし泣きの顔'], ['End', '桜'], ['ArrowRight', '桜'], ['Home', '笑顔'], ['ArrowRight', 'うれし泣きの顔']]) {
+      await page.keyboard.press(key);
+      assert.equal(await focused(), `${name}を送る`, key);
+    }
+    assert.equal(await panel.locator('.emoji[tabindex="0"]').count(), 1);
+
+    // Esc で閉じて開くボタンへ戻り、開き直すと前回の絵文字から始まる
+    await page.keyboard.press('Escape');
+    assert.equal(await isOpen(), false);
+    assert.equal(await focused(), 'ほかの絵文字を選ぶ');
+    await page.keyboard.press('Enter');
+    assert.equal(await isOpen(), true);
+    assert.equal(await focused(), 'うれし泣きの顔を送る');
+
+    // Tab は開くボタン、閉じるボタン、絵文字の順に止まり、その先へ出ると閉じる
+    await opener.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await focused(), '絵文字の選択を閉じる');
+    await page.keyboard.press('Tab');
+    assert.equal(await focused(), 'うれし泣きの顔を送る');
+    await page.keyboard.press('Tab');
+    assert.equal(await isOpen(), false);
+    assert.notEqual(await focused(), 'ほかの絵文字を選ぶ');
+    // 5種類のボタンへ戻る移動では閉じない
+    await opener.click();
+    await opener.focus();
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await focused(), '100点を送る');
+    assert.equal(await isOpen(), true);
+
+    // 閉じるボタンと、開くボタンのもう一度の操作
+    await page.getByRole('button', { name: '絵文字の選択を閉じる' }).click();
+    assert.equal(await isOpen(), false);
+    assert.equal(await focused(), 'ほかの絵文字を選ぶ');
+    await opener.click();
+    await opener.click();
+    assert.equal(await isOpen(), false);
+
+    // 5種類のボタンと映像の操作では閉じず、外側を押すと閉じて開くボタンへ戻る
+    await opener.click();
+    await page.getByRole('button', { name: 'ハートを送る', exact: true }).click();
+    await page.locator('#video').dispatchEvent('click');
+    assert.equal(await isOpen(), true);
+    // コメント一覧はキーボードで移れる要素だが、ボタンやリンクではないため開くボタンへ戻る
+    for (const outside of ['.head h1', '#chat-title', '#chat-scroll']) {
+      if (!await isOpen()) await opener.click();
+      // 一覧の下側はパネルが重なるため、上端の近くを押す
+      await page.locator(outside).click({ position: { x: 8, y: 8 } });
+      assert.equal(await isOpen(), false, outside);
+      assert.equal(await focused(), 'ほかの絵文字を選ぶ', outside);
+    }
+
+    // 連打制限中は開いたまま絵文字を薄くし、1列では下の1行だけに理由を出す
+    await opener.click();
+    for (let i = 0; i < 10; i++) await emoji('炎').click({ force: true });
+    await line(page, 'いまは送れません。数秒待つと、また送れます。');
+    assert.equal(await isOpen(), true);
+    assert.equal(await emoji('炎').getAttribute('aria-disabled'), 'true');
+    assert.equal(await panel.locator('.emoji > span').first().evaluate(el => getComputedStyle(el).opacity), '0.55');
+    assert.equal(await page.locator('#picker-status').isVisible(), false);
+    await shot(page, 'picker-phone-limited');
+    // 2列では、離れた1行に気づけるようにパネル内にも出す
+    await page.setViewportSize({ width: 1280, height: 800 });
+    assert.equal(await page.locator('#picker-status').isVisible(), true);
+    assert.equal(await page.locator('#picker-status').textContent(), 'いまは送れません。数秒待つと、また送れます。');
+    await shot(page, 'picker-pc-limited');
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready', null, { timeout: 8000 });
+    assert.equal(await page.locator('#picker-status').isVisible(), false);
+
+    // PC はチャット列の下端に重ね、映像には重ねない
+    let picker = await box(page, '#picker');
+    let chat = await box(page, '.chat');
+    assert.ok(Math.abs(picker.left - chat.left) <= 1 && Math.abs(picker.width - chat.width) <= 1, `${picker.left} ${picker.width} / ${chat.left} ${chat.width}`);
+    assert.ok(picker.left >= (await box(page, '#video')).right - .5 && picker.height === 416);
+    assert.equal(await noHorizontalScroll(page), true);
+    await shot(page, 'picker-pc');
+
+    // 横向きは右の列全体
+    await page.setViewportSize({ width: 844, height: 390 });
+    picker = await box(page, '#picker');
+    assert.ok(picker.top <= 1 && picker.bottom >= 389 && picker.left >= (await box(page, '#video')).right - .5, `${picker.top} ${picker.bottom}`);
+    await shot(page, 'picker-landscape');
+
+    // 小さい画面の1列
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await until(async () => {
+      const [a, video] = [await box(page, '#picker'), await box(page, '#video')];
+      return a.top >= video.bottom - .5;
+    });
+    await inside('320x568');
+    assert.equal(await noHorizontalScroll(page), true);
+    await shot(page, 'picker-phone-small');
+
+    // 低い画面の1列は、重ねずにボタンの上へ流し込み、開くと画面内に入る
+    await page.getByRole('button', { name: '絵文字の選択を閉じる' }).click();
+    await page.setViewportSize({ width: 390, height: 440 });
+    await opener.click();
+    assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'relative');
+    picker = await box(page, '#picker');
+    assert.ok(picker.top >= -.5 && picker.bottom <= (await box(page, '#buttons')).top + .5, `${picker.top} ${picker.bottom}`);
+    assert.ok(picker.top >= (await box(page, '.comment')).bottom - .5);
+    assert.ok((await box(page, '#buttons')).bottom <= 440.5, '5種類のボタンも画面に入る');
+    assert.equal(await noHorizontalScroll(page), true);
+    await shot(page, 'picker-phone-low');
+
+    // 重ねると高さが足りない1列（issue #7）: 開く、絵文字が見える、選ぶ、Esc で開くボタンへ戻る
+    // フォーカス中のボタンが見えている高さ。絵文字の本体が欠けている場合は 0
+    // scrollTop の端数の丸めでボタンの端が欠けるため、44pxのボタンは0.5pxの許容差を付けて43.5以上で確かめる
+    const emojiVisible = () => page.evaluate(() => {
+      const cell = document.activeElement.getBoundingClientRect();
+      const glyph = document.activeElement.firstElementChild.getBoundingClientRect();
+      const list = document.getElementById('picker-scroll').getBoundingClientRect();
+      const top = Math.max(list.top, 0);
+      const bottom = Math.min(list.bottom, innerHeight);
+      if (glyph.top < top - .5 || glyph.bottom > bottom + .5) return 0;
+      return Math.min(cell.bottom, bottom) - Math.max(cell.top, top);
+    });
+    for (const { width, height, fontSize, offline } of [{ width: 390, height: 480, fontSize: '', offline: true }, { width: 320, height: 568, fontSize: '200%', offline: false }]) {
+      const label = `${width}x${height} ${fontSize}`;
+      await page.keyboard.press('Escape');
+      await page.setViewportSize({ width, height });
+      await page.evaluate(size => { document.documentElement.style.fontSize = size; window.scrollTo(0, 0); }, fontSize);
+      await opener.click();
+      assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'relative', label);
+      assert.ok(await emojiVisible() >= 43.5, label);
+      if (offline) {
+        await page.context().setOffline(true);
+        await until(async () => await page.locator('#picker-status').isVisible());
+        assert.ok(await emojiVisible() >= 43.5, `${label}: 再接続中`);
+        await page.context().setOffline(false);
+        await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+      }
+      const sent = broadcaster.reactions().length;
+      await page.keyboard.press('Enter');
+      await until(() => broadcaster.reactions().length === sent + 1);
+      await page.keyboard.press('Escape');
+      assert.equal(await isOpen(), false, label);
+      assert.equal(await focused(), 'ほかの絵文字を選ぶ', label);
+    }
+    // 再接続の文が遅れて出て一覧が低くなっても、配置とページの位置は変えず、フォーカス中の絵文字は見える（issue #7）
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await page.setViewportSize({ width: 320, height: 530 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await opener.click();
+    const placement = () => page.evaluate(() => ({
+      position: getComputedStyle(document.getElementById('picker')).position,
+      scrollY: window.scrollY,
+      panel: document.getElementById('picker').getBoundingClientRect().toJSON(),
+    }));
+    const opened = await placement();
+    assert.equal(opened.position, 'absolute');
+    await page.context().setOffline(true);
+    await until(async () => await page.locator('#picker-status').isVisible());
+    await until(async () => await emojiVisible() >= 43.5, '320x530: 再接続中の絵文字');
+    assert.deepEqual(await placement(), opened);
+    await page.context().setOffline(false);
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+    assert.deepEqual(await placement(), opened);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await page.setViewportSize(PHONE);
+    await opener.click();
+
+    // 再接続中は開いたまま、帯の文をパネル内にも出す
+    await page.context().setOffline(true);
+    await pill(page, '再接続中');
+    assert.equal(await isOpen(), true);
+    await until(async () => await page.locator('#picker-status').isVisible());
+    assert.equal(await page.locator('#picker-status').textContent(), '接続が切れました。自動で再接続しています。');
+    await shot(page, 'picker-phone-reconnecting');
+    await page.context().setOffline(false);
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+    assert.equal(await page.locator('#picker-status').isVisible(), false);
+
+    // 受付停止中は開いたまま。閉じると開き直せない
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: false });
+    await line(page, 'いまはリアクションを受け付けていません。');
+    assert.equal(await isOpen(), true);
+    assert.equal(await emoji('炎').getAttribute('aria-disabled'), 'true');
+    await opener.click();
+    assert.equal(await isOpen(), false);
+    assert.equal(await opener.getAttribute('aria-disabled'), 'true');
+    await opener.click({ force: true });
+    assert.equal(await isOpen(), false);
+    broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+
+    // ダーク表示
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await opener.click();
+    await shot(page, 'picker-phone-dark');
+
+    // 待っても戻らない状態では自動で閉じ、パネル内にあったフォーカスは開くボタンへ戻す
+    broadcaster.send({ type: 'endRoom' });
+    await pill(page, '配信終了');
+    assert.equal(await isOpen(), false);
+    assert.equal(await focused(), 'ほかの絵文字を選ぶ');
+    assert.equal(await opener.getAttribute('aria-disabled'), 'true');
+    broadcaster.close();
+    await page.context().close();
+  }
 
   try {
     browser = await chromium.launch();
@@ -239,18 +546,14 @@ async function createBroadcaster(port) {
     broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
     await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
 
-    // 320 / 375 / 390px で、5個でも6個でも1列に収まり、44px 以上で横スクロールが出ない
+    // 320 / 375 / 390px で、6個が1列に収まり、44px 以上で横スクロールが出ない
     for (const width of [320, 375, 390]) {
       await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
-      for (const count of [5, 6]) {
-        if (count === 6) await addDummy(page);
-        const layout = await rows(page);
-        assert.deepEqual(layout.counts, [count], `${width}px ${count}個`);
-        assert.ok(layout.width >= 43.99 && layout.height >= 44, `${width}px ${count}個: ${layout.width}x${layout.height}`);
-        assert.equal(await noHorizontalScroll(page), true, `${width}px`);
-        await shot(page, `phone-${width}-${count}`);
-        if (count === 6) await removeDummy(page);
-      }
+      const layout = await rows(page);
+      assert.deepEqual(layout.counts, [6], `${width}px`);
+      assert.ok(layout.width >= 43.99 && layout.height >= 44, `${width}px: ${layout.width}x${layout.height}`);
+      assert.equal(await noHorizontalScroll(page), true, `${width}px`);
+      await shot(page, `phone-${width}`);
       // 映像は 200px 以上で、上から映像・チャット・コメント欄・ボタンの順
       const video = await box(page, '#video');
       const [chat, comment, reactions] = [await box(page, '.chat'), await box(page, '.comment'), await box(page, '#buttons')];
@@ -262,10 +565,7 @@ async function createBroadcaster(port) {
     // 文字サイズ 200% では、1段に3個で折り返す
     await page.setViewportSize({ width: 320, height: 568 });
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
-    assert.deepEqual((await rows(page)).counts, [3, 2]);
-    await addDummy(page);
     assert.deepEqual((await rows(page)).counts, [3, 3]);
-    await removeDummy(page);
     assert.equal(await noHorizontalScroll(page), true);
     await page.screenshot({ path: path.join(output, 'viewer-phone-320-text200.png'), fullPage: true });
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
@@ -303,11 +603,9 @@ async function createBroadcaster(port) {
     // 横向きは2列で、見出し行を隠しても読み上げには残し、6個が1列に収まる
     for (const size of [{ width: 568, height: 320 }, { width: 844, height: 390 }]) {
       await page.setViewportSize(size);
-      await addDummy(page);
       const layout = await rows(page);
       assert.deepEqual(layout.counts, [6], `${size.width}px`);
       assert.ok(layout.width >= 43.99 && layout.height >= 44);
-      await removeDummy(page);
       video = await box(page, '#video');
       chat = await box(page, '.chat');
       assert.ok(chat.left >= video.right - .5 && video.height >= 200);
@@ -342,7 +640,9 @@ async function createBroadcaster(port) {
     assert.equal(pressed.border, 'rgb(17, 102, 74)');
     assert.match(pressed.shadow, /rgb\(17, 102, 74\).*inset/);
     assert.equal(pressed.width, '1px');
-    assert.deepEqual(pressed.size, await page.locator('[data-type="clap"]').evaluate(el => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]));
+    // 幅を6個で割ると端数が出るため、1px 未満の差は同じとみなす
+    const other = await page.locator('[data-type="clap"]').evaluate(el => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]);
+    pressed.size.forEach((value, i) => assert.ok(Math.abs(value - other[i]) < .1, `${value} / ${other[i]}`));
     await page.emulateMedia({ reducedMotion: 'no-preference' });
 
     // キーボードの順は5個のボタンの並びで、Enter と Space で送れる。名前で読み上げられる
@@ -351,14 +651,15 @@ async function createBroadcaster(port) {
     await page.reload();
     await pill(page, '接続中');
     const focused = [];
-    for (let i = 0; i < 9 && focused.length < 6; i++) {
+    for (let i = 0; i < 10 && focused.length < 7; i++) {
       await page.keyboard.press('Tab');
       const name = await page.evaluate(() => document.activeElement.getAttribute('aria-label'));
       if (name) focused.push(name);
     }
     // コメント一覧はキーボードでスクロールできるため、ボタンの前に止まる
-    assert.deepEqual(focused, ['コメント一覧', ...names]);
+    assert.deepEqual(focused, ['コメント一覧', ...names, 'ほかの絵文字を選ぶ']);
     assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
+    await page.keyboard.press('Shift+Tab');
     const before = broadcaster.reactions().length;
     await page.keyboard.press('Enter');
     await page.keyboard.press('Space');
@@ -611,6 +912,8 @@ async function createBroadcaster(port) {
       await shot(view, label === '資産がどれも無い' ? 'phone-boot-note-unstyled' : 'phone-boot-note');
       await context.close();
     }
+
+    await checkPicker();
 
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

@@ -87,11 +87,15 @@
     return { place: bandShown ? 'band' : 'empty', url: `https://www.youtube.com/watch?v=${videoId}` };
   }
 
+  // 待っていても送れる状態に戻らない接続の状態
+  const GONE = ['failed', 'incompatible', 'closed', 'unavailable'];
+
   /**
    * @param {{phase: string, everConnected: boolean, enabled: boolean, chatStatus: ?string, closeReason: string, videoId: ?string}} connection 接続の状態。
    * @param {{limited: boolean, notice: boolean}} sender 送信の状態。
    * @param {boolean} [hasMessages] 一覧にコメントがあるか。
-   * @return {Object} pill、band、buttons（ready / off / limited）、line、noticeShown（送信の案内を出しているか）、empty（一覧が空の間の文）、link（YouTube へのリンク）。
+   * @return {Object} pill、band、buttons（ready / off / limited）、line、noticeShown（送信の案内を出しているか）、empty（一覧が空の間の文）、link（YouTube へのリンク）、
+   *   picker（絵文字のパネル。dismiss は閉じる状態、status はパネル内に出す文、fromBand は帯の文を出すか）。
    */
   window.viewerState = (connection, { limited, notice }, hasMessages = false) => {
     const { phase, enabled } = connection;
@@ -111,6 +115,7 @@
     }
     const shown = band(connection, hasMessages);
     const link = linkFor(connection, ended, shown.text.length > 0);
-    return { pill: pillFor(connection, ended), band: shown, buttons, line, noticeShown, empty: emptyChat(connection, hasMessages), link };
+    const picker = { dismiss: ended || GONE.includes(phase), status: buttons === 'ready' ? [] : line, fromBand: phase === 'reconnecting' };
+    return { pill: pillFor(connection, ended), band: shown, buttons, line, noticeShown, empty: emptyChat(connection, hasMessages), link, picker };
   };
 })();

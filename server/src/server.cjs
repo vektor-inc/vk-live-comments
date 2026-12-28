@@ -222,6 +222,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
     if (!room || !rooms.isAccepting(room)) {
       return;
     }
+    // 受け付けない名前だけだった場合は 0 回になり、何も届けず連打制限にも数えない
     const requested = Object.values(counts).reduce((sum, count) => sum + count, 0);
     const hit = limiter.take(socket, socket.source, requested);
     if (hit) {
