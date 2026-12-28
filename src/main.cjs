@@ -47,7 +47,8 @@ function displays() {
 
 function streamState() {
   const settings = { ...streamSettings, enabled: streamSettings.enabled && !streamSuppressed };
-  return { ...settings, comments: selectStreamComments(commentList.comments, settings, playback.delayMs) };
+  // 削除と追放がそろうのを待つ間は、待ち始めた後に確認時間が過ぎた分を足さない
+  return { ...settings, comments: selectStreamComments(commentList.comments, settings, playback.delayMs, playback.heldAt ?? Date.now()) };
 }
 
 // チャットストリームが右側にあるときは、リアクションを左端に出す
@@ -107,6 +108,7 @@ const relay = new RelayClient({
   onReactions: showReactions,
   onChat: comments => comments.forEach(addComment),
   onChatRemove: removeComments,
+  onChatHold: held => playback.hold(held),
   // 監視を始める前は確かめられないため、つながっているとは扱わない
   checkOnline: () => interruptions?.check() === true,
   reactionsEnabled,

@@ -193,7 +193,7 @@ async function run(seed) {
   const client = new RelayClient({
     WebSocketImpl: FakeSocket, clock: macClock, random,
     onChat: (comments) => comments.forEach(add),
-    onChatRemove: (change) => list.apply(change),
+    onChatRemove: (change) => list.apply(change), onChatHold: (held) => playback.hold(held),
   });
   const connect = () => client.connect({ endpoint: ENDPOINT, key: 'dummy-broadcaster-key' });
 

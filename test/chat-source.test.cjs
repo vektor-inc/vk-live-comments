@@ -272,7 +272,9 @@ test('中継から届いた値は、型・長さ・アイコンの取得先を�
   for (const url of ['https://yt3.ggpht.com/a', 'https://lh3.googleusercontent.com/a', 'https://ggpht.com.evil.example/a', 'http://yt3.ggpht.com/a', 'javascript:alert(1)']) {
     assert.equal(avatarUrl(url), serverAvatarUrl(url), url);
   }
-  assert.deepEqual(relayRemovals({ videoId: VIDEO, ids: ['a', 1, 'b c'], authors: [{ by: 'k', before: 1 }, { by: 'k' }, null] }), { videoId: VIDEO, ids: ['a'], authors: [{ by: 'k', before: 1 }], all: false });
+  assert.deepEqual(relayRemovals({ videoId: VIDEO, ids: ['a', 1, 'b c'], authors: [{ by: 'k', before: 1 }, { by: 'k' }, null] }), { videoId: VIDEO, ids: ['a'], authors: [{ by: 'k', before: 1 }], all: false, more: false });
+  assert.equal(relayRemovals({ videoId: VIDEO, ids: [], authors: [], more: true }).more, true);
+  assert.equal(relayRemovals({ videoId: VIDEO, ids: [], authors: [], more: 'true' }), null);
   // 動画が分からないコメントと追放は使わない
   for (const videoId of [undefined, 'short', 1]) {
     assert.deepEqual(relayComments({ videoId, items: [item] }), []);
@@ -480,6 +482,7 @@ function createMacLike({ delaySeconds = 0 } = {}) {
   const t = createRelay({
     onChat: comments => comments.forEach(c => list.add(c)),
     onChatRemove: change => { const removed = list.apply(change); cleared.push(...list.takeCleared()); return removed; },
+    onChatHold: held => playback.hold(held),
   });
   const connect = socket => {
     socket.deliver({ type: 'authenticated', chat: true });
@@ -487,7 +490,8 @@ function createMacLike({ delaySeconds = 0 } = {}) {
   };
   connect(t.socket);
   const find = (id, videoId = VIDEO) => list.comments.find(c => c.key === key(id, videoId));
-  return { ...t, list, playback, shown, cleared, find, connect };
+  const advance = ms => { now += ms; playback.tick(); };
+  return { ...t, list, playback, shown, cleared, find, connect, advance };
 }
 
 const closeWith = (socket, code) => socket.dispatchEvent(Object.assign(new Event('close'), { code }));
@@ -1031,5 +1035,93 @@ test('個別に消えたコメントの指定は忘れ、有効な指定を押�
       list.add(comment('off0'));
       assert.equal(list.comments[0].blocked, true, `${label} ${outside}`);
     }
+  }
+});
+
+// 分けて届く削除の1通目を受け取った後に、ほかの出来事が起きた場合の扱い。
+// left は一覧に残るコメント、waiting は続きを待って次の自動表示を止めているか
+const removal = (ids, fields = {}) => ({ type: 'chatRemove', videoId: VIDEO, ids, authors: [], ...fields });
+const chatOf = (...list) => ({ type: 'chat', videoId: VIDEO, items: list.map(relayItem) });
+const deliver = message => t => t.socket.deliver(message);
+const BETWEEN = {
+  続きの通知: [deliver(removal(['three'], { more: true })), ['one', 'two', 'three', 'four'], true],
+  最後の通知: [deliver(removal(['two'])), ['three', 'four'], false],
+  同じ動画の全部: [deliver(removal([], { all: true })), [], false],
+  別の動画の削除: [deliver(removal(['x'], { videoId: OTHER_VIDEO })), ['two', 'three', 'four'], false],
+  コメント: [deliver(chatOf('five')), ['two', 'three', 'four', 'five'], false],
+  チャットの状態: [deliver({ type: 'chatStatus', status: 'error' }), ['one', 'two', 'three', 'four'], true],
+  リアクション: [deliver({ type: 'reactions', counts: { heart: 1 } }), ['one', 'two', 'three', 'four'], true],
+  操作の拒否: [deliver({ type: 'error', code: 'no_room' }), ['one', 'two', 'three', 'four'], true],
+  同じ映像の指定の確定: [t => { t.client.setVideo(VIDEO); t.socket.deliver({ type: 'video', videoId: VIDEO }); }, ['one', 'two', 'three', 'four'], true],
+  映像の変更: [t => { t.client.setVideo(OTHER_VIDEO); t.socket.deliver({ type: 'video', videoId: OTHER_VIDEO }); }, [], false],
+  ルームの終了: [deliver({ type: 'roomClosed', reason: 'max_lifetime' }), ['two', 'three', 'four'], false],
+  通信の切断: [t => closeWith(t.socket, 1006), ['one', 'two', 'three', 'four'], false],
+  接続し直し: [t => { t.client.suspend('offline'); t.client.resume('offline'); }, ['one', 'two', 'three', 'four'], false],
+  利用者の切断: [t => t.client.disconnect(), [], false],
+};
+
+for (const [event, [run, left, waiting]] of Object.entries(BETWEEN)) {
+  test(`分けて届く削除の途中の出来事: ${event}`, () => {
+    const t = createMacLike();
+    t.socket.deliver(chatOf('one', 'two', 'three', 'four'));
+    t.socket.deliver(removal(['one'], { more: true }));
+    assert.deepEqual([ids(t.list).length, t.playback.heldAt !== null], [4, true]);
+    run(t);
+    assert.deepEqual([ids(t.list), t.playback.heldAt !== null], [left, waiting]);
+  });
+}
+
+test('分けて届く削除は、そろうまで次のコメントを自動で出さず、そろった時点で一度に反映する', () => {
+  const t = createMacLike();
+  t.socket.deliver(chatOf('one', 'two', 'three'));
+  assert.equal(t.playback.selected.key, key('one'));
+  t.socket.deliver(removal(['two'], { more: true }));
+  // 表示中のコメントの時間が過ぎても、次は出さない
+  t.advance(20000);
+  assert.equal(t.playback.selected, null);
+  t.socket.deliver(removal(['one']));
+  assert.equal(t.playback.selected.key, key('three'));
+  assert.deepEqual([...new Set(t.shown)], [key('one'), key('three')]);
+});
+
+test('分けて届く削除では、削除されていない固定表示を外さない', () => {
+  const t = createMacLike();
+  t.socket.deliver(chatOf('one', 'pin', 'two'));
+  t.playback.select(key('pin'));
+  // 通信が切れて戻り、削除の記録を最初から受け直す
+  t.socket.deliver(removal(['one'], { more: true }));
+  closeWith(t.socket, 1006);
+  const socket = reconnect(t);
+  socket.deliver(removal(['one'], { more: true }));
+  socket.deliver(removal(['two']));
+  socket.deliver(chatOf('pin'));
+  assert.deepEqual([ids(t.list), t.playback.selected.key, t.playback.settings.manualHold], [['pin'], key('pin'), true]);
+  assert.equal(t.client.status.message, '中継サーバー 接続中');
+});
+
+test('持てる量を超える削除と追放は、その動画の全部を外して、状態の文で伝える', () => {
+  const NOTE = '中継サーバー 接続中。削除されたコメントが多いため、この映像のコメントを直近の分に入れ替えました。固定表示は戻りません。';
+  const many = (count, from = 0) => Array.from({ length: count }, (_, i) => `gone${from + i}`);
+  const bans = count => ({ authors: Array.from({ length: count }, (_, i) => ({ by: `b${i}`, before: AT })) });
+  const cases = {
+    削除の上限まで: [[removal(many(100), { more: true }), ...Array.from({ length: 39 }, (_, i) => removal(many(100, 100 * (i + 1)), { more: true }))], false],
+    削除の上限超え: [[...Array.from({ length: 41 }, (_, i) => removal(many(100, 100 * i), { more: true }))], true],
+    追放の上限超え: [[...Array.from({ length: 5 }, () => removal([], { ...bans(81), more: true }))], true],
+  };
+  for (const [label, [messages, over]] of Object.entries(cases)) {
+    const t = createMacLike();
+    t.socket.deliver(chatOf('one'));
+    for (const message of messages) t.socket.deliver(message);
+    assert.deepEqual([ids(t.list), t.playback.heldAt === null], [over ? [] : ['one'], over], label);
+    assert.equal(t.client.status.message, over ? NOTE : '中継サーバー 接続中', label);
+  }
+});
+
+test('動画の全部を消す通知は、コメントを実際に外した場合だけ、状態の文で伝える', () => {
+  for (const received of [true, false]) {
+    const t = createMacLike();
+    if (received) t.socket.deliver(chatOf('one'));
+    t.socket.deliver(removal([], { all: true }));
+    assert.equal(t.client.status.message.includes('直近の分に入れ替えました'), received);
   }
 });

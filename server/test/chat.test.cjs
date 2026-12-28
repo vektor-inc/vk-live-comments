@@ -446,7 +446,7 @@ function createMac() {
   }
   const client = new RelayClient({
     WebSocketImpl: FakeSocket, clock: { now: () => 0, setTimeout: () => 1, clearTimeout() {} },
-    onChat: (comments) => comments.forEach((c) => list.add(c)), onChatRemove: (change) => list.apply(change),
+    onChat: (comments) => comments.forEach((c) => list.add(c)), onChatRemove: (change) => list.apply(change), onChatHold: (held) => playback.hold(held),
   });
   const receive = (messages) => {
     for (const message of messages) socket.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(message) }));

@@ -46,15 +46,17 @@ function relayComments({ videoId, items }) {
  *
  * @param {Object} message chatRemove。
  * @return {?Object} 消す対象。使わない通知は null。
- *                   { videoId, ids, authors, all }（all は、その動画のコメントすべて）。
+ *                   { videoId, ids, authors, all, more }（all は、その動画のコメントすべて。more は、続きの通知がある）。
  */
-function relayRemovals({ videoId, ids, authors, all }) {
-  if (!validVideo(videoId) || !Array.isArray(ids) || !Array.isArray(authors) || !['undefined', 'boolean'].includes(typeof all)) return null;
+function relayRemovals({ videoId, ids, authors, all, more }) {
+  const flag = value => ['undefined', 'boolean'].includes(typeof value);
+  if (!validVideo(videoId) || !Array.isArray(ids) || !Array.isArray(authors) || !flag(all) || !flag(more)) return null;
   return {
     videoId,
     ids: ids.filter(id => typeof id === 'string' && MESSAGE_ID.test(id)),
     authors: authors.filter(a => typeof a?.by === 'string' && AUTHOR_KEY.test(a.by) && Number.isFinite(a.before)).map(({ by, before }) => ({ by, before })),
     all: all === true,
+    more: more === true,
   };
 }
 

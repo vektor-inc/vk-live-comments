@@ -9,6 +9,9 @@ const MAX_RETRY_DELAY_MS = 30000;
 const RETRY_LIMIT_MS = 30 * 60 * 1000;
 const STABLE_MS = 60000;
 const MAX_MESSAGE_LENGTH = 4096;
+// 分けて届く削除と追放を、そろうまで持つ上限。中継サーバーが動画ごとに持つ記録の上限の2倍
+const MAX_PENDING_IDS = 4000;
+const MAX_PENDING_AUTHORS = 400;
 const VIDEO_ID = /^(?:[A-Za-z0-9_-]{11})?$/;
 const OPEN = 1;
 const PROBE_INTERVAL_MS = 30000;
@@ -23,6 +26,7 @@ const CLOSE_TIMEOUT_MS = 3000;
 const REMOVED_NOTE = '受け取ったコメントは、一覧と配信画面から外しました。';
 const PREVIOUS_VIDEO_NOTE = '前の映像のコメントは、一覧と配信画面から外しました。';
 const REPLACED_NOTE = '受け取り済みのコメントは、中継サーバーから届く直近のコメントに入れ替えます。固定表示は戻りません。';
+const REPLACED_ALL_NOTE = '削除されたコメントが多いため、この映像のコメントを直近の分に入れ替えました。固定表示は戻りません。';
 const INCOMPATIBLE = '中継サーバーに接続できませんでした。アプリと中継サーバーのバージョンを確認してください。';
 // 再接続しない切断コードと、表示する理由
 const FATAL_CLOSE = {
@@ -64,14 +68,16 @@ class RelayClient {
    * @param {Function} [options.onChatRemove] 消す対象を受け取る。{ videoId, ids, authors, all } か、
    *   { videoIds }（削除と追放を受け取れなくなった動画の全部）。
    *   コメントを外した場合は true を返す。videoIds の場合は、コメントを外した動画の ID を返す。
+   * @param {Function} [options.onChatHold] 分けて届く削除と追放がそろうまで、次のコメントの自動表示を
+   *   待ってもらう場合は true、再開してもらう場合は false を受け取る。
    * @param {Function} [options.checkOnline] 回線の監視に今の状態を確かめさせ、つながっていれば true を返す。
    *   変化があれば、戻る前に suspend('offline') か resume('offline') が呼ばれる。
    * @param {boolean} [options.reactionsEnabled] 保存してある表示の設定。
    * @param {number} [options.probeIntervalMs] 生存確認を送る間隔。
    * @param {number} [options.replyTimeoutMs] 応答を待つ時間。
    */
-  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, onChat = () => {}, onChatRemove = () => {}, checkOnline = () => true, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
-    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, onChat, onChatRemove, checkOnline, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
+  constructor({ WebSocketImpl, clock, random = Math.random, onStatus = () => {}, onReactions = () => {}, onChat = () => {}, onChatRemove = () => {}, onChatHold = () => {}, checkOnline = () => true, reactionsEnabled = true, probeIntervalMs = PROBE_INTERVAL_MS, replyTimeoutMs = REPLY_TIMEOUT_MS }) {
+    Object.assign(this, { WebSocketImpl, clock, random, onStatus, onReactions, onChat, onChatRemove, onChatHold, checkOnline, reactionsEnabled, probeIntervalMs, replyTimeoutMs });
     this.generation = 0;
     this.socket = null;
     // 利用者の操作で始めた最初の試行の接続のうち、始めた後に中断していないもの
@@ -89,6 +95,8 @@ class RelayClient {
     this.roomVideos = new Map();
     // 部屋へ戻った時に前の映像のコメントを外した場合の、部屋と映像。次の指定の結果で伝える
     this.switchedVideo = null;
+    // 続きを待っている削除と追放（1つの動画の分）
+    this.pendingRemoval = null;
     this.sleeping = false;
     this.offline = false;
     this.sleeps = 0;
@@ -147,6 +155,8 @@ class RelayClient {
     const videoIds = videoId ? [...previous, videoId] : previous;
     const replacing = this.chatSubscribed && (changed || previous.length > 0) && videoIds.length > 0;
     const gone = (replacing && this.onChatRemove({ videoIds })) || [];
+    // 映像が変わると、中継サーバーは前の映像の残りを送らない。前の映像のコメントは外したため、受けかけは捨てる
+    if (changed) this.dropRemoval();
     return { removed: previous.some(id => gone.includes(id)), replaced: gone.includes(videoId) };
   }
 
@@ -159,6 +169,38 @@ class RelayClient {
       if (this.onChatRemove({ videoIds: [...videoIds] })?.length) removed = true;
     }
     return removed;
+  }
+
+  // 削除と追放の通知を受け取る。分けて届く場合は、最後の1通まで持ち、まとめて反映する
+  collectRemoval({ videoId, ids, authors, all, more }) {
+    if (this.pendingRemoval && this.pendingRemoval.videoId !== videoId) this.applyRemoval();
+    const pending = this.pendingRemoval ??= { videoId, ids: [], authors: [], all: false };
+    pending.ids.push(...ids);
+    pending.authors.push(...authors);
+    pending.all ||= all;
+    // 持てる量を超えた場合は、個別の分を捨てて、その動画のコメントをすべて外す
+    const overflow = pending.ids.length > MAX_PENDING_IDS || pending.authors.length > MAX_PENDING_AUTHORS;
+    if (overflow) Object.assign(pending, { ids: [], authors: [], all: true });
+    if (more && !overflow) this.onChatHold(true);
+    else this.applyRemoval();
+  }
+
+  // 持っている削除と追放を一度に反映してから、次のコメントの自動表示を再開する
+  applyRemoval() {
+    const pending = this.pendingRemoval;
+    if (!pending) return;
+    this.pendingRemoval = null;
+    const { all, ...change } = pending;
+    const removed = this.onChatRemove({ ...change, all }) === true;
+    this.onChatHold(false);
+    if (all && removed) this.update('connected', `中継サーバー 接続中。${REPLACED_ALL_NOTE}`);
+  }
+
+  // 受けかけの削除と追放を捨てる。接続し直した場合は、最初から届き直す
+  dropRemoval() {
+    if (!this.pendingRemoval) return;
+    this.pendingRemoval = null;
+    this.onChatHold(false);
   }
 
   // その接続先の試行で戻る部屋
@@ -254,6 +296,7 @@ class RelayClient {
     this.discard();
     // 別の接続先へ移るために外した場合は、接続の結果まで伝える
     this.switchNote = this.forgetRooms(this.returningRoom(endpoint)) ? REMOVED_NOTE : '';
+    this.dropRemoval();
     this.endpoint = endpoint;
     this.key = key;
     this.resetRecord();
@@ -273,6 +316,7 @@ class RelayClient {
     this.resetSession();
     let shown = this.switchNote ? `${message}${this.switchNote}` : message;
     if (this.forgetRooms()) shown = removedMessage;
+    this.dropRemoval();
     this.switchNote = '';
     this.switchedVideo = null;
     this.update(phase, shown);
@@ -328,6 +372,7 @@ class RelayClient {
   lost({ immediately = false } = {}) {
     this.discard();
     const removed = this.forgetRooms(this.returningRoom(this.endpoint));
+    this.dropRemoval();
     const { viewerUrl } = this;
     this.resetSession();
     // 再接続で同じ部屋へ戻るまで、案内済みの URL を表示し続ける
@@ -447,6 +492,8 @@ class RelayClient {
     if (message.type === 'room') this.enterRoom(message);
     else if (message.type === 'video') this.confirmVideo(message.videoId);
     else if (message.type === 'chat') {
+      // 中継サーバーは、削除と追放を送り終えてからコメントを送る
+      this.applyRemoval();
       this.rememberVideo(message.videoId);
       const comments = relayComments(message);
       if (comments.length) this.onChat(comments);
@@ -454,7 +501,7 @@ class RelayClient {
       const change = relayRemovals(message);
       if (change) {
         this.rememberVideo(change.videoId);
-        this.onChatRemove(change);
+        this.collectRemoval(change);
       }
     }
     else if (message.type === 'chatStatus') {
@@ -469,6 +516,7 @@ class RelayClient {
       if (counts) this.onReactions(counts);
     } else if (message.type === 'roomClosed') {
       // roomClosed より前に、この部屋の削除と追放はすべて届いている
+      this.applyRemoval();
       this.roomVideos.delete(this.enteredRoomId ?? this.roomId);
       this.leaveRoom('公開 URL の受付が終了しました。続ける場合は、新しい公開 URL を作ってください。');
     } else if (message.type === 'error') {

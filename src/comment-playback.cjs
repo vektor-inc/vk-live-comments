@@ -18,6 +18,8 @@ class CommentPlayback {
     this.selected = null;
     this.recent = [];
     this.expiresAt = null;
+    // 次のコメントの自動表示を待ち始めた時刻。待っていなければ null
+    this.heldAt = null;
     this.delayMs = (validDelay(delaySeconds) ? delaySeconds : 10) * 1000;
     this.holdMs = 10000;
   }
@@ -124,7 +126,8 @@ class CommentPlayback {
     const now = this.now();
     if (this.expiresAt !== null && now >= this.expiresAt) this.finishCurrent();
     const pending = [...this.comments.values()].filter(c => !c.blocked && c.displayStatus === 'pending');
-    if (this.enabled && !this.selected) {
+    const free = !this.selected && this.heldAt === null;
+    if (this.enabled && free) {
       const next = pending.find(c => c.readyAt <= now);
       if (next) {
         this.records.get(next.key).shown = true;
@@ -133,10 +136,18 @@ class CommentPlayback {
       }
     }
     if (this.enabled) {
-      const deadline = this.expiresAt ?? (!this.selected && pending.length ? Math.min(...pending.map(c => c.readyAt)) : null);
+      const deadline = this.expiresAt
+        ?? (!this.selected && this.heldAt === null && pending.length ? Math.min(...pending.map(c => c.readyAt)) : null);
       if (deadline !== null) this.timer = this.schedule(() => this.tick(), Math.max(1, deadline - now));
     }
     this.onChange();
+  }
+
+  // 削除と追放がそろうまで、次のコメントの自動表示を待つ。表示中のコメントと、手動の操作はそのまま
+  hold(held) {
+    if (held === (this.heldAt !== null)) return;
+    this.heldAt = held ? this.now() : null;
+    this.tick();
   }
 
   setEnabled(enabled) {

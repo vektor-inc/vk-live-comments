@@ -62,8 +62,11 @@ class CommentList {
    */
   apply(change) {
     if (change.videoIds) return this.discardVideos(change.videoIds);
-    if (change.all) return this.discard(c => c.videoId === change.videoId);
-    return this.remove(change);
+    if (!change.all) return this.remove(change);
+    // 全部を外した後で、個別の削除と追放も記録する。届き直しても戻さない
+    const removed = this.discard(c => c.videoId === change.videoId);
+    this.remove(change);
+    return removed;
   }
 
   /**
