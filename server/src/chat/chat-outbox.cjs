@@ -171,6 +171,8 @@ function createOutbox(socket, clock) {
         // 視聴者も配信者も前の動画のコメントを外すため、その削除と追放は送らない
         removals.clear();
       }
+      // 全部を消してもらう前の本文は送らない。消した後に届くと、受け手に残る
+      if (change.all) items = [];
       const wasAll = removals.all;
       removals.add(change);
       // 消すコメントは、送る前の分からも外す

@@ -1007,6 +1007,133 @@ test('通信エラーは間隔を延ばして再試行し、直れば元に戻�
   assert.deepEqual(seen.slice(seen.indexOf('error')), ['error', 'active']);
 });
 
+// 取得の続きの位置を失う応答と、取り直すまで待つ時間
+const LOSSES = {
+  '無効なページトークン': [failure(400, 'pageTokenInvalid'), 10 * SECOND],
+  'チャットの引き直し': [failure(403, 'liveChatDisabled'), 5 * MINUTE],
+};
+
+// 最後の reset より後に届いたコメント
+const afterReset = (messages) => chatItems(messages.slice(messages.findLastIndex((m) => m.type === 'chat' && m.reset))).map((item) => item.id);
+
+for (const [label, [response, wait]] of Object.entries(LOSSES)) {
+  test(`取得の続きの位置を失うと、受け手の一覧を直近の分に入れ替える: ${label}`, async (t) => {
+    const context = await setup(t, { video: '' });
+    const mac = createMac();
+    mac.receive([{ type: 'room', roomId: context.roomId, viewerUrl: `${ORIGIN}/r/${context.roomId}`, videoId: '' }]);
+    mac.setVideo(VIDEO);
+    context.youtube.pages.push({ items: [text('old'), text('off'), text('pin'), text('removed')] });
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(SECOND);
+    context.youtube.pages.push({ items: [deleted('removed')] });
+    await context.advance(10 * SECOND);
+    mac.receive(take(context.broadcaster));
+    mac.block(VIDEO, 'off');
+    mac.pin(VIDEO, 'pin');
+    const viewer = await context.viewer();
+    take(viewer);
+
+    context.youtube.pages.push(response);
+    await context.advance(10 * SECOND);
+    const lost = take(context.broadcaster);
+    assert.deepEqual(lost.filter((m) => m.type === 'chatRemove').map((m) => [m.all, m.ids, m.authors]), [[true, [], []]]);
+    mac.receive(lost);
+    assert.deepEqual([mac.ids(), mac.pinned()], [[], null]);
+    const emptied = take(viewer);
+    assert.deepEqual(emptied.filter((m) => m.type === 'chat').map((m) => [m.reset, m.items]), [[true, []]]);
+    const early = await context.viewer();
+    assert.deepEqual(chatItems(take(early)), []);
+
+    // 取り直した応答にあるコメントだけを配る。消したコメントは戻らず、同じコメントは1回だけ配る
+    context.youtube.pages.push({ items: [text('off'), text('pin'), text('removed'), text('new')] });
+    await context.advance(wait + 10 * SECOND);
+    const refetched = take(context.broadcaster);
+    mac.receive(refetched);
+    assert.deepEqual(chatItems(refetched).map((item) => item.id), ['off', 'pin', 'new']);
+    assert.deepEqual([mac.ids(), mac.blocked(VIDEO, 'off'), mac.pinned()], [['new', 'off', 'pin'], true, null]);
+    for (const client of [viewer, early]) assert.deepEqual(chatItems(take(client)).map((item) => item.id), ['off', 'pin', 'new']);
+    const late = await context.viewer();
+    await context.advance(SECOND);
+    assert.deepEqual(afterReset(take(late)), ['off', 'pin', 'new']);
+  });
+
+  test(`取得の続きの位置を失った時に切断中の配信者にも、戻った時に入れ替えを伝える: ${label}`, async (t) => {
+    const context = await setup(t);
+    const viewer = await context.viewer();
+    context.youtube.pages.push({ items: [text('old')] });
+    await context.advance(SECOND);
+    await context.disconnect(context.broadcaster);
+    context.youtube.pages.push(response, { items: [text('new')] });
+    await context.advance(wait + 30 * SECOND);
+    assert.deepEqual(afterReset(take(viewer)), ['new']);
+
+    const next = await context.newBroadcaster();
+    next.send({ type: 'subscribeChat' });
+    next.send({ type: 'joinRoom', roomId: context.roomId });
+    await context.settle();
+    const messages = take(next);
+    assert.equal(messages.find((m) => m.type === 'chatRemove').all, true);
+    assert.deepEqual(chatItems(messages).map((item) => item.id), ['new']);
+  });
+
+  test(`取得の続きの位置を失うと、順番を待つ直近の一覧を捨てる: ${label}`, async (t) => {
+    const limits = { historyBytesPerWindow: 4000, historyRoomBytesPerWindow: 4000 };
+    const context = await setup(t, { limits });
+    const old = Array.from({ length: 30 }, (_, i) => text(`h${i}`));
+    context.youtube.pages.push({ items: old });
+    await context.advance(SECOND);
+    context.youtube.defer = true;
+    await context.advance(10 * SECOND);
+    const crowd = [];
+    for (let i = 0; i < 8; i += 1) crowd.push(await context.viewer());
+    // まだ直近の一覧が届いていない視聴者がいる
+    assert.ok(crowd.some((viewer) => chatItems(viewer.inbox).length === 0));
+    context.youtube.defer = false;
+    context.youtube.pages.push({ items: [text('new')] });
+    context.youtube.deferred[0].release(response);
+    await context.advance(wait + 30 * SECOND);
+    for (const viewer of crowd) assert.deepEqual(afterReset(take(viewer)), ['new']);
+  });
+}
+
+test('取得の続きの位置を保つ失敗と、一度も取得できていない動画では、一覧を入れ替えない', async (t) => {
+  const kept = {
+    通信の失敗: new Error('network'),
+    サーバーの失敗: { status: 503, body: {} },
+    回数の制限: failure(429, 'rateLimitExceeded'),
+    利用枠の超過: failure(403, 'quotaExceeded'),
+    キーの誤り: failure(400, 'keyInvalid'),
+    理由の分からない400: failure(400, 'badRequest'),
+  };
+  for (const [label, response] of Object.entries(kept)) {
+    const context = await setup(t);
+    const viewer = await context.viewer();
+    context.youtube.pages.push({ items: [text('old')] });
+    await context.advance(SECOND);
+    take(viewer);
+    take(context.broadcaster);
+    context.youtube.pages.push(response);
+    await context.advance(10 * SECOND);
+    for (const client of [viewer, context.broadcaster]) {
+      assert.deepEqual(take(client).filter((m) => m.type === 'chatRemove' || m.reset), [], label);
+    }
+    const late = await context.viewer();
+    await context.advance(SECOND);
+    assert.deepEqual(chatItems(take(late)).map((item) => item.id), ['old'], label);
+  }
+  for (const response of [failure(403, 'liveChatDisabled'), failure(403, 'liveChatEnded')]) {
+    const context = await setup(t, { video: '' });
+    const viewer = await context.viewer();
+    take(viewer);
+    context.youtube.pages.push(response);
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(SECOND);
+    // 映像の指定による reset の後は、一覧を捨てる指示を足さない
+    assert.equal(take(viewer).filter((m) => m.reset).length, 1);
+    assert.deepEqual(take(context.broadcaster).filter((m) => m.type === 'chatRemove'), []);
+  }
+});
+
 test('キーの誤りと無効なチャットは叩き続けず、視聴者には設定の詳しさを出さない', async (t) => {
   for (const [response, viewerStatus, broadcasterStatus, wait] of [
     [failure(400, 'keyInvalid'), 'unavailable', 'config', 59 * MINUTE],

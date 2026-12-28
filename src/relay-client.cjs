@@ -23,7 +23,7 @@ const CLOSE_TIMEOUT_MS = 3000;
 const REMOVED_NOTE = '受け取ったコメントは、一覧と配信画面から外しました。';
 const PREVIOUS_VIDEO_NOTE = '前の映像のコメントは、一覧と配信画面から外しました。';
 const REPLACED_NOTE = '受け取り済みのコメントは、中継サーバーから届く直近のコメントに入れ替えます。固定表示は戻りません。';
-const REPLACED_ALL_NOTE = '削除されたコメントが多いため、この映像のコメントを直近の分に入れ替えました。固定表示は戻りません。';
+const REPLACED_ALL_NOTE = '削除されたコメントを正しく反映するため、この映像のコメントを直近の分に入れ替えました。固定表示は戻りません。';
 const INCOMPATIBLE = '中継サーバーに接続できませんでした。アプリと中継サーバーのバージョンを確認してください。';
 // 再接続しない切断コードと、表示する理由
 const FATAL_CLOSE = {

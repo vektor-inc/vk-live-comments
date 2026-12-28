@@ -138,6 +138,8 @@ async function run(seed, counts) {
 
   // ---- 中継サーバー ----
   const pages = new Map(VIDEOS.map((videoId) => [videoId, []]));
+  // 次の取得で、続きの位置を失わせる動画と、その応答の理由
+  const losses = new Map();
   const hub = createChatHub({
     apiKey: 'dummy-youtube-api-key-for-test-0001',
     clock: serverClock,
@@ -148,6 +150,12 @@ async function run(seed, counts) {
     async fetchImpl(url) {
       const videos = url.pathname.endsWith('/videos');
       const id = url.searchParams.get(videos ? 'id' : 'liveChatId');
+      if (!videos && url.searchParams.has('pageToken') && losses.has(id)) {
+        const reason = losses.get(id);
+        losses.delete(id);
+        counts.lost += 1;
+        return new Response(JSON.stringify({ error: { errors: [{ reason }] } }), { status: 400 + (reason === 'liveChatDisabled' ? 3 : 0) });
+      }
       const body = videos
         ? { items: [{ liveStreamingDetails: { activeLiveChatId: id } }] }
         : { nextPageToken: 'token', pollingIntervalMillis: 0, items: pages.get(id).shift() ?? [] };
@@ -156,8 +164,8 @@ async function run(seed, counts) {
   });
   const room = { videoId: '', viewers: new Set(), broadcaster: null };
   let roomCreated = false;
-  async function serve() {
-    serverClock.advance(10000);
+  async function serve(ms = 10000) {
+    serverClock.advance(ms);
     for (let i = 0; i < 12; i += 1) await tick();
   }
 
@@ -367,6 +375,14 @@ async function run(seed, counts) {
       await serve();
     }],
     [20, '受信', () => deliver(1 + below(3))],
+    [1, '取得の続きの位置を失う', async () => {
+      if (!room.videoId) return;
+      const reason = pick(['pageTokenInvalid', 'liveChatDisabled']);
+      losses.set(room.videoId, reason);
+      await serve();
+      // チャットを引き直す場合は、待った後に取り直す
+      if (reason === 'liveChatDisabled') await serve(5 * 60000);
+    }],
     [8, '直接取得', async () => {
       if (relayActive()) return;
       const videoId = pick(VIDEOS);
@@ -476,7 +492,7 @@ async function run(seed, counts) {
 }
 
 test('操作をどの順で行っても、消すコメントと配信に出さないコメントは配信に出ず、指定と固定表示を失わない', async () => {
-  const counts = { split: 0, cut: 0, pinned: 0, heldSettings: 0, heldAll: 0 };
+  const counts = { split: 0, cut: 0, pinned: 0, heldSettings: 0, heldAll: 0, lost: 0 };
   for (const seed of SEEDS) {
     try {
       await run(seed, counts);

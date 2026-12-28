@@ -93,6 +93,18 @@ test('直近の一覧の残りが無くなっても、待っている分があ�
   assert.equal(t.ids().at(-1), 'm400');
 });
 
+test('全部を消す指示より前の未送信の追加分は送らない', () => {
+  const t = setup({ isBroadcaster: true });
+  t.box.push({ videoId: VIDEO, items: items(0, 200) });
+  const first = t.ids().length;
+  assert.ok(first > 0 && first < 200);
+  t.box.push({ videoId: VIDEO, all: true });
+  t.box.push({ videoId: VIDEO, items: items(300, 1) });
+  t.drain();
+  assert.equal(t.sent.some((frame) => frame.type === 'chatRemove' && frame.all), true);
+  assert.deepEqual(t.ids().slice(first), ['m300']);
+});
+
 test('順番待ちの途中で一覧の残りが無くなる接続も、止まらずに送り終える', () => {
   const t = setup();
   const gate = createHistoryGate({ clock: t.clock, totalBytes: 8 * 1024, roomBytes: 8 * 1024 });

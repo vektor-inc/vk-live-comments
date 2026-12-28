@@ -208,12 +208,32 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     return ended;
   }
 
+  // 取得の続きの位置を捨てる。取得できていた動画は、直近の一覧と重複の判定も捨て、受け手の一覧を入れ替える。
+  // 削除と追放の記録は残す
+  function losePosition(entry) {
+    const lost = entry.obtained && entry.pageToken !== null;
+    entry.pageToken = null;
+    if (!lost) return;
+    const { videoId } = entry;
+    entry.buffer = [];
+    entry.history = null;
+    entry.seen.clear();
+    // 切断中の配信者にも、戻った時に全部を消す指示が届くように、記録に残す
+    entry.moderation.add({ videoId, all: true });
+    for (const room of entry.rooms) {
+      for (const socket of subscribers(room)) {
+        gate.cancel(room, socket);
+        outbox(socket, room).push(socket.isBroadcaster ? { videoId, all: true } : { videoId, reset: true });
+      }
+    }
+  }
+
   // 失敗の種類ごとに、次に試すまでの時間を決める
   function fail(entry, failure) {
     const now = clock.now();
     const lookAgain = (ms) => {
+      losePosition(entry);
       entry.chatId = null;
-      entry.pageToken = null;
       entry.videoNotBefore = now + ms;
     };
     if (failure === 'quota') {
@@ -230,7 +250,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       lookAgain(UNAVAILABLE_RETRY_MS);
       setStatus(entry, 'unavailable');
     } else {
-      if (failure === 'token') entry.pageToken = null;
+      if (failure === 'token') losePosition(entry);
       const base = failure === 'rate' ? MINUTE : MIN_CHAT_INTERVAL_MS;
       const until = now + Math.min(base * 2 ** entry.failures, MAX_BACKOFF_MS);
       entry.chatNotBefore = Math.max(entry.chatNotBefore, until);
