@@ -140,6 +140,11 @@ h1 {
 
 /* チャットとコメント欄
    ========================================================================== */
+/* 2列で右の列にまとめるための箱。縦1列では箱を作らず、チャットとコメント欄を映像の下に直接並べる */
+.side {
+  display: contents;
+}
+
 .chat {
   display: flex;
   flex: 1;
@@ -991,8 +996,7 @@ h2 {
 }
 
 .app.is-unavailable > .video,
-.app.is-unavailable > .chat,
-.app.is-unavailable > .comment,
+.app.is-unavailable > .side,
 .app.is-unavailable > .reactions {
   display: none;
 }
@@ -1004,8 +1008,8 @@ h2 {
     display: grid;
     grid-template-areas:
       'head head'
-      'video chat'
-      'reactions comment';
+      'video side'
+      'reactions side';
     grid-template-columns: minmax(0, 1fr) clamp(240px, 30vw, 380px);
     grid-template-rows: auto minmax(200px, 1fr) auto;
   }
@@ -1020,20 +1024,22 @@ h2 {
     max-height: none;
   }
 
-  .chat {
-    grid-area: chat;
+  /* 右の列の中身の量で、映像の行の高さを変えない。長いコメント欄はチャットを縮め、収まらない分は列の中でスクロールする */
+  .side {
+    display: flex;
+    grid-area: side;
+    flex-direction: column;
+    contain: size;
+    /* 読み上げ用の非表示の要素（絶対配置）が、列の外へ出てページを伸ばさないようにする */
+    position: relative;
+    overflow-y: auto;
     border-left: 1px solid var(--line);
   }
 
-  .comment {
-    grid-area: comment;
-    border-left: 1px solid var(--line);
-  }
-
-  /* 出すものが無い間も、右の列の区切りは残す */
-  .comment.is-empty {
-    display: block;
-    padding: 0;
+  /* 列の端で、フォーカスの枠が切れないように内側へ描く */
+  .band:focus-visible,
+  .comment:focus-visible {
+    outline-offset: -3px;
   }
 
   .reactions {
@@ -1066,12 +1072,6 @@ h2 {
 }
 
 @media (min-width: 900px) and (max-height: 500px), (orientation: landscape) and (min-width: 560px) and (max-height: 500px) {
-  /* 帯が出ても行の高さを増やさず、収まらない分はチャット列の中でスクロールする */
-  .chat {
-    contain: size;
-    overflow-y: auto;
-  }
-
   /* 見出し行は、読み上げには残す */
   .head {
     position: absolute;

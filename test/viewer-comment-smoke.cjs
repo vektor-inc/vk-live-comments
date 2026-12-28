@@ -376,6 +376,44 @@ module.exports = async function checkComments({ browser, output, freePort, creat
       }
     }
 
+    // 2列では、コメント欄の中身が増えても映像の高さを変えず、ページを伸ばさない
+    for (const viewport of [{ width: 844, height: 390 }, { width: 1280, height: 720 }]) {
+      const target = await room();
+      const view = await open(target.roomId, { options: { viewport } });
+      // 映像の高さと、画面の高さからはみ出した量
+      const layout = () => view.page.evaluate(() => [
+        document.getElementById('video').getBoundingClientRect().height,
+        document.documentElement.scrollHeight - innerHeight,
+      ]);
+      await view.page.locator('#comment-connect[aria-disabled="false"]').waitFor();
+      const initial = await layout();
+      const same = async state => assert.deepEqual(await layout(), initial, `${viewport.width}x${viewport.height} ${state}`);
+      assert.equal(initial[1], 0);
+      await link(view.page);
+      await same('連携済み');
+      view.fake.insert = { status: 503, reason: 'backendError' };
+      await view.page.locator('#comment-input').fill('こんにちは');
+      await view.page.locator('#comment-send').click();
+      await view.page.locator('#comment-unconfirmed').waitFor();
+      await same('送信失敗');
+      await view.page.evaluate(() => { window.google.accounts.oauth2.revoke = (_, done) => done({ successful: false }); });
+      await view.page.locator('#comment-unlink').click();
+      await view.page.locator('#comment-revoke').waitFor();
+      await same('解除を確認できない');
+      // 収まらない分は右の列の中でスクロールし、出た案内は見える位置へ動く
+      await until(() => inFirstView(view.page, '#comment-revoke'));
+      await view.page.locator('#comment-link').focus();
+      assert.equal(await inFirstView(view.page, '#comment-link'), true);
+      // 配信の終了後、文字を大きくしてコメント欄が画面より下へ送られても、ページは伸びない
+      target.broadcaster.send({ type: 'endRoom' });
+      await view.page.getByText('配信は終了しました。').waitFor();
+      await view.page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+      await wait(100);
+      // 列の先頭を見ている間は、コメント欄の読み上げ用の要素が画面より下の位置になる
+      await view.page.evaluate(() => { document.querySelector('.side').scrollTop = 0; });
+      assert.equal((await layout())[1], 0, `${viewport.width}x${viewport.height} 200%`);
+    }
+
     // チャンネルが無いアカウント
     const none = await open((await room()).roomId);
     none.fake.channel = { pageInfo: { totalResults: 0 } };
