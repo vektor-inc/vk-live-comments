@@ -212,6 +212,17 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
         assert.ok(bottom <= size.height, `${label}: ${bottom}`);
         assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true, label);
         await view.screenshot({ path: path.join(output, `chat-band-${status}-${size.width}x${size.height}.png`) });
+        // 帯のリンクは、字の外側も押せる
+        if (status !== 'error') {
+          assert.deepEqual(await view.locator('#band-link').evaluate(el => {
+            el.scrollIntoView({ block: 'center' });
+            const box = el.getBoundingClientRect();
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            return [-21, 21].map(offset => document.elementFromPoint(x, y + offset)?.id);
+          }), ['band-link', 'band-link'], label);
+          await view.evaluate(() => window.scrollTo(0, 0));
+        }
 
         // さかのぼっている間に届くと、ボタンを画面の中に出せる
         await list.evaluate(el => { el.scrollTop = 0; });
@@ -268,6 +279,56 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
         if (status !== 'error') assert.ok(focused.includes('band-link'), `${label}: ${focused}`);
         await small.close();
       }
+    }
+
+    // コメントが無い間の文は、欄からあふれていても先頭から見せる
+    for (const [name, size, scale] of [['320x568', { width: 320, height: 568 }, ''], ['320x480', { width: 320, height: 480 }, ''], ['375x550', { width: 375, height: 550 }, ''], ['text200', PHONE, '200%']]) {
+      const none = await browser.newContext({ viewport: size });
+      await none.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await none.newPage();
+      view.on('pageerror', error => errors.push(error.message));
+      let socket;
+      await view.routeWebSocket(/\/ws\/rooms\//, mocked => { socket = mocked; });
+      await view.goto(`${origin}/r/${roomId}`);
+      await until(() => socket, name);
+      await view.evaluate(value => { document.documentElement.style.fontSize = value; }, scale);
+      const deliver = message => socket.send(JSON.stringify(message));
+      const list = view.locator('#chat-scroll');
+      const head = async label => {
+        await wait(150);
+        assert.equal(await list.evaluate(el => el.scrollTop), 0, `${name} ${label}`);
+        assert.ok(await view.locator('#chat-empty').evaluate(el => el.getBoundingClientRect().top >= document.getElementById('chat-scroll').getBoundingClientRect().top), `${name} ${label}`);
+      };
+      const chat = items => deliver({ type: 'chat', videoId: VIDEO, reset: true, items });
+      deliver({ type: 'reactionsEnabled', enabled: true });
+      deliver({ type: 'video', videoId: VIDEO });
+      deliver({ type: 'chatStatus', status: 'quota' });
+      chat([]);
+      await until(async () => (await view.locator('#chat-empty').textContent()).startsWith('本日の'), name);
+      // 欄からあふれていなければ、確かめたことにならない
+      assert.ok(await list.evaluate(el => el.scrollHeight > el.clientHeight), name);
+      await head('新しく開いた');
+      // 文が後から差し替わる
+      deliver({ type: 'chatStatus', status: 'unavailable' });
+      await until(async () => (await view.locator('#chat-empty').textContent()).startsWith('この配信の'), name);
+      await head('文の差し替え');
+      const post = i => ({ id: `e${i}`, name: `視聴者 ${i}`, text: `コメント ${i}`, avatar: '', by: 'k', at: i });
+      const many = Array.from({ length: 30 }, (_, i) => post(i));
+      // 最初のコメントが届くと、最下部へ寄る
+      deliver({ type: 'chat', videoId: VIDEO, items: many });
+      const bottom = () => until(async () => await list.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight <= 2), `${name} 最下部`);
+      await until(async () => await view.locator('.chat-item').count() === 30, name);
+      await bottom();
+      chat([]);
+      await head('空の一覧への入れ替え');
+      deliver({ type: 'chat', videoId: VIDEO, items: [post(100)] });
+      await until(async () => await view.locator('.chat-item').count() === 1, name);
+      await bottom();
+      deliver({ type: 'chatRemove', videoId: VIDEO, ids: ['e100'], authors: [] });
+      await until(async () => await view.locator('.chat-item').count() === 0, name);
+      await head('最後の1件の削除');
+      await view.screenshot({ path: path.join(output, `chat-empty-${name}.png`) });
+      await none.close();
     }
 
     // 同じ動画の一覧の入れ替えでは追放の記録を残し、別の動画では適用しない

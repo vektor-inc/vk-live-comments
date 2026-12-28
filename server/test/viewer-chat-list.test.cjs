@@ -18,10 +18,10 @@ function element() {
   };
 }
 
-function createList() {
+function createList(scroller = element()) {
   const context = { window: {}, document: { createElement: element }, ResizeObserver: class { observe() {} } };
   vm.runInNewContext(SOURCE, context);
-  return context.window.createChatList({ scroller: element(), list: element(), button: element(), announcer: element() });
+  return context.window.createChatList({ scroller, list: element(), button: element(), announcer: element() });
 }
 
 test('削除の記録は、通知が重なった記録を後まで残す', () => {
@@ -65,4 +65,24 @@ test('動画が変わると、前の動画の削除と追放は適用しない',
     list.add([post('gone', 'j'), post('old', 'k', 10)]);
     assert.equal(list.size, 2, JSON.stringify(resets));
   }
+});
+
+test('コメントが無くなる変更の後は先頭を見せ、次に届いたコメントは最下部で見せる', () => {
+  // 空の状態の文が、欄からあふれている
+  const scroller = Object.assign(element(), { scrollHeight: 300, clientHeight: 100, scrollTop: 30 });
+  const list = createList(scroller);
+  list.add([]);
+  assert.equal(scroller.scrollTop, 0);
+  list.add([post('a')]);
+  assert.equal(scroller.scrollTop, 300);
+  // 最後の1件の削除
+  scroller.scrollTop = 200;
+  list.remove({ ids: ['a'], authors: [] });
+  assert.equal(scroller.scrollTop, 0);
+  list.add([post('b')]);
+  assert.equal(scroller.scrollTop, 300);
+  // 空の一覧への入れ替え
+  list.reset('videoAAAAAA');
+  list.add([]);
+  assert.equal(scroller.scrollTop, 0);
 });

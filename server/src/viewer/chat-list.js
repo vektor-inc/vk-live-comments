@@ -37,7 +37,8 @@
     }
 
     function follow() {
-      stick = atBottom();
+      // コメントが無い間は、空の状態の文が欄からあふれていても、最下部を見ているとみなす
+      stick = !items.size || atBottom();
       if (stick) unseen.clear();
       updateButton();
     }
@@ -80,14 +81,15 @@
 
     // 一覧を変える。さかのぼって読んでいる間は、読んでいるコメントの画面上の位置を保つ
     function keepPosition(change) {
-      // コメントが無い間は、空の状態の文が欄からあふれていても、最下部を見ているとみなす
       const bottom = !items.size || atBottom();
       const top = scroller.scrollTop;
       const visible = bottom ? [] : [...list.children]
         .filter((element) => element.offsetTop + element.offsetHeight > top)
         .map((element) => ({ element, offset: element.offsetTop - top }));
       change(bottom);
-      if (bottom) toBottom();
+      // コメントが無い場合は、空の状態の文を先頭から見せる
+      if (!items.size) scroller.scrollTop = 0;
+      else if (bottom) toBottom();
       else {
         const anchor = visible.find(({ element }) => element.isConnected);
         if (anchor) scroller.scrollTop = anchor.element.offsetTop - anchor.offset;

@@ -211,13 +211,24 @@ h2 {
 
 /* YouTube へのリンク */
 .youtube-link {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  min-height: 2.75rem;
   color: var(--accent);
   font-size: .875rem;
   font-weight: 600;
   text-decoration: underline;
+}
+
+/* 見た目の高さを増やさず、押せる範囲だけを上下に広げる */
+.youtube-link::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: max(100%, 44px);
+  transform: translateY(-50%);
 }
 
 /* 帯の中は、帯の文字色に合わせる */
@@ -265,8 +276,9 @@ h2 {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 8px;
   margin: auto;
-  padding: 8px 16px;
+  padding: 8px 16px 12px;
 }
 
 /* コメントが少ない間は、下に寄せる */
@@ -635,7 +647,7 @@ h2 {
   }
 }
 
-/* 詳細度が同じ display の指定より後に置くこと */
+/* 詳細度の高い display の指定があっても、hidden を必ず効かせる */
 [hidden] {
-  display: none;
+  display: none !important;
 }

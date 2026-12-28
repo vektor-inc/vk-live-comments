@@ -159,7 +159,14 @@ async function createBroadcaster(port) {
     assert.equal(await link.getAttribute('href'), `https://www.youtube.com/watch?v=${SECOND_VIDEO}`);
     assert.equal(await link.getAttribute('target'), '_blank');
     assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
-    assert.ok((await box(page, '#empty-link')).height >= 44);
+    // 字の外側も押せる
+    assert.deepEqual(await link.evaluate(el => {
+      el.scrollIntoView({ block: 'center' });
+      const box = el.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      return [-21, 21].map(offset => document.elementFromPoint(x, y + offset)?.id);
+    }), ['empty-link', 'empty-link']);
     assert.equal(await page.locator('#band-link').isHidden(), true);
     await shot(page, 'phone-youtube-link');
 
@@ -240,6 +247,25 @@ async function createBroadcaster(port) {
     assert.deepEqual([first.left, first.width, first.height], [24, 72, 56]);
     assert.equal(await noHorizontalScroll(page), true);
     await shot(page, 'pc-light');
+
+    // hidden を付けた要素は、ほかのスタイルの指定があっても表示しない
+    for (const size of [PHONE, { width: 1280, height: 720 }]) {
+      await page.setViewportSize(size);
+      assert.deepEqual(await page.evaluate(() => {
+        const filled = [...document.querySelectorAll('.band, .chat-state')].filter(el => !el.classList.contains('filled'));
+        filled.forEach(el => el.classList.add('filled'));
+        const shown = [...document.querySelectorAll('body *')].filter(el => !['SCRIPT', 'STYLE'].includes(el.tagName)).filter(el => {
+          const before = el.hasAttribute('hidden');
+          el.setAttribute('hidden', '');
+          const display = getComputedStyle(el).display;
+          if (!before) el.removeAttribute('hidden');
+          return display !== 'none';
+        }).map(el => el.id || el.className || el.tagName);
+        filled.forEach(el => el.classList.remove('filled'));
+        return shown;
+      }), [], `${size.width}x${size.height}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     // 横向きは2列で、見出し行を隠しても読み上げには残し、6個が1列に収まる
     for (const size of [{ width: 568, height: 320 }, { width: 844, height: 390 }]) {
@@ -468,6 +494,16 @@ async function createBroadcaster(port) {
         assert.equal(await view.locator('#app').isHidden(), true);
         assert.equal(await view.locator('#boot-note').count(), 0);
         await shot(view, 'phone-load-error');
+        // PC と横向きの2列でも、本体は消えて、案内が最初の画面に見える
+        for (const size of [{ width: 1280, height: 720 }, { width: 899, height: 700 }, { width: 667, height: 375 }, { width: 568, height: 320 }, PHONE]) {
+          const label = `${size.width}x${size.height}`;
+          await view.setViewportSize(size);
+          await view.evaluate(() => window.scrollTo(0, 0));
+          assert.equal(await view.locator('#app').isHidden(), true, label);
+          const notice = await box(view, '#load-error');
+          assert.ok(notice.top >= 0 && notice.bottom <= size.height, `${label}: ${notice.top}-${notice.bottom}`);
+          await shot(view, `load-error-${label}`);
+        }
       }
       await wait(1000);
       // 読み込み直すのは一度だけ
