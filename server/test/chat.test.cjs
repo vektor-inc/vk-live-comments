@@ -383,7 +383,8 @@ test('終了の判定は、取得実績と応答の形で決める', async (t) =
     ['終了日時が読めない文字列', true, video({ actualEndTime: 'soon' }), 'error'],
     ['items が無い', true, {}, 'error'],
     ['動画が無い', true, { items: [] }, 'unavailable'],
-    ['チャット開始前', true, video({}), 'waiting'],
+    ['チャット開始前', false, video({}), 'waiting'],
+    ['取得後にチャットの ID が無い', true, video({}), 'unavailable'],
   ]) {
     const context = await setup(t, { video: '' });
     // 取得できた後にチャットが見つからなくなると、チャットの ID を引き直す
@@ -1093,6 +1094,98 @@ for (const [label, [response, wait]] of Object.entries(LOSSES)) {
     context.youtube.deferred[0].release(response);
     await context.advance(wait + 30 * SECOND);
     for (const viewer of crowd) assert.deepEqual(afterReset(take(viewer)), ['new']);
+  });
+}
+
+// nextPageToken として使えない値。undefined は、応答に無いことを表す
+const UNUSABLE_TOKENS = { 空文字: '', 欠落: undefined, 数値: 1, オブジェクト: { bad: true }, 長すぎる値: 'x'.repeat(2049) };
+
+test('使えない形の nextPageToken では、今の続きの位置を保つ', async (t) => {
+  for (const [label, nextPageToken] of Object.entries(UNUSABLE_TOKENS)) {
+    const context = await setup(t, { video: '' });
+    const viewer = await context.viewer();
+    context.youtube.pages.push(
+      { items: [text('old')], nextPageToken: 'first' },
+      { items: [text('old'), text('mid')], nextPageToken },
+      { items: [text('mid'), text('new')], nextPageToken: 'x'.repeat(2048) },
+    );
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(32 * SECOND);
+    const sent = context.youtube.chatCalls().map((call) => call.url.searchParams.get('pageToken'));
+    assert.deepEqual(sent.slice(0, 4), [null, 'first', 'first', 'x'.repeat(2048)], label);
+    const messages = take(viewer);
+    assert.deepEqual(chatItems(messages).map((item) => item.id), ['old', 'mid', 'new'], label);
+    assert.deepEqual(messages.filter((m) => m.type === 'chatRemove'), [], label);
+  }
+});
+
+test('続きの位置を一度も得ていない動画は、チャットを引き直しても一覧を入れ替えない', async (t) => {
+  for (const [label, nextPageToken] of Object.entries(UNUSABLE_TOKENS)) {
+    const context = await setup(t, { video: '' });
+    const viewer = await context.viewer();
+    context.youtube.pages.push({ items: [text('old')], nextPageToken }, failure(403, 'liveChatDisabled'));
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(SECOND);
+    take(viewer);
+    take(context.broadcaster);
+    await context.advance(12 * SECOND);
+    for (const client of [viewer, context.broadcaster]) {
+      assert.deepEqual(take(client).filter((m) => m.type === 'chatRemove' || m.reset), [], label);
+    }
+    // 引き直した後に位置を得ると、次の喪失では入れ替える
+    context.youtube.pages.push({ items: [text('next')], nextPageToken: 'second' }, failure(400, 'pageTokenInvalid'));
+    await context.advance(5 * MINUTE);
+    await context.advance(11 * SECOND);
+    assert.equal(context.youtube.chatCalls().some((call) => call.url.searchParams.get('pageToken') === 'second'), true, label);
+    assert.equal(take(context.broadcaster).some((m) => m.type === 'chatRemove' && m.all), true, label);
+  }
+});
+
+test('取得できていた動画でチャットの ID が無くなると、表示できない状態にして5分おきに確かめる', async (t) => {
+  const context = await setup(t, { video: '' });
+  context.youtube.pages.push({ items: [text('old')] }, failure(403, 'liveChatDisabled'));
+  const viewer = await context.viewer();
+  context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+  await context.advance(12 * SECOND);
+  context.youtube.video = { items: [{ liveStreamingDetails: {} }] };
+  const before = context.youtube.videoCalls().length;
+  await context.advance(16 * MINUTE);
+  assertGaps(context.youtube.videoCalls().slice(before), [5 * MINUTE, 5 * MINUTE]);
+  assert.equal(statuses(take(viewer)).at(-1), 'unavailable');
+});
+
+for (const [label, [response, wait]] of Object.entries(LOSSES)) {
+  test(`取り直した直後は、削除と追放を除いた直近50件だけを配る: ${label}`, async (t) => {
+    const context = await setup(t, { video: '' });
+    const viewer = await context.viewer();
+    const mac = createMac();
+    mac.receive([{ type: 'room', roomId: context.roomId, viewerUrl: `${ORIGIN}/r/${context.roomId}`, videoId: '' }]);
+    mac.setVideo(VIDEO);
+    const ids = (from, to) => Array.from({ length: to - from }, (_, i) => `m${from + i}`);
+    const posts = (from, to) => ids(from, to).map((id) => text(id));
+    // 初めての取得は、全部を配る
+    context.youtube.pages.push({ items: posts(0, 60) });
+    context.broadcaster.send({ type: 'setVideo', videoId: VIDEO });
+    await context.advance(2 * SECOND);
+    assert.deepEqual(chatItems(take(context.broadcaster)).map((item) => item.id), ids(0, 60));
+    take(viewer);
+
+    context.youtube.pages.push(response);
+    await context.advance(10 * SECOND);
+    const banned1 = text('byBanned', '本文', { channel: 'UC-banned' });
+    context.youtube.pages.push({ items: [...posts(0, 70), banned1, deleted('m69'), banned('UC-banned')] });
+    await context.advance(wait + 10 * SECOND);
+    const refetched = take(context.broadcaster);
+    mac.receive(refetched);
+    assert.deepEqual(chatItems(refetched).map((item) => item.id), ids(19, 69));
+    assert.deepEqual(mac.ids().sort(), ids(19, 69).sort());
+    assert.deepEqual(chatItems(take(viewer)).map((item) => item.id), ids(19, 69));
+    assert.deepEqual(refetched.filter((m) => m.type === 'chatRemove').flatMap((m) => m.ids), ['m69']);
+
+    // 配らなかった本文は後からも出さない。続きの取得は、件数を限らない
+    context.youtube.pages.push({ items: [...posts(0, 19), ...posts(70, 130)] });
+    await context.advance(10 * SECOND);
+    assert.deepEqual(chatItems(take(context.broadcaster)).map((item) => item.id), ids(70, 130));
   });
 }
 

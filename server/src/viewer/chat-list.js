@@ -12,6 +12,8 @@
     // 削除と追放の記録。後から届いても出さない
     const removed = new Set();
     const banned = new Map();
+    // 記録がどの動画のものか。映像が未指定の間は変えない
+    let recordedVideo = '';
     // さかのぼって読んでいる間に届いた、まだ見ていないコメント
     const unseen = new Set();
     let stick = true;
@@ -116,11 +118,15 @@
     return {
       get size() { return items.size; },
 
-      // 接続し直した時と動画が変わった時は、持っている一覧を捨てる
-      reset() {
+      // 接続し直した時、直近の一覧に入れ替える時、動画が変わった時は、持っている一覧を捨てる。
+      // 削除と追放の記録は、別の動画になった場合だけ捨てる
+      reset(videoId) {
         for (const id of [...items.keys()]) drop(id);
-        removed.clear();
-        banned.clear();
+        if (videoId && videoId !== recordedVideo) {
+          removed.clear();
+          banned.clear();
+          recordedVideo = videoId;
+        }
         stick = true;
         updateButton();
       },

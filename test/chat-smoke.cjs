@@ -270,6 +270,35 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
       }
     }
 
+    // 同じ動画の一覧の入れ替えでは追放の記録を残し、別の動画では適用しない
+    {
+      const kept = await browser.newContext({ viewport: PHONE });
+      await kept.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await kept.newPage();
+      view.on('pageerror', error => errors.push(error.message));
+      let socket;
+      await view.routeWebSocket(/\/ws\/rooms\//, mocked => { socket = mocked; });
+      await view.goto(`${origin}/r/${roomId}`);
+      await until(() => socket, 'records');
+      const deliver = message => socket.send(JSON.stringify(message));
+      const post = (id, by) => ({ id, name: id, text: id, avatar: '', by, at: 1 });
+      const replace = videoId => deliver({ type: 'chat', videoId, reset: true, items: [post('banned', 'k'), post(`other-${videoId}`, 'j')] });
+      const shown = () => view.locator('.chat-item .chat-text').allTextContents();
+      const expectShown = async expected => {
+        await until(async () => JSON.stringify(await shown()) === JSON.stringify(expected), `records: ${expected}`);
+      };
+      deliver({ type: 'reactionsEnabled', enabled: true });
+      replace(VIDEO);
+      await expectShown(['banned', `other-${VIDEO}`]);
+      deliver({ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [{ by: 'k', before: 1 }] });
+      await expectShown([`other-${VIDEO}`]);
+      replace(VIDEO);
+      await expectShown([`other-${VIDEO}`]);
+      replace('abcdefghijk');
+      await expectShown(['banned', 'other-abcdefghijk']);
+      await kept.close();
+    }
+
     // 文字を 200% にした場合と、PC の幅
     for (const [name, size, scale] of [['text200-phone', PHONE, '200%'], ['text200-pc', { width: 1280, height: 800 }, '200%'], ['pc-band', { width: 1280, height: 800 }, '100%']]) {
       const wide = await browser.newContext({ viewport: size });

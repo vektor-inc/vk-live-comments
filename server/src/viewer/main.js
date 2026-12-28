@@ -29,7 +29,7 @@
     onChat: (change) => {
       if (change.type === 'chatRemove') chat.remove(change);
       else {
-        if (change.reset) chat.reset();
+        if (change.reset) chat.reset(connection.chatVideoId);
         chat.add(change.items);
       }
       render();

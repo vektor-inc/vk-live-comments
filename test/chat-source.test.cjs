@@ -1147,7 +1147,7 @@ test('動画の全部を消す通知は、コメントを実際に外した場�
     const t = createMacLike();
     if (received) t.socket.deliver(chatOf('one'));
     t.socket.deliver(removal([], { all: true }));
-    assert.equal(t.client.status.message.includes('直近の分に入れ替えました'), received);
+    assert.equal(t.client.status.message.includes('この映像のコメントを外しました。直近の分は、取得できしだい表示します。'), received);
   }
 });
 

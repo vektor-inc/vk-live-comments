@@ -194,7 +194,9 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     remember(entry.removed, REMOVED_LIMIT);
     remember(entry.banned, BANNED_LIMIT);
 
-    const items = [...added.values()];
+    // 取り直した直後は、直近の件数だけを配る。配らない分も、重複の判定には入っている
+    const items = [...added.values()].slice(entry.recentOnly ? -BUFFER_ITEMS : 0);
+    entry.recentOnly = false;
     entry.moderation.add({ videoId: entry.videoId, ids, authors });
     entry.buffer = [...entry.buffer, ...items]
       .filter((message) => !entry.removed.has(message.id) && !(message.at <= entry.banned.get(message.by)))
@@ -218,6 +220,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     entry.buffer = [];
     entry.history = null;
     entry.seen.clear();
+    entry.recentOnly = true;
     // 切断中の配信者にも、戻った時に全部を消す指示が届くように、記録に残す
     entry.moderation.add({ videoId, all: true });
     for (const room of entry.rooms) {
@@ -288,7 +291,8 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       entry.chatId = chatId;
     } else if (details?.actualEndTime && entry.obtained) {
       end(entry);
-    } else if (!details || details.actualEndTime) {
+    } else if (!details || details.actualEndTime || entry.obtained) {
+      // 取得できていた動画でチャットの ID が無くなった場合は、配信の開始待ちには戻さない
       entry.videoNotBefore = clock.now() + UNAVAILABLE_RETRY_MS;
       setStatus(entry, 'unavailable');
     } else setStatus(entry, 'waiting');
@@ -322,7 +326,8 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     entry.failures = 0;
     entry.obtained = true;
     const { nextPageToken, offlineAt } = data;
-    if (typeof nextPageToken === 'string' && nextPageToken.length <= 2048) entry.pageToken = nextPageToken;
+    // 使えない形の場合は、今の位置から取り直す。重なる分は、重複の判定で出ない
+    if (typeof nextPageToken === 'string' && nextPageToken.length >= 1 && nextPageToken.length <= 2048) entry.pageToken = nextPageToken;
     const interval = Number(data.pollingIntervalMillis) || 0;
     entry.chatNotBefore = clock.now() + Math.min(Math.max(interval, MIN_CHAT_INTERVAL_MS), MAX_CHAT_INTERVAL_MS);
     const ended = apply(entry, parseItems(data.items, Date.now()));
@@ -373,7 +378,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     let entry = entries.get(videoId);
     if (!entry) {
       entry = {
-        videoId, rooms: new Set(), status: 'waiting', chatId: null, pageToken: null, obtained: false,
+        videoId, rooms: new Set(), status: 'waiting', chatId: null, pageToken: null, obtained: false, recentOnly: false,
         buffer: [], history: null, seen: new Set(), removed: new Set(), banned: new Map(), moderation: createModeration(),
         chatNotBefore: 0, videoNotBefore: 0, failures: 0, timer: null, abort: null, outdated: null, expiry: null,
       };
