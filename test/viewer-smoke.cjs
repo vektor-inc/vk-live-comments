@@ -252,10 +252,15 @@ async function createBroadcaster(port) {
     await shot(page, 'picker-phone-low');
 
     // 重ねると高さが足りない1列（issue #7）: 開く、絵文字が見える、選ぶ、Esc で開くボタンへ戻る
+    // フォーカス中のボタンが見えている高さ。絵文字の本体が欠けている場合は 0
     const emojiVisible = () => page.evaluate(() => {
       const cell = document.activeElement.getBoundingClientRect();
+      const glyph = document.activeElement.firstElementChild.getBoundingClientRect();
       const list = document.getElementById('picker-scroll').getBoundingClientRect();
-      return Math.min(cell.bottom, list.bottom, innerHeight) - Math.max(cell.top, list.top, 0);
+      const top = Math.max(list.top, 0);
+      const bottom = Math.min(list.bottom, innerHeight);
+      if (glyph.top < top - .5 || glyph.bottom > bottom + .5) return 0;
+      return Math.min(cell.bottom, bottom) - Math.max(cell.top, top);
     });
     for (const { width, height, fontSize, offline } of [{ width: 390, height: 480, fontSize: '', offline: true }, { width: 320, height: 568, fontSize: '200%', offline: false }]) {
       const label = `${width}x${height} ${fontSize}`;

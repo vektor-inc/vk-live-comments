@@ -45,6 +45,23 @@
   window.pickerInline = ({ twoColumns, tall, room, rem }) => !twoColumns && (!tall || room < 10 * rem);
 
   /**
+   * 低くなった一覧で、フォーカスのある絵文字を見せるために scrollTop へ足す量を求める。長さの単位は px。
+   * 縮む前に見えていたかは絵文字の本体で、移動量はボタンの外枠で求める。
+   *
+   * @param {Object}  layout
+   * @param {DOMRect} layout.list     低くなった後の一覧の位置。
+   * @param {DOMRect} layout.button   ボタンの外枠の位置。
+   * @param {DOMRect} layout.glyph    絵文字の本体の位置。
+   * @param {number}  layout.previous 低くなる前の一覧の高さ。
+   * @param {number}  layout.fade     下端のぼかしの幅。
+   * @return {number} 縮む前から本体が見えていなかった場合は 0。
+   */
+  window.pickerScrollBy = ({ list, button, glyph, previous, fade }) => {
+    if (glyph.bottom <= list.top || glyph.top >= list.top + previous) return 0;
+    return Math.min(button.top - list.top, Math.max(0, button.bottom - list.bottom + fade));
+  };
+
+  /**
    * @param {Object} options
    * @param {Function} options.onSelect 絵文字のボタンが押されたときに、そのボタンを渡して呼ぶ。
    * @return {{render: Function}} render は、画面の状態（viewerState の戻り値）を反映する。
@@ -130,13 +147,15 @@
       listHeight = height;
       const cell = document.activeElement;
       if (height >= previous || !height || !scroll.contains(cell) || !cell.matches('.emoji')) return;
-      const list = scroll.getBoundingClientRect();
-      const rect = cell.getBoundingClientRect();
-      // 下端のぼかしの幅。viewer.css の .picker-scroll[data-more] と値をそろえる
-      const fade = Math.min(2.5 * remSize(), height * .3);
-      // 利用者が一覧をスクロールして、縮む前から見えていなかった場合は戻さない
-      if (rect.bottom <= list.top || rect.top >= list.top + previous) return;
-      scroll.scrollTop += Math.min(rect.top - list.top, Math.max(0, rect.bottom - list.bottom + fade));
+      // 利用者が一覧をスクロールして、本体が見えなくなった絵文字には戻さない
+      scroll.scrollTop += window.pickerScrollBy({
+        list: scroll.getBoundingClientRect(),
+        button: cell.getBoundingClientRect(),
+        glyph: cell.firstElementChild.getBoundingClientRect(),
+        previous,
+        // 下端のぼかしの幅。viewer.css の .picker-scroll[data-more] と値をそろえる
+        fade: Math.min(2.5 * remSize(), height * .3),
+      });
     }
 
     function open() {
