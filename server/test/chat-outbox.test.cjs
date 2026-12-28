@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { createOutbox, historyFrames } = require('../src/chat/chat-outbox.cjs');
+const { createHistoryGate } = require('../src/chat/history-gate.cjs');
 const { send } = require('../src/send.cjs');
 const { createFakeClock } = require('./helpers.cjs');
 
@@ -69,6 +70,41 @@ test('分けて送る途中の残りからも、削除と動画の切り替え�
   switched.offer();
   switched.box.push({ videoId: OTHER, reset: true });
   assert.equal(switched.offer(), null);
+});
+
+test('直近の一覧の残りが無くなっても、待っている分があれば、同じ順番待ちで送り終えてから通常の送信にする', () => {
+  const t = setup();
+  t.box.hold(items(0, 50));
+  assert.ok(t.offer() > 0);
+  assert.equal(t.box.sendHistory(), true);
+  const first = t.ids().length;
+  t.box.push({ videoId: VIDEO, items: items(100, 200) });
+  t.box.push({ videoId: VIDEO, ids: items(first, 50 - first).map((item) => item.id), authors: [] });
+  // 削除の通知を先に送り、追加分は順番待ちの呼び出しでだけ送る
+  t.clock.advance(1000);
+  assert.equal(t.ids().length, first);
+  assert.ok(t.offer() > 0);
+  t.drain();
+  assert.deepEqual(t.ids().slice(first), items(100, 200).map((item) => item.id));
+  assert.equal(t.offer(), null);
+  t.box.push({ videoId: VIDEO, items: items(400, 1) });
+  t.clock.advance(1000);
+  assert.equal(t.ids().at(-1), 'm400');
+});
+
+test('順番待ちの途中で一覧の残りが無くなる接続も、止まらずに送り終える', () => {
+  const t = setup();
+  const gate = createHistoryGate({ clock: t.clock, totalBytes: 8 * 1024, roomBytes: 8 * 1024 });
+  t.box.hold(items(0, 200));
+  gate.request('room', t.socket, { offer: t.offer, send: () => t.box.sendHistory() });
+  const first = t.ids().length;
+  assert.ok(first > 0 && first < 200);
+  t.box.push({ videoId: VIDEO, items: items(200, 100) });
+  t.box.push({ videoId: VIDEO, ids: items(first, 200 - first).map((item) => item.id), authors: [] });
+  t.clock.advance(60000);
+  assert.deepEqual(t.ids().slice(first), items(200, 100).map((item) => item.id));
+  assert.equal(t.offer(), null);
+  assert.equal(t.clock.pending(), 0);
 });
 
 test('送信を始められない場合は、直近の一覧の送信の結果を null にする', () => {

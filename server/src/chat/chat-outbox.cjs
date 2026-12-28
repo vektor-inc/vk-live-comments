@@ -104,9 +104,7 @@ function createOutbox(socket, clock) {
     if (!history) return;
     const rest = history.flatMap((frame) => frame.items);
     const kept = select(rest);
-    if (kept.length === rest.length) return;
-    history = historyFrames(videoId, kept);
-    if (!history.length) release();
+    if (kept.length !== rest.length) history = historyFrames(videoId, kept);
   }
 
   return {
@@ -179,7 +177,8 @@ function createOutbox(socket, clock) {
     offerHistory(build) {
       if (!held || socket.readyState !== WebSocket.OPEN) return null;
       if (reset || !removals.empty || spent >= WINDOW_BYTES) return 0;
-      if (!history) {
+      // 組み立てた分を使い切った後は、待つ間に届いた分を同じ順番待ちで送る
+      if (!history?.length) {
         history = [...build(items)];
         items = [];
       }
@@ -188,12 +187,12 @@ function createOutbox(socket, clock) {
       return null;
     },
 
-    // offerHistory() で調べた1通を送る。まだ残りがあれば true、無ければ false。送信を始められなければ null
+    // offerHistory() で調べた1通を送る。直近の一覧か待っている分が残れば true、無ければ false。送信を始められなければ null
     sendHistory() {
       const frame = history.shift();
       if (!sendData(socket, frame.data)) return null;
       spent += frame.bytes;
-      if (history.length) {
+      if (history.length || items.length) {
         flush();
         return true;
       }
