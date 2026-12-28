@@ -57,8 +57,10 @@
   const comments = window.createCommentPanel({
     // 投稿の直前にも、スリープや回線の切断を確かめる
     verify: () => {
-      connection.checkConnection();
-      return window.streamTarget(connection.state, connection.videoConfirmed);
+      const connected = connection.checkConnection();
+      const stream = window.streamTarget(connection.state, connection.videoConfirmed);
+      // 閉じかけの接続は、切断の通知が届く前でも使わない
+      return !connected && stream.target === 'ready' ? { ...stream, target: 'offline' } : stream;
     },
   });
 

@@ -11,6 +11,7 @@ const OTHER_VIDEO = 'abcdefghijk';
 const TOKEN = 'dummy-access-token-for-smoke-test';
 const NAME = 'サンプルチャンネル <img src=x>';
 const PHONE = { width: 390, height: 844 };
+const CANCELLED = 'Google の画面が開いたままの場合は、閉じてください。許可した場合は、Google アカウントの設定で取り消せます。';
 const LONG_NAME = 'とても長いチャンネル名のサンプルです'.repeat(3) + 'abcdefghijklmnopqrstuvwxyz0123456789';
 
 const FAKE_GIS = `
@@ -159,6 +160,8 @@ module.exports = async function checkComments({ browser, output, freePort, creat
     await page.getByRole('button', { name: '連携をやめる' }).click();
     await page.locator('#comment-connect[aria-disabled="false"]').waitFor();
     assert.equal(await focused(page), 'comment-connect');
+    assert.equal(await page.locator('#comment-notice').textContent(), CANCELLED);
+    assert.equal(await page.locator('#comment-security').isVisible(), true);
 
     // 連携済み。ポップアップは押した操作の中で開く
     await link(page);
@@ -309,7 +312,19 @@ module.exports = async function checkComments({ browser, output, freePort, creat
       assert.equal(await unbroken(view.page, '#comment-message'), true, name);
       assert.equal(await unbroken(view.page, '#comment-connect'), true, name);
       await shot(view.page, `unlinked-${name}`);
+      // 連携を待つのをやめた後の案内が見え、次の連携で消える
+      await view.page.locator('#comment-connect').click();
+      await view.page.locator('#consent-accept').click();
+      await view.page.locator('#comment-cancel').click();
+      await view.page.locator('#comment-notice').waitFor();
+      assert.equal(await view.page.locator('#comment-notice').textContent(), CANCELLED);
+      await until(() => inFirstView(view.page, '#comment-notice'));
+      assert.equal(await unbroken(view.page, '#comment-notice'), true, name);
+      assert.equal(await view.page.locator('#comment-security').isVisible(), true);
+      await shot(view.page, `cancelled-${name}`);
       await link(view.page);
+      assert.equal(await view.page.locator('#comment-notice').isVisible(), false);
+      assert.equal(await view.page.locator('#comment-security').isVisible(), false);
       assert.equal(await inFirstView(view.page, '#comment-input'), true, name);
       assert.equal(await inFirstView(view.page, '#comment-send'), true, name);
       const [field, send] = [await box(view.page, '#comment-input'), await box(view.page, '#comment-send')];

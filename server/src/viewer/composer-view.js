@@ -109,9 +109,9 @@
       google: clientId ? createGoogleAuth(clientId) : null,
       verify,
       onChange: () => render(),
-      onSent: (sent, message) => {
-        // 送っている間に書き換えた内容は残す
-        if (input.value === sent) input.value = '';
+      onSent: (_, message, sameDraft) => {
+        // 別の送信をした後や、書き換えた後の下書きは残す
+        if (sameDraft) input.value = '';
         announce(message.join(''));
       },
     });
@@ -189,7 +189,7 @@
       $('comment-cancel').hidden = !view.cancelConnect;
       $('comment-retry').hidden = !view.retryLibrary;
       write($('comment-revoke'), view.revokeWarning);
-      $('comment-security').hidden = !view.revokeWarning.length;
+      $('comment-security').hidden = !view.security;
       $('comment-create').hidden = !view.createChannel;
       const link = $('comment-link');
       link.hidden = !view.link;

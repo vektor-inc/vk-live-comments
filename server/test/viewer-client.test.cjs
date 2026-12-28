@@ -566,10 +566,21 @@ function createPage({ hidden = false, online = true } = {}) {
     document.dispatchEvent(new Event('visibilitychange'));
   };
   const retry = () => element('retry').dispatchEvent(new Event('click'));
-  return { clock, wall, sockets, last, enable, press, selectEmoji: (emoji) => selectEmoji(emoji), retry,setHidden, shown, announced, element, frames, navigator, window };
+  return { clock, wall, sockets, last, enable, press, selectEmoji: (emoji) => selectEmoji(emoji), retry,setHidden, shown, announced, element, frames, navigator, window, comment };
 }
 
 const NOTICE = '送信しました。映像には少し遅れて表示されます。';
+
+test('閉じかけの接続は、切断の通知が届く前でもコメントの投稿先にしない', () => {
+  for (const readyState of [2, 3]) {
+    const p = createPage();
+    p.enable();
+    p.last().deliver({ type: 'video', videoId: 'dQw4w9WgXcQ' });
+    assert.equal(p.comment.verify().target, 'ready');
+    p.last().readyState = readyState;
+    assert.equal(p.comment.verify().target, 'offline', String(readyState));
+  }
+});
 
 // 出来事 → 案内が出るか、表示時間を数えるか
 test('送信の案内は、画面に出ていてタブが表示されている間だけ時間を数える', () => {

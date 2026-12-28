@@ -18,13 +18,14 @@
   const REVOKE_UNCONFIRMED = ['このページの連携は', '解除しました。', 'Google 側の解除を', '確認できなかったため、', 'Google アカウントの', '設定で確認してください。'];
   // YouTube が文字数を数える単位は確かめていないため、コードポイントで数える
   const countCharacters = (value) => [...value].length;
-  // 連携できなかった理由。文は折り返せる区切りごとの配列にする
+  // 連携できなかった理由と、待つのをやめた後の案内。文は折り返せる区切りごとの配列にする
   const NOTICES = {
     denied: ['連携を許可しなかったため、', 'コメントを投稿できません。'],
     scope: ['コメントの投稿に', '必要な項目が', '許可されませんでした。', 'もう一度連携して、', '許可の画面の項目に', 'チェックを入れてください。'],
     closed: ['連携の画面が', '閉じられたため、', '連携できませんでした。'],
     blocked: ['連携の画面を', '開けませんでした。', 'このサイトの', 'ポップアップを許可して、', 'もう一度', 'ボタンを押してください。'],
     failed: ['連携できませんでした。', 'もう一度', 'ボタンを押してください。'],
+    cancelled: ['Google の画面が', '開いたままの場合は、', '閉じてください。', '許可した場合は、', 'Google アカウントの', '設定で取り消せます。'],
     library: ['Google の連携の機能を', '読み込めませんでした。'],
     channel: ['チャンネルの情報を', '取得できませんでした。', '通信状況を確認して、', 'もう一度連携してください。'],
     quota: ['本日の利用の上限に', '達したため、', '連携できませんでした。'],
@@ -36,7 +37,7 @@
     nochannel: ['この Google アカウントには', 'YouTube チャンネルが', 'ありません。', 'YouTube で', 'チャンネルを作成してから、', 'もう一度連携してください。'],
   };
   const POST_ERRORS = {
-    unknown: ['コメントを送信できたか、', '確認できませんでした。', '送り直す前に、', '一覧に出ていないか', '確認してください。'],
+    unknown: ['コメントを送信できたか、', '確認できませんでした。', '送り直す前に、', 'YouTube のチャットに', '出ていないか', '確認してください。'],
     network: ['コメントを', '送信できませんでした。', '通信状況を確認して、', 'もう一度「送信」を', '押してください。'],
     noChat: ['この配信の', 'ライブチャットは、', 'いま利用できないため、', '送信できませんでした。'],
     ended: ['この配信の', 'ライブチャットは', '終了したため、', '送信できませんでした。'],
@@ -79,7 +80,8 @@
    *   revoke(token, done) は連携を取り消し、Google 側の取り消しを確認できた場合だけ done へ true を渡す。load(done) はライブラリを読み込み、成否を done へ渡す。
    * @param {Function} options.verify 接続を確かめて、今の配信の状態 { target, videoId } を返す。
    * @param {Function} [options.onChange] 表示が変わるときに呼ぶ。
-   * @param {Function} [options.onSent] 投稿できたときに、送った文と、知らせる文（区切りの配列）を渡して呼ぶ。
+   * @param {Function} [options.onSent] 投稿できたときに、送った文、知らせる文（区切りの配列）、入力欄がその送信の下書きのままか（最後の送信で、
+   *   送った後に書き換えていないか）を渡して呼ぶ。
    * @return {Object} 操作と view()。
    */
   window.createComposer = ({ youtube, clock, google, verify, onChange = () => {}, onSent = () => {} }) => {
@@ -91,8 +93,14 @@
     // Google 側の解除を確認できなかったことは、ページを閉じるまで覚えておく
     let revokeUnconfirmed = false;
     let notice = '';
-    // 投稿の失敗。{ kind, videoId } で持ち、同じ映像を映している間だけ出す
+    // 送れなかった理由。{ kind, videoId } で持ち、同じ映像を映している間だけ出す
     let postError = null;
+    // 結果が分からない投稿。映像ごとに記録の番号を持ち、その映像へ送り直すまで残す
+    const unconfirmed = new Map();
+    let unconfirmedCount = 0;
+    // 下書きを書き換えるごと、送信を始めるごとに進める。成功した投稿が、今の下書きのものかを見分ける
+    let draft = 0;
+    let submission = 0;
     // 投稿できたことの表示。{ videoId }
     let sent = null;
     let sentTimer = null;
@@ -117,8 +125,7 @@
       channel = null;
       chat = { videoId: '', id: '' };
       sending = false;
-      // 結果が分からない投稿の案内は、送り直す前に読めるように残す
-      if (postError?.kind !== 'unknown') postError = null;
+      postError = null;
     }
 
     // 持っているトークンと投稿先を捨てて、指定の状態にする
@@ -269,6 +276,10 @@
       if (target !== 'ready' || auth !== 'linked' || sending) return;
       const mine = session;
       const startedAt = revision;
+      const mySubmission = ++submission;
+      const myDraft = draft;
+      // 押した時点で出していた、結果が分からない投稿の記録
+      const seen = unconfirmed.get(videoId);
       const stale = () => mine !== session || auth !== 'linked';
       sending = true;
       postError = null;
@@ -306,17 +317,22 @@
         expire();
         return;
       }
+      // 実際に送り直す時点で、案内を消す。押した後に届いた別の投稿の記録は残す
+      if (seen !== undefined && unconfirmed.get(videoId) === seen) {
+        unconfirmed.delete(videoId);
+        onChange();
+      }
       const result = await youtube.insert(token, chat.id, text);
       const current = mine === session;
       // 送れた場合と結果が分からない場合は、連携の状態が変わった後でも伝える（二重の投稿を防ぐ）
       if (result.ok) {
         if (current) sending = false;
         showSent(videoId);
-        onSent(input, sentMessage(videoId));
+        onSent(input, sentMessage(videoId), mySubmission === submission && myDraft === draft);
         onChange();
       } else if (result.status === 0 || result.status >= 500) {
         if (current) sending = false;
-        postError = { kind: 'unknown', videoId };
+        unconfirmed.set(videoId, ++unconfirmedCount);
         onChange();
       } else if (current && auth === 'linked') fail(result, videoId);
     }
@@ -357,6 +373,7 @@
         if (!linking) return;
         attempt++;
         linking = false;
+        notice = 'cancelled';
         onChange();
       },
 
@@ -376,6 +393,7 @@
 
       /** @param {string} value 入力欄の今の内容。 */
       edit(value) {
+        draft++;
         length = countCharacters(value.trim());
         hideSent();
         onChange();
@@ -415,16 +433,23 @@
         // 読み込みに失敗した間は、押せないボタンを出さない
         if (waiting && auth !== 'loading' && library !== 'failed') connect = auth === 'unlinked' ? CONNECT : RECONNECT;
         const overLimit = linked && !closed && length > MAX_LENGTH;
-        const failed = !closed && postError?.videoId === videoId && (linked || postError.kind === 'unknown');
+        const doubtful = !closed && unconfirmed.has(videoId);
+        const rejected = !closed && linked && postError?.videoId === videoId;
+        const failed = doubtful || rejected;
         let error = [];
         if (overLimit) error = [`${MAX_LENGTH}文字以内にしてください`, `（現在 ${length} 文字）`];
-        else if (failed) error = POST_ERRORS[postError.kind];
+        // 二重の投稿を防ぐ案内を、後から送れなかった理由より優先する
+        else if (doubtful) error = POST_ERRORS.unknown;
+        else if (rejected) error = POST_ERRORS[postError.kind];
         const unsendable = linked && HINTS[target];
-        const showsSent = !closed && !error.length && !unsendable && Boolean(sent);
+        // 別の投稿の結果が分からない場合も、送れたことは伝える
+        const showsSent = !closed && !overLimit && !rejected && !unsendable && Boolean(sent);
         let hint = [];
         if (showsSent) hint = sentMessage(sent.videoId);
         else if (!closed && !error.length && unsendable) hint = unsendable;
         const revokeWarning = configured && revokeUnconfirmed && !linked && auth !== 'loading';
+        // 連携の画面で許可した可能性があるため、配信の終了後も出す
+        const cancelled = configured && !linking && notice === 'cancelled';
         // YouTube へのリンクは、このページから投稿できない可能性がある間に出す
         const needsLink = !closed && (!linked || failed || target === 'offline') && auth !== 'nochannel' && VIDEO_ID.test(videoId);
         return {
@@ -434,8 +459,10 @@
           connectReady: library === 'ready' && !linking && !revoking,
           cancelConnect: waiting && linking,
           retryLibrary: waiting && library === 'failed',
-          notice: !closed && !linking && notice ? NOTICES[notice] : [],
+          notice: cancelled || !closed && !linking && notice ? NOTICES[notice] : [],
           revokeWarning: revokeWarning ? REVOKE_UNCONFIRMED : [],
+          // Google アカウントの設定へのリンクは、どちらの案内でも1つだけ出す
+          security: Boolean(revokeWarning || cancelled),
           createChannel: waiting && auth === 'nochannel',
           channel: linked ? { ...channel } : null,
           form: linked && !closed,
