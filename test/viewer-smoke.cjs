@@ -253,6 +253,7 @@ async function createBroadcaster(port) {
 
     // 重ねると高さが足りない1列（issue #7）: 開く、絵文字が見える、選ぶ、Esc で開くボタンへ戻る
     // フォーカス中のボタンが見えている高さ。絵文字の本体が欠けている場合は 0
+    // scrollTop の端数の丸めでボタンの端が欠けるため、44pxのボタンは0.5pxの許容差を付けて43.5以上で確かめる
     const emojiVisible = () => page.evaluate(() => {
       const cell = document.activeElement.getBoundingClientRect();
       const glyph = document.activeElement.firstElementChild.getBoundingClientRect();
@@ -269,11 +270,11 @@ async function createBroadcaster(port) {
       await page.evaluate(size => { document.documentElement.style.fontSize = size; window.scrollTo(0, 0); }, fontSize);
       await opener.click();
       assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'relative', label);
-      assert.ok(await emojiVisible() >= 44, label);
+      assert.ok(await emojiVisible() >= 43.5, label);
       if (offline) {
         await page.context().setOffline(true);
         await until(async () => await page.locator('#picker-status').isVisible());
-        assert.ok(await emojiVisible() >= 44, `${label}: 再接続中`);
+        assert.ok(await emojiVisible() >= 43.5, `${label}: 再接続中`);
         await page.context().setOffline(false);
         await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
       }
@@ -298,7 +299,7 @@ async function createBroadcaster(port) {
     assert.equal(opened.position, 'absolute');
     await page.context().setOffline(true);
     await until(async () => await page.locator('#picker-status').isVisible());
-    await until(async () => await emojiVisible() >= 44, '320x530: 再接続中の絵文字');
+    await until(async () => await emojiVisible() >= 43.5, '320x530: 再接続中の絵文字');
     assert.deepEqual(await placement(), opened);
     await page.context().setOffline(false);
     await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
