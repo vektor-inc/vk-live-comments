@@ -550,6 +550,8 @@ h2 {
 
 /* 絵文字のパネル
    ========================================================================== */
+/* 見えている端どうしの間隔を「分類の中 < 分類どうし <= パネルの内側の余白」にする値。
+   横の 13.5px は、幅380pxのパネルに44pxの列が8つ入る上限 */
 /* 縦1列は、チャットの場所に重ねる。映像には重ねないため、高さは --room（映像の下端からボタンの上端まで）を超えない */
 .picker {
   position: absolute;
@@ -574,7 +576,7 @@ h2 {
   align-items: center;
   justify-content: space-between;
   min-height: 2.75rem;
-  padding-left: 16px;
+  padding: 7px 7px 0 22px;
 }
 
 .picker-close {
@@ -598,7 +600,7 @@ h2 {
 .picker-scroll {
   flex: 1;
   min-height: 0;
-  padding: 0 12px 12px;
+  padding: 0 13.5px 13px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding: 2rem 0 2.5rem;
@@ -612,7 +614,7 @@ h2 {
 
 .picker h3 {
   margin: 0;
-  padding: 12px 4px 4px;
+  padding: 8px 8.5px 4px;
   color: var(--muted);
   font-size: .8125rem;
   line-height: 1.4;
@@ -683,7 +685,7 @@ h2 {
 
 .picker-status {
   flex: none;
-  padding: 8px 16px;
+  padding: 8px 22px;
   background: var(--warning-bg);
   color: var(--warning-text);
   font-size: .875rem;

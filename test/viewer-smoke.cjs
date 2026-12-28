@@ -133,6 +133,44 @@ async function createBroadcaster(port) {
     };
     assert.equal(await page.evaluate(() => window.scrollY), 0);
     assert.equal((await inside('390x844')).height, 320);
+    // 見えている端どうしの間隔は「分類の中 < 分類どうし <= パネルの内側の余白」（issue #7）。
+    // 字面の上下端は、行の中心から文字サイズの半分として求める
+    const gaps = await page.evaluate(() => {
+      const panel = document.getElementById('picker');
+      const list = document.getElementById('picker-scroll');
+      const ink = element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const rect = range.getBoundingClientRect();
+        const half = parseFloat(getComputedStyle(element).fontSize) / 2;
+        const center = (rect.top + rect.bottom) / 2;
+        return { left: rect.left, top: center - half, bottom: center + half };
+      };
+      const [first, second] = list.querySelectorAll('.picker-group');
+      const glyphs = [...first.querySelectorAll('.emoji > span')].map(ink);
+      const rowTops = [...new Set(glyphs.map(glyph => glyph.top))];
+      const inner = panel.getBoundingClientRect();
+      const title = ink(document.getElementById('picker-title'));
+      // 閉じる印の線の右端は、20pxの絵の右端から3px内側
+      const closeRight = document.querySelector('#picker-close svg').getBoundingClientRect().right - 3;
+      list.scrollTop = list.scrollHeight;
+      const last = [...list.querySelectorAll('.emoji > span')].at(-1);
+      const margins = {
+        top: title.top - inner.top - panel.clientTop,
+        left: title.left - inner.left - panel.clientLeft,
+        right: inner.right - closeRight,
+        bottom: inner.bottom - ink(last).bottom,
+      };
+      list.scrollTop = 0;
+      return {
+        margins,
+        group: ink(second.querySelector('h3')).top - Math.max(...glyphs.map(glyph => glyph.bottom)),
+        name: glyphs[0].top - ink(first.querySelector('h3')).bottom,
+        row: rowTops[1] - glyphs[0].bottom,
+      };
+    });
+    assert.ok(gaps.name < gaps.group && gaps.row < gaps.group, JSON.stringify(gaps));
+    assert.ok(Object.values(gaps.margins).every(margin => margin >= gaps.group), JSON.stringify(gaps));
     const cell = await box(page, '.emoji[tabindex="0"]');
     assert.ok(cell.height >= 44 && cell.width >= 43.99, `${cell.width}x${cell.height}`);
     await shot(page, 'picker-phone');
