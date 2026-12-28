@@ -19,6 +19,8 @@ const SEEDS = process.env.SEED ? [Number(process.env.SEED)] : Array.from({ lengt
 const OPERATIONS = 300;
 // 一覧の上限まで押し出す操作の回数の上限（指定を忘れる上限の 2000 件は超えない）
 const MAX_BULKS = 2;
+// 1回の実行で、まとまった数の削除に使える件数（一覧が覚える削除の記録の上限 2000 件を超えない）
+const MAX_FILLERS = 1500;
 
 const VIDEOS = ['dQw4w9WgXcQ', 'abcdefghijk'];
 const CHANNELS = ['UC-a', 'UC-b', 'UC-c', 'UC-d'];
@@ -170,6 +172,8 @@ async function run(seed, counts) {
       };
       this.peer = peer;
       socket = this;
+      // 前の接続で受けかけた分は、Mac アプリが捨てる
+      pending = [];
     }
 
     send(data) {
@@ -270,6 +274,7 @@ async function run(seed, counts) {
   const deleted = (target) => ({ id: `event-${target}`, snippet: { type: 'messageDeletedEvent', publishedAt: at(sequence), messageDeletedDetails: { deletedMessageId: target } } });
 
   // 1回の応答の内容。届き直し、個別の削除、追放、まとまった数の削除を混ぜる
+  let fillers = 0;
   function page(videoId) {
     const known = posted.get(videoId);
     const items = [];
@@ -285,8 +290,10 @@ async function run(seed, counts) {
       items.push({ id: `ban-${sequence}`, snippet: { type: 'userBannedEvent', publishedAt: at(sequence), userBannedDetails: { bannedUserDetails: { channelId: channel } } } });
     }
     // 1通に収まらない数の削除。新しい投稿の削除を、後ろの通知に入る位置に置く
-    if (random() < 0.12) {
-      items.push(...Array.from({ length: random() < 0.3 ? 420 : 150 }, (_, i) => deleted(`none-${sequence}-${i}-${'x'.repeat(20)}`)),
+    const count = random() < 0.3 ? 420 : 150;
+    if (random() < 0.12 && fillers + count <= MAX_FILLERS) {
+      fillers += count;
+      items.push(...Array.from({ length: count }, (_, i) => deleted(`none-${sequence}-${i}-${'x'.repeat(20)}`)),
         ...known.slice(-12).filter(() => random() < 0.4).map(({ id }) => deleted(id)));
     }
     // 削除と追放が本文より後に並ぶ応答と、先に並ぶ応答がある
