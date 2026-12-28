@@ -606,7 +606,8 @@ h2 {
 
 /* 下に続きがある間だけ、下端をぼかして知らせる */
 .picker-scroll[data-more] {
-  mask-image: linear-gradient(to top, transparent, #000 2.5rem);
+  /* 一覧が低い場合も、ぼかしが絵文字を覆わない幅にする。picker.js の keepFocused と値をそろえる */
+  mask-image: linear-gradient(to top, transparent, #000 min(2.5rem, 30%));
 }
 
 .picker h3 {
@@ -715,11 +716,6 @@ h2 {
   height: max(10rem, min(20rem, 100dvh - 8rem));
   border-top: 0;
   border-radius: 0;
-}
-
-/* 文字を大きくして一覧が低くなった場合も、下端のぼかしが絵文字を覆わないようにする */
-:where(.reactions[data-inline]) .picker-scroll[data-more] {
-  mask-image: linear-gradient(to top, transparent, #000 min(2.5rem, 30%));
 }
 
 /* 固定していないボタンには、固定用の余白の打ち消しを使わない */

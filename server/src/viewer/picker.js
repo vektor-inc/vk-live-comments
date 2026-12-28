@@ -39,17 +39,10 @@
    * @param {boolean} layout.twoColumns 2列の配置か。
    * @param {boolean} layout.tall       画面の高さが30em以上か。
    * @param {number}  layout.room       映像の下端から5種類のボタンの上端までの高さ。
-   * @param {number}  layout.head       パネルの見出しと上下の枠線の高さ。
-   * @param {number}  layout.status     パネル内の状態の文の高さ。出していなければ 0。
    * @param {number}  layout.rem        1rem の大きさ。
    * @return {boolean} 流し込む場合は true。
    */
-  window.pickerInline = ({ twoColumns, tall, room, head, status, rem }) => {
-    if (twoColumns) return false;
-    if (!tall || room < 10 * rem) return true;
-    // 状態の文が出ていても、分類名と絵文字1行が入る一覧の高さを残す
-    return status > 0 && Math.min(20 * rem, room) - head - status < 4.5 * rem;
-  };
+  window.pickerInline = ({ twoColumns, tall, room, rem }) => !twoColumns && (!tall || room < 10 * rem);
 
   /**
    * @param {Object} options
@@ -70,8 +63,12 @@
     current.tabIndex = 0;
     let buttons = 'off';
     let dismissed = false;
-    // 流し込みに切り替えた時の画面の大きさ。開いている間、大きさが同じなら重ねる配置へ戻さない
-    let inlineSize = '';
+    // 配置を決めた時の画面の大きさ。開いている間は、これが変わった場合だけ決め直す
+    let placedSize = '';
+    // 直前の一覧の高さ
+    let listHeight = 0;
+    const viewportSize = () => `${root.clientWidth}x${root.clientHeight}`;
+    const remSize = () => parseFloat(getComputedStyle(root).fontSize);
 
     function setCurrent(cell) {
       current.tabIndex = -1;
@@ -93,22 +90,23 @@
         twoColumns: getComputedStyle($('app')).display === 'grid',
         tall: tall.matches,
         room: root.clientHeight - buttonsHeight - (video.bottom + window.scrollY),
-        head: panel.querySelector('.picker-head').offsetHeight + panel.offsetHeight - panel.clientHeight,
-        status: $('picker-status').offsetHeight,
-        rem: parseFloat(getComputedStyle(root).fontSize),
+        rem: remSize(),
       });
+    }
+
+    // 重ねる場合に映像を覆わないよう、映像の下端からボタンの上端までの高さを渡す
+    function fit() {
+      const room = area.getBoundingClientRect().top - $('video').getBoundingClientRect().bottom;
+      panel.style.setProperty('--room', `${Math.max(0, room)}px`);
     }
 
     // 配置を決める。配置が切り替わった場合は true
     function place() {
-      const size = `${root.clientWidth}x${root.clientHeight}`;
-      const inline = inlineSize === size || needsInline();
+      placedSize = viewportSize();
+      const inline = needsInline();
       const changed = inline !== area.hasAttribute('data-inline');
-      inlineSize = inline ? size : '';
       area.toggleAttribute('data-inline', inline);
-      // 重ねる場合に映像を覆わないよう、映像の下端からボタンの上端までの高さを渡す
-      const room = area.getBoundingClientRect().top - $('video').getBoundingClientRect().bottom;
-      panel.style.setProperty('--room', `${Math.max(0, room)}px`);
+      fit();
       return changed;
     }
 
@@ -124,6 +122,23 @@
       scroll.toggleAttribute('data-more', scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop > 4);
     }
 
+    // 状態の文などで一覧が低くなった場合は、フォーカスのある絵文字を一覧の中だけで見える位置へ送る。
+    // scrollIntoView はページも動かすため使わない
+    function keepFocused() {
+      const height = scroll.clientHeight;
+      const previous = listHeight;
+      listHeight = height;
+      const cell = document.activeElement;
+      if (height >= previous || !height || !scroll.contains(cell) || !cell.matches('.emoji')) return;
+      const list = scroll.getBoundingClientRect();
+      const rect = cell.getBoundingClientRect();
+      // 下端のぼかしの幅。viewer.css の .picker-scroll[data-more] と値をそろえる
+      const fade = Math.min(2.5 * remSize(), height * .3);
+      // 利用者が一覧をスクロールして、縮む前から見えていなかった場合は戻さない
+      if (rect.bottom <= list.top || rect.top >= list.top + previous) return;
+      scroll.scrollTop += Math.min(rect.top - list.top, Math.max(0, rect.bottom - list.bottom + fade));
+    }
+
     function open() {
       panel.hidden = false;
       opener.setAttribute('aria-expanded', 'true');
@@ -136,7 +151,6 @@
       panel.hidden = true;
       // 流し込みの指定が残ると、閉じた後もボタンが下端に固定されない
       area.removeAttribute('data-inline');
-      inlineSize = '';
       opener.setAttribute('aria-expanded', 'false');
       updateOpener();
       if (returnFocus) opener.focus({ preventScroll: true });
@@ -206,15 +220,23 @@
     });
 
     scroll.addEventListener('scroll', showMore);
-    new ResizeObserver(showMore).observe(scroll);
-    const follow = () => {
-      if (panel.hidden || !place() || !area.hasAttribute('data-inline')) return;
+    new ResizeObserver(() => {
+      keepFocused();
+      showMore();
+    }).observe(scroll);
+    // 状態の文の表示やスクロールでは配置を変えず、重ねる場合の高さだけを合わせる
+    const follow = () => { if (!panel.hidden) fit(); };
+    window.addEventListener('scroll', follow, { passive: true });
+    window.addEventListener('resize', () => {
+      if (panel.hidden || viewportSize() === placedSize) {
+        follow();
+        return;
+      }
+      if (!place() || !area.hasAttribute('data-inline')) return;
       // 開いている間に流し込みへ切り替わった場合も、パネルとフォーカスのある要素を画面に入れる
       reveal();
       if (panel.contains(document.activeElement)) document.activeElement.scrollIntoView({ block: 'nearest' });
-    };
-    window.addEventListener('resize', follow);
-    window.addEventListener('scroll', follow, { passive: true });
+    });
 
     return {
       render(screen) {

@@ -279,6 +279,26 @@ async function createBroadcaster(port) {
       assert.equal(await isOpen(), false, label);
       assert.equal(await focused(), 'ほかの絵文字を選ぶ', label);
     }
+    // 再接続の文が遅れて出て一覧が低くなっても、配置とページの位置は変えず、フォーカス中の絵文字は見える（issue #7）
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await page.setViewportSize({ width: 320, height: 530 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await opener.click();
+    const placement = () => page.evaluate(() => ({
+      position: getComputedStyle(document.getElementById('picker')).position,
+      scrollY: window.scrollY,
+      panel: document.getElementById('picker').getBoundingClientRect().toJSON(),
+    }));
+    const opened = await placement();
+    assert.equal(opened.position, 'absolute');
+    await page.context().setOffline(true);
+    await until(async () => await page.locator('#picker-status').isVisible());
+    await until(async () => await emojiVisible() >= 44, '320x530: 再接続中の絵文字');
+    assert.deepEqual(await placement(), opened);
+    await page.context().setOffline(false);
+    await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+    assert.deepEqual(await placement(), opened);
+    await page.keyboard.press('Escape');
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
     await page.setViewportSize(PHONE);
     await opener.click();
