@@ -87,11 +87,11 @@ function renderList() {
   const isNew = comment => Number.isFinite(comment.receivedAt) && now - comment.receivedAt < 10000;
   const expires = current.comments.filter(isNew).map(c => c.receivedAt + 10000);
   if (expires.length) newCommentTimer = setTimeout(renderList, Math.max(1, Math.min(...expires) - now));
-  const retainedIds = new Set(current.comments.map(c => c.id));
-  for (const id of animatedComments) if (!retainedIds.has(id)) animatedComments.delete(id);
+  const retained = new Set(current.comments.map(c => c.key));
+  for (const key of animatedComments) if (!retained.has(key)) animatedComments.delete(key);
   const query = $('search').value.trim().toLocaleLowerCase();
   const shown = current.comments.filter(c => `${c.author} ${c.text}`.toLocaleLowerCase().includes(query));
-  const signature = JSON.stringify([shown.map(c => [c, isNew(c)]), current.selected?.id]);
+  const signature = JSON.stringify([shown.map(c => [c, isNew(c)]), current.selected?.key]);
   if (signature === listSignature) return;
   listSignature = signature;
   const oldScroll = $('comments').scrollTop;
@@ -104,12 +104,12 @@ function renderList() {
     item.type = 'button';
     item.className = 'comment-item';
     item.classList.toggle('is-new', isNew(comment));
-    if (isNew(comment) && !animatedComments.has(comment.id)) {
+    if (isNew(comment) && !animatedComments.has(comment.key)) {
       item.classList.add('is-arriving');
-      animatedComments.add(comment.id);
+      animatedComments.add(comment.key);
     }
-    item.dataset.commentId = comment.id;
-    item.setAttribute('aria-pressed', String(current.selected?.id === comment.id));
+    item.dataset.commentId = comment.key;
+    item.setAttribute('aria-pressed', String(current.selected?.key === comment.key));
     item.disabled = Boolean(comment.blocked);
     const meta = document.createElement('span');
     meta.className = 'comment-meta';
@@ -130,12 +130,12 @@ function renderList() {
     const text = document.createElement('span');
     text.className = 'comment-body';
     text.textContent = comment.text;
-    item.title = comment.blocked ? '配信には出しません' : current.selected?.id === comment.id ? 'もう一度クリックして消す' : 'クリックして今すぐ表示';
+    item.title = comment.blocked ? '配信には出しません' : current.selected?.key === comment.key ? 'もう一度クリックして消す' : 'クリックして今すぐ表示';
     const avatar = document.createElement('span');
     avatar.className = 'avatar';
     window.commentAvatar.render(avatar, comment);
     item.append(avatar, meta, text);
-    item.addEventListener('click', () => perform(() => api.select(comment.id)));
+    item.addEventListener('click', () => perform(() => api.select(comment.key)));
     const row = document.createElement('div');
     row.className = 'comment-row';
     row.classList.toggle('is-blocked', Boolean(comment.blocked));
@@ -143,16 +143,16 @@ function renderList() {
     moderation.className = 'comment-moderation';
     const status = document.createElement('span');
     status.className = 'queue-status';
-    status.dataset.queueStatus = comment.id;
+    status.dataset.queueStatus = comment.key;
     const label = document.createElement('label');
     label.className = 'switch-label';
     const allowed = document.createElement('input');
     allowed.type = 'checkbox';
-    allowed.dataset.moderationId = comment.id;
+    allowed.dataset.moderationId = comment.key;
     allowed.setAttribute('role', 'switch');
     allowed.setAttribute('aria-label', `${comment.author}のコメントを配信に出す`);
     allowed.checked = !comment.blocked;
-    allowed.addEventListener('change', () => perform(() => api.setBlocked(comment.id, !allowed.checked)));
+    allowed.addEventListener('change', () => perform(() => api.setBlocked(comment.key, !allowed.checked)));
     label.append(allowed, '配信に出す');
     moderation.append(status, label);
     row.append(item, moderation);
@@ -169,9 +169,9 @@ function renderList() {
 
 function updateCountdowns() {
   if (!current) return;
-  const byId = new Map(current.comments.map(c => [c.id, c]));
+  const byKey = new Map(current.comments.map(c => [c.key, c]));
   for (const element of $('comments').querySelectorAll('[data-queue-status]')) {
-    const comment = byId.get(element.dataset.queueStatus);
+    const comment = byKey.get(element.dataset.queueStatus);
     if (!comment) continue;
     const seconds = Math.max(0, Math.ceil((comment.readyAt - Date.now()) / 1000));
     element.textContent = comment.displayStatus === 'pending'
@@ -292,7 +292,7 @@ async function prefillVideo() {
   if (current) renderVideoForm(current.relay);
 }
 
-function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin }) {
+function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin, chatSupported }) {
   const busy = ['connecting', 'reconnecting', 'connected'].includes(phase);
   // 入力中の URL は上書きせず、保存された値が変わったときだけ反映する
   if (url !== shownRelayUrl) {
@@ -309,6 +309,7 @@ function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCrea
   $('relay-connect').disabled = busy || relayForm.operating;
   // 保存したキーの読み出し中や保存中も、取り消せるようにする
   $('relay-disconnect').disabled = !(busy || relayForm.operating);
+  $('relay-disconnect-help').hidden = !(phase === 'connected' && chatSupported);
   $('relay-message').textContent = error || message;
   $('relay-message').classList.toggle('error', Boolean(error) || phase === 'error');
   // 同じ文を書き直すと読み上げが繰り返されるため、変わった時だけ入れる
@@ -341,7 +342,7 @@ function render(state) {
   }
   $('count').textContent = state.comments.length;
   layoutEditor.setLayout(draftLayout || state.commentLayout);
-  previewTransition.update(previewComment(), { blockedComments: state.comments.filter(c => c.blocked), removedKeys: state.removedKeys }, state.entranceEffect);
+  previewTransition.update(previewComment(), { blockedComments: state.comments.filter(c => c.blocked), clearedKeys: state.clearedKeys }, state.entranceEffect);
   applyPreviewLayout();
   $('edit-layout').setAttribute('aria-pressed', String(layoutDemo));
   $('edit-layout').textContent = layoutDemo ? '調整用サンプルを閉じる' : '位置・幅を調整';

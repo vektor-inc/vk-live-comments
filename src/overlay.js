@@ -14,12 +14,12 @@ const transition = window.commentTransition.create({ element: document.getElemen
   document.getElementById('message').textContent = selected?.text || '';
   if (selected) fitText();
 } });
-window.liveComments.onOverlay(({ selected, fontSize, blockedComments, removedKeys, entranceEffect, chatStream, commentLayout, accentColor, reactions: lane }) => {
+window.liveComments.onOverlay(({ selected, fontSize, blockedComments, clearedKeys, entranceEffect, chatStream, commentLayout, accentColor, reactions: lane }) => {
   reactions.update(lane);
   window.colorTheme.apply(accentColor);
   desiredSize = fontSize;
   currentLayout = commentLayout || window.commentLayoutView.defaults;
   fitText();
-  transition.update(selected, { blockedComments, removedKeys }, entranceEffect);
+  transition.update(selected, { blockedComments, clearedKeys }, entranceEffect);
   streamView.update(chatStream);
 });

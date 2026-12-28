@@ -89,6 +89,7 @@
           <label for="relay-key">配信者用の接続キー <span id="relay-key-status" class="muted">未保存</span></label><input type="password" id="relay-key" required autocomplete="off" spellcheck="false">
           <p class="help">接続キーは視聴者に知らせないでください。接続に成功すると保存し、次回からは入力せずに接続できます。</p>
           <div class="connection-actions"><button type="submit" id="relay-connect" class="primary">中継サーバーに接続</button><button type="button" id="relay-disconnect" class="secondary" disabled>切断</button></div>
+          <p class="help" id="relay-disconnect-help" hidden>切断すると、中継サーバー経由のコメントは一覧と配信画面から外れます。</p>
         </form>
         <p class="connection-message" id="relay-message" role="status"></p>
         <p class="connection-message error save-error" id="relay-save-error" role="status"></p>

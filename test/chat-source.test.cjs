@@ -30,6 +30,8 @@ function createList() {
   return { playback, list: new CommentList({ playback, now: () => now }) };
 }
 const ids = list => list.comments.map(c => c.id.slice('youtube:'.length));
+// コメントを区別する値（動画とコメント ID の組）
+const key = (id, videoId = VIDEO) => `${videoId}\nyoutube:${id}`;
 
 test('削除されたコメントは、一覧・表示中・自動表示の待ち行列・ストリームから消え、再び追加できない', () => {
   const { playback, list } = createList();
@@ -41,16 +43,17 @@ test('削除されたコメントは、一覧・表示中・自動表示の待�
   list.remove({ videoId: VIDEO, ids: ['a', 'b'] });
   assert.deepEqual(ids(list), ['c']);
   assert.equal(playback.selected.id, 'youtube:c');
-  assert.equal(playback.comments.has('youtube:b'), false);
+  assert.equal(playback.comments.has(key('b')), false);
   assert.deepEqual(stream(), ['youtube:c']);
-  assert.deepEqual(list.removedKeys, [`${VIDEO}\nyoutube:a`, `${VIDEO}\nyoutube:b`]);
+  assert.deepEqual(list.takeCleared(), [key('a'), key('b')]);
+  assert.deepEqual(list.takeCleared(), []);
   list.add(comment('a'));
   list.add(comment('b'));
   assert.deepEqual(ids(list), ['c']);
 
   // 手動で固定表示中のコメントも消える
   playback.setEnabled(false);
-  playback.select('youtube:c');
+  playback.select(key('c'));
   list.remove({ videoId: VIDEO, ids: ['c'] });
   assert.equal(playback.selected, null);
   assert.deepEqual(ids(list), []);
@@ -128,14 +131,14 @@ test('件数の上限で一覧から外れた固定表示のコメントも、�
     const { playback, list } = createList();
     playback.setEnabled(false);
     list.add(comment('old', { key: 'bad' }));
-    playback.select('youtube:old');
+    playback.select(key('old'));
     for (let i = 0; i < 500; i++) list.add(comment(`n${i}`, { seconds: 10 }));
     assert.equal(list.comments.some(c => c.id === 'youtube:old'), false);
     assert.equal(playback.selected.id, 'youtube:old');
 
     list.remove({ videoId: VIDEO, ...change });
     assert.equal(playback.selected, null);
-    assert.ok(list.removedKeys.includes(`${VIDEO}\nyoutube:old`));
+    assert.ok(list.takeCleared().includes(key('old')));
     // 削除の記録が後から増えても、再び出さない
     list.add(comment('old', { key: 'bad' }));
     assert.equal(list.comments.some(c => c.id === 'youtube:old'), false);
@@ -150,7 +153,7 @@ test('確かめられなくなったコメントは一覧と表示から外し�
   list.apply({ scope: 'room', videoIds: [VIDEO] });
   assert.deepEqual(ids(list), ['direct']);
   assert.notEqual(playback.selected?.id, 'youtube:relay');
-  assert.deepEqual(list.removedKeys, []);
+  assert.deepEqual(list.takeCleared(), [key('relay')]);
   list.add(comment('relay'));
   assert.deepEqual(ids(list).sort(), ['direct', 'relay']);
 });
@@ -160,6 +163,7 @@ test('別の動画に同じ ID のコメントがあっても、画面の削除�
   const { list } = createList();
   list.add(comment('same', { videoId: OTHER }));
   list.remove({ videoId: VIDEO, ids: ['same'] });
+  const clearedKeys = [key('same')];
 
   // 一覧・プレビュー・配信画面で使う消え方の判定
   const window = { matchMedia: () => ({ matches: true }) };
@@ -167,7 +171,7 @@ test('別の動画に同じ ID のコメントがあっても、画面の削除�
   let shown;
   const transition = window.commentTransition.create({ element: {}, onContent: c => { shown = c?.videoId ?? null; } });
   const show = (videoId, blockedComments = []) => {
-    transition.update({ id: 'youtube:same', videoId }, { blockedComments, removedKeys: list.removedKeys });
+    transition.update({ id: 'youtube:same', videoId }, { blockedComments, clearedKeys });
     return shown;
   };
   assert.equal(show(OTHER), OTHER);
@@ -212,7 +216,7 @@ test('動画 ID が無効な削除の通知は、アプリへ渡さない', () =
   for (const videoId of [undefined, '', 'short']) t.socket.deliver({ type: 'chatRemove', videoId, ids: ['a'], authors: [], all: true });
   assert.deepEqual(t.removed, []);
   t.socket.deliver({ type: 'chatRemove', scope: 'room' });
-  assert.deepEqual(t.removed, [{ scope: 'room', videoIds: [] }]);
+  assert.deepEqual(t.removed, [{ scope: 'room', videoIds: [VIDEO] }]);
 });
 
 test('直接取得と中継で同じ ID になり、二重に出ない', async () => {
@@ -460,4 +464,219 @@ test('接続の準備中に中継がチャットを配り始めたら、直接�
   release('options');
   assert.equal((await pending).ok, false);
   assert.deepEqual(t.state.calls, ['disconnect']);
+});
+
+const OTHER_VIDEO = 'zyxwvutsrqp';
+const relayItem = id => ({ id, name: id, text: id, by: `by-${id}`, at: AT });
+
+// 中継の接続と一覧をつないだもの。shown は、配信の表示に出たコメントの記録
+function createMacLike({ delaySeconds = 0 } = {}) {
+  let now = AT;
+  const shown = [];
+  const cleared = [];
+  const playback = new CommentPlayback({
+    onChange() { if (playback.selected) shown.push(playback.selected.key); },
+    now: () => now, schedule: () => 1, cancel() {}, delaySeconds,
+  });
+  const list = new CommentList({ playback, now: () => now });
+  const t = createRelay({
+    onChat: comments => comments.forEach(c => list.add(c)),
+    onChatRemove: change => { const removed = list.apply(change); cleared.push(...list.takeCleared()); return removed; },
+  });
+  const connect = socket => {
+    socket.deliver({ type: 'authenticated', chat: true });
+    enterRoom(socket);
+  };
+  connect(t.socket);
+  const find = (id, videoId = VIDEO) => list.comments.find(c => c.key === key(id, videoId));
+  return { ...t, list, playback, shown, cleared, find, connect };
+}
+
+const closeWith = (socket, code) => socket.dispatchEvent(Object.assign(new Event('close'), { code }));
+const reconnect = t => {
+  t.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+  t.connect(t.sockets.at(-1));
+  return t.sockets.at(-1);
+};
+
+// 外す理由。restores は、届き直したコメントを出すか
+const REASONS = {
+  個別の削除: { restores: false, run: t => t.socket.deliver({ type: 'chatRemove', videoId: VIDEO, ids: ['off', 'done', 'pin'], authors: [] }) },
+  追放: { restores: false, run: t => t.socket.deliver({ type: 'chatRemove', videoId: VIDEO, ids: [], authors: ['off', 'done', 'pin'].map(id => ({ by: `by-${id}`, before: AT + 1000 })) }) },
+  all: { restores: true, run: t => t.socket.deliver({ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true }) },
+  'scope: room': { restores: true, run: t => t.socket.deliver({ type: 'chatRemove', scope: 'room' }) },
+  切断: { restores: true, run: t => t.client.disconnect() },
+  打ち切り: { restores: true, run: t => { closeWith(t.socket, 1006); t.client.giveUp(); } },
+};
+
+for (const [reason, { restores, run }] of Object.entries(REASONS)) {
+  test(`外す理由ごとの扱い: ${reason}`, () => {
+    const t = createMacLike();
+    t.playback.setEnabled(false);
+    const items = ['off', 'done', 'pin'].map(relayItem);
+    t.socket.deliver({ type: 'chat', videoId: VIDEO, items });
+    const other = { ...comment('off', { videoId: OTHER_VIDEO, key: 'by-off' }) };
+    t.list.add(other);
+    t.playback.setBlocked(key('off'), true);
+    t.playback.select(key('done'));
+    t.playback.select(key('pin'));
+    t.shown.length = 0;
+
+    run(t);
+    // すぐに一覧と表示から外し、画面にも消すコメントを知らせる
+    assert.deepEqual(ids(t.list), ['off']);
+    assert.equal(t.list.comments[0], other);
+    assert.equal(t.playback.selected, null);
+    assert.deepEqual([...t.cleared].sort(), [key('done'), key('off'), key('pin')]);
+    // 別の動画のコメントは変えない
+    assert.deepEqual([other.blocked, other.displayStatus], [false, 'manual']);
+
+    // 同じコメントが届き直す。待ち時間は 0 秒で、自動表示はオン
+    t.playback.setEnabled(true);
+    t.shown.length = 0;
+    const socket = reconnect(t);
+    socket.deliver({ type: 'chat', videoId: VIDEO, items });
+    assert.deepEqual(ids(t.list).sort(), restores ? ['done', 'off', 'off', 'pin'] : ['off']);
+    assert.equal(t.shown.includes(key('off')), false);
+    assert.equal(t.shown.includes(key('done')), false);
+    assert.equal(t.shown.includes(key('pin')), false);
+    if (!restores) return;
+    assert.deepEqual([t.find('off').blocked, t.find('off').displayStatus], [true, 'blocked']);
+    assert.deepEqual([t.find('done').hasBeenDisplayed, t.find('done').displayStatus], [true, 'displayed']);
+    // 固定表示は、自動では戻さない
+    assert.deepEqual([t.find('pin').displayStatus, t.playback.selected], ['displayed', null]);
+  });
+}
+
+test('直接の取得で同じコメントが届いても、配信者の指定を引き継ぐ', async () => {
+  const t = createMacLike();
+  t.playback.setEnabled(false);
+  t.socket.deliver({ type: 'chat', videoId: VIDEO, items: [relayItem('one')] });
+  t.playback.setBlocked(key('one'), true);
+  t.client.disconnect();
+  t.playback.setEnabled(true);
+  const chat = new YouTubeChat({
+    onComment: c => t.list.add(c), onStatus() {}, schedule: () => 1, cancel() {},
+    fetchImpl: async url => ({ ok: true, json: async () => url.pathname.endsWith('/videos')
+      ? { items: [{ liveStreamingDetails: { activeLiveChatId: 'chat' } }] }
+      : { items: [{ id: 'one', snippet: { type: 'textMessageEvent', hasDisplayContent: true, displayMessage: 'one', publishedAt: '2026-01-01T00:00:00Z', authorChannelId: 'UC-a' } }] } }),
+  });
+  await chat.connect({ url: VIDEO, key: 'test-key' });
+  chat.disconnect();
+  assert.deepEqual([t.find('one').blocked, t.playback.selected], [true, null]);
+});
+
+test('覚えておく指定が上限を超える場合は、配信に出さない指定を残して、古いものから忘れる', () => {
+  const { playback, list } = createList();
+  playback.setEnabled(false);
+  list.add(comment('off'));
+  playback.setBlocked(key('off'), true);
+  list.apply({ videoId: VIDEO, all: true });
+  for (let round = 0; round < 5; round += 1) {
+    for (let i = 0; i < 500; i += 1) {
+      list.add(comment(`r${round}-${i}`, { seconds: 1 }));
+      playback.select(key(`r${round}-${i}`));
+    }
+    list.apply({ videoId: VIDEO, all: true });
+  }
+  assert.equal(list.kept.size, 2000);
+  assert.equal(list.kept.get(key('off')).blocked, true);
+  assert.equal(list.kept.has(key('r0-0')), false);
+  assert.equal(list.kept.has(key('r4-499')), true);
+});
+
+test('コメントは動画と ID の組で区別し、別の動画の固定表示と待ち行列は変えない', () => {
+  const { playback, list } = createList();
+  playback.setEnabled(false);
+  list.add(comment('same', { videoId: OTHER_VIDEO }));
+  list.add(comment('same'));
+  assert.equal(list.comments.length, 2);
+  playback.select(key('same', OTHER_VIDEO));
+  list.apply({ videoId: VIDEO, all: true });
+  assert.equal(playback.selected.videoId, OTHER_VIDEO);
+  assert.equal(playback.comments.has(key('same', OTHER_VIDEO)), true);
+  assert.equal(playback.comments.has(key('same')), false);
+});
+
+test('割り当てた動画は、コメントが1件も届いていなくても、外す対象にする', async () => {
+  const lost = videoId => [{ scope: 'room', videoIds: videoId }];
+  const joined = createRelay();
+  joined.socket.deliver({ type: 'authenticated', chat: true });
+  enterRoom(joined.socket);
+  joined.client.disconnect();
+  assert.deepEqual(joined.removed, lost([VIDEO]));
+
+  const switched = createRelay();
+  switched.socket.deliver({ type: 'authenticated', chat: true });
+  enterRoom(switched.socket);
+  const applied = switched.client.setVideo(OTHER_VIDEO);
+  switched.socket.deliver({ type: 'video', videoId: OTHER_VIDEO });
+  assert.equal(await applied, true);
+  switched.client.disconnect();
+  assert.deepEqual(switched.removed, lost([VIDEO, OTHER_VIDEO]));
+});
+
+test('コメントを外した場合だけ、状態の文で伝える', () => {
+  const NOTE = '受け取ったコメントは、一覧と配信画面から外しました。';
+  const send = t => t.socket.deliver({ type: 'chat', videoId: VIDEO, items: [relayItem('one')] });
+  const cases = {
+    切断: [t => t.client.disconnect(),
+      '切断しました。30分以内に接続し直すと、同じ公開 URL を使えます。',
+      '切断しました。中継サーバー経由のコメントは、一覧と配信画面から外しました。30分以内に接続し直すと、同じ公開 URL を使えて、直近のコメントも戻ります。'],
+    打ち切り: [t => { closeWith(t.socket, 1006); t.client.giveUp(); },
+      '中継サーバーに接続できませんでした。通信状況と URL を確認して、再接続してください。',
+      '中継サーバーに接続できないため、受け取ったコメントを一覧と配信画面から外しました。通信状況と URL を確認して、再接続してください。'],
+  };
+  for (const [name, [run, plain, removed]] of Object.entries(cases)) {
+    for (const received of [false, true]) {
+      const t = createMacLike();
+      if (received) send(t);
+      run(t);
+      assert.equal(t.client.status.message, received ? removed : plain, `${name} ${received}`);
+    }
+  }
+  for (const received of [false, true]) {
+    // 別の接続に置き換えられた場合
+    const fatal = createMacLike();
+    if (received) send(fatal);
+    closeWith(fatal.socket, 4409);
+    assert.equal(fatal.client.status.message.endsWith(NOTE), received, fatal.client.status.message);
+
+    // 前の部屋へ戻れなかった場合
+    const gone = createMacLike();
+    if (received) send(gone);
+    closeWith(gone.socket, 1006);
+    gone.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+    const back = gone.sockets.at(-1);
+    back.deliver({ type: 'authenticated', chat: true });
+    back.deliver({ type: 'error', code: 'room_not_found' });
+    assert.equal(gone.client.status.message.endsWith(NOTE), received, gone.client.status.message);
+
+    // 別の接続先の部屋へ移る場合
+    const moved = createMacLike();
+    if (received) send(moved);
+    moved.client.connect({ endpoint: 'wss://other.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+    const next = moved.sockets.at(-1);
+    next.deliver({ type: 'authenticated', chat: true });
+    const roomId = 'z'.repeat(22);
+    next.deliver({ type: 'room', roomId, viewerUrl: `https://other.example.test/r/${roomId}`, reactionsEnabled: true });
+    assert.equal(moved.client.status.message, `中継サーバー 接続中${received ? NOTE : ''}`);
+  }
+});
+
+test('外したコメントは、フェード中でもすぐに消し、届き直せば出す', () => {
+  let animating = 0;
+  const window = { matchMedia: () => ({ matches: false }) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/comment-transition.js'), 'utf8'), { window });
+  let shown;
+  const element = { animate: () => { animating += 1; return { cancel() {} }; } };
+  const transition = window.commentTransition.create({ element, onContent: c => { shown = c?.id ?? null; } });
+  const one = { id: 'youtube:one', videoId: VIDEO };
+  transition.update(one);
+  transition.update(null);
+  assert.deepEqual([shown, animating], ['youtube:one', 1]);
+  transition.update(null, { clearedKeys: [key('one')] });
+  assert.equal(shown, null);
+  transition.update(one);
+  assert.equal(shown, 'youtube:one');
 });

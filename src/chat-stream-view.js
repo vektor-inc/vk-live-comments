@@ -24,11 +24,11 @@ window.chatStreamView = {
         const existing = new Map([...element.children].map(node => [node.dataset.id, node]));
         const fragment = document.createDocumentFragment();
         for (const comment of settings.comments) {
-          let card = existing.get(comment.id);
+          let card = existing.get(comment.key);
           if (!card) {
             card = document.createElement('article');
             card.className = 'stream-card';
-            card.dataset.id = comment.id;
+            card.dataset.id = comment.key;
             const avatar = document.createElement('span');
             avatar.className = 'avatar stream-avatar';
             const name = document.createElement('p');

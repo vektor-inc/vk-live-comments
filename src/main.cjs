@@ -60,14 +60,16 @@ function showReactions(counts) {
   overlay.webContents.send('reactions', counts);
 }
 
-function state() {
-  return { outputMode, comments: commentList.comments, removedKeys: commentList.removedKeys, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error, saveError: relayConnection.saveError }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+// clearedKeys は、今回の表示の更新で一覧から外したコメント
+function state(clearedKeys = []) {
+  return { outputMode, comments: commentList.comments, clearedKeys, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error, saveError: relayConnection.saveError }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {
   if (quitting) return;
-  if (manager && !manager.isDestroyed()) manager.webContents.send('state', state());
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedComments: commentList.comments.filter(c => c.blocked), removedKeys: commentList.removedKeys, entranceEffect, chatStream: streamState(), commentLayout, accentColor, reactions: reactionLane() });
+  const clearedKeys = commentList.takeCleared();
+  if (manager && !manager.isDestroyed()) manager.webContents.send('state', state(clearedKeys));
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedComments: commentList.comments.filter(c => c.blocked), clearedKeys, entranceEffect, chatStream: streamState(), commentLayout, accentColor, reactions: reactionLane() });
   clearTimeout(streamTimer);
   if (streamSettings.enabled && !streamSuppressed) {
     const now = Date.now();
@@ -83,8 +85,9 @@ function addComment(comment) {
 
 // 一覧から消した時点で、画面にも知らせる
 function removeComments(change) {
-  commentList.apply(change);
+  const removed = commentList.apply(change);
   publish();
+  return removed;
 }
 
 // チャットに対応した中継サーバーへ接続している間は、YouTube から直接は取得しない
@@ -166,7 +169,7 @@ function handle(channel, action) {
   });
 }
 
-handle('get-state', state);
+handle('get-state', () => state());
 handle('output-mode', async mode => {
   try {
     await saveOutputMode(preferencesFile, mode);

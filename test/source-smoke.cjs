@@ -70,9 +70,31 @@ const SPEED = 20;
     await overlay.waitForFunction(() => document.getElementById('message').textContent !== 'ひとつ目', null, { timeout: 3000 });
     await page.waitForFunction(() => document.getElementById('preview-message')?.textContent !== 'ひとつ目', null, { timeout: 3000 });
 
+    // 切断で起きることは、接続している間だけボタンの下に出す
+    await text('#relay-disconnect-help', '切断すると、中継サーバー経由のコメントは一覧と配信画面から外れます。');
+    assert.equal(await page.locator('#relay-disconnect-help').isVisible(), true);
+    const viewerSection = async name => {
+      await page.locator('#relay-disconnect').scrollIntoViewIfNeeded();
+      for (const theme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator('.viewer-section').screenshot({ path: path.join(output, `manager-disconnect-${name}-${theme}.png`) });
+      }
+      const size = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+      await page.setViewportSize({ width: 400, height: 800 });
+      await page.locator('.viewer-section').screenshot({ path: path.join(output, `manager-disconnect-${name}-narrow.png`) });
+      await page.setViewportSize(size);
+    };
+    await viewerSection('before');
+
     // 中継を切断すると直接の接続を使えるが、自動では始めない
     await page.locator('#relay-disconnect').click();
     await text('#connection-status', '未接続');
+    await text('#relay-message', '切断しました。中継サーバー経由のコメントは、一覧と配信画面から外しました。30分以内に接続し直すと、同じ公開 URL を使えて、直近のコメントも戻ります。');
+    await count(0);
+    assert.equal(await page.locator('#relay-disconnect-help').isHidden(), true);
+    // 配信画面は、フェードを待たずに消す
+    assert.equal(await overlay.locator('#card').isHidden(), true);
+    await viewerSection('after');
     assert.equal(await page.locator('#source-lock').isHidden(), true);
     assert.equal(await page.locator('#connect').isDisabled(), false);
     // 利用枠を超えた場合と、中継サーバーに API キーが無い場合の案内
