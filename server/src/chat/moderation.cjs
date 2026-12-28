@@ -7,7 +7,7 @@ const MAX_AUTHORS = 200;
 const size = (value) => Buffer.byteLength(JSON.stringify(value));
 
 /**
- * @return {Object} add / collapse / next / changes / clear / empty。
+ * @return {Object} add / next / changes / clear / empty / all。
  */
 function createModeration() {
   // 1つの動画の { videoId, all, ids, authors }。all は、個別の記録を持ちきれなかった状態。
@@ -23,6 +23,9 @@ function createModeration() {
 
   return {
     get empty() { return video === null; },
+
+    // 個別の記録を持ちきれず、動画の全部を消す指示になっているか
+    get all() { return video?.all === true; },
 
     /**
      * @param {Object} change
@@ -40,22 +43,6 @@ function createModeration() {
         if (video.ids.size <= MAX_IDS && video.authors.size <= MAX_AUTHORS) return;
       }
       toAll();
-    },
-
-    /**
-     * 残りが1通に収まらない場合は、動画の全部を消す指示にする。
-     *
-     * @param {number} limit 1通の大きさの上限。
-     * @return {boolean} 残りが、動画の全部を消す指示なら true。
-     */
-    collapse(limit) {
-      if (!video) return false;
-      if (video.all) return true;
-      const { videoId, ids, authors } = this.changes()[0];
-      const empty = size({ type: 'chatRemove', videoId, ids: [], authors: [] });
-      if ([...ids, ...authors].reduce((sum, value) => sum + size(value) + 1, empty) <= limit) return false;
-      toAll();
-      return true;
     },
 
     // 持っている内容を、add() に渡せる形で返す

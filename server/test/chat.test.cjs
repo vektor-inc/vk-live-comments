@@ -459,6 +459,13 @@ function createMac() {
   connect();
   return {
     add: (comment) => list.add(comment),
+    pin(videoId, id) {
+      const key = commentKey({ videoId, id: `youtube:${id}` });
+      // 自動で表示中のコメントは、一度消してから選び直す
+      if (playback.selected?.key === key) playback.select(key);
+      playback.select(key);
+    },
+    pinned: () => (playback.settings.manualHold ? playback.selected.id.slice('youtube:'.length) : null),
     ids: () => list.comments.map((c) => c.id.slice('youtube:'.length)).sort(),
     receive,
     connect,
@@ -629,8 +636,13 @@ test('復帰と再切断を繰り返しても、引き継ぐ削除と追放は�
   for (let i = 0; i < 4; i += 1) {
     client = await rejoin(context, client);
     await context.advance(3 * SECOND);
-    // 301件の削除は1通に収まらないため、戻るたびに全部を消す指示の1通になる
-    assert.deepEqual(take(client).filter((m) => m.type === 'chatRemove'), [{ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true }]);
+    // 1通に収まらない分は、続きの印を付けて分ける
+    const removals = take(client).filter((m) => m.type === 'chatRemove');
+    assert.ok(removals.length > 1);
+    assert.deepEqual(removals.map((m) => m.more === true), removals.map((_, index) => index < removals.length - 1));
+    assert.equal(removals.some((m) => m.all), false);
+    assert.equal(removedIds(removals, VIDEO).length, 301);
+    assert.equal(removals.flatMap((m) => m.authors).length, 1);
   }
 });
 
@@ -672,6 +684,33 @@ test('保持できる量を超える動画は、取得元を問わず、その�
   context.mac.receive(received);
   // 一度すべて消え、今の動画の直近の一覧が届き直す。別の動画のコメントは残る
   assert.deepEqual(context.mac.ids(), ['elsewhere', 'keep']);
+});
+
+test('記録の上限まで削除がある配信でも、接続を保って分けて受け取り、固定表示を残す。終了の知らせはその後に届く', async (t) => {
+  const context = await moderated(t);
+  for (let page = 0; page < 4; page += 1) {
+    const count = page < 3 ? 500 : 199;
+    context.youtube.pages.push({ items: fillers(count).map((item, i) => deleted(`${page}-${i}-${'y'.repeat(60)}`)) });
+    await context.advance(10 * SECOND);
+  }
+  context.mac.receive(take(context.broadcaster));
+  context.mac.pin(VIDEO, 'keep');
+  context.mac.connect();
+  const client = await rejoin(context, context.broadcaster);
+  await context.advance(5 * SECOND);
+  const rejoined = take(client);
+  context.mac.receive(rejoined);
+  assert.equal(rejoined.some((m) => m.all), false);
+  assert.equal(removedIds(rejoined, VIDEO).length, 2000);
+  assert.deepEqual([context.mac.ids(), context.mac.pinned()], [['keep'], 'keep']);
+
+  client.send({ type: 'endRoom' });
+  await client.sync();
+  client.send({ type: 'createRoom' });
+  await client.sync();
+  const ended = take(client);
+  assert.ok(ended.findIndex((m) => m.type === 'roomClosed') >= 0);
+  assert.equal(ended.some((m) => m.all), false);
 });
 
 test('ルームを終える時は、未送信の削除と追放を、視聴者にも終了の知らせより先に送る', async (t) => {

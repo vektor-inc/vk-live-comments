@@ -8,8 +8,12 @@ const WINDOW_BYTES = 16 * 1024;
 const WINDOW_MS = 250;
 // 送りきれないときに残すコメントの数（直近の一覧の残りと追加分の合計）。古いものから捨てる
 const MAX_QUEUED_ITEMS = 300;
-// ルームの終了時に、削除と追放をまとめて送る量の上限。超える場合は、その動画のコメント全部を消してもらう
+// ルームの終了時に、視聴者へ削除と追放をまとめて送る量の上限。超える場合は、その動画のコメント全部を消してもらう
 const MAX_CLOSING_BYTES = 32 * 1024;
+// 配信者の送信待ちがこれを超える間は、続きを送らない
+const MAX_WAITING_BYTES = 32 * 1024;
+// 続きがある印の、大きさ
+const MORE_BYTES = Buffer.byteLength(',"more":true');
 
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
 
@@ -50,7 +54,7 @@ const isRemoved = (item, { ids = [], authors = [] }) => ids.includes(item.id)
 /**
  * @param {Object} socket 送り先。
  * @param {Object} clock  setTimeout / clearTimeout を持つ時計。
- * @return {Object} push / hold / offerHistory / sendHistory / close / stop。
+ * @return {Object} push / hold / offerHistory / sendHistory / close / finish / stop。
  */
 function createOutbox(socket, clock) {
   let reset = false;
@@ -61,35 +65,43 @@ function createOutbox(socket, clock) {
   let held = false;
   // 送っている途中の、直近の一覧の残り
   let history = null;
-  // 配信者に動画の全部を消してもらった後、送り直す途中の直近の一覧
-  let restoring = null;
+  // ルームを終える時に、残りを送り終えたら呼ぶ
+  let ending = null;
   let timer = null;
   // 今の期間に送った大きさ
   let spent = 0;
 
   const waiting = () => reset || !removals.empty || (!held && items.length > 0);
+  // 配信者へは量が多くても接続を打ち切らないよう、送信待ちが空くのを待つ
+  const congested = () => socket.isBroadcaster && socket.bufferedAmount > MAX_WAITING_BYTES;
+
+  // 削除と追放の次の1通。配信者はそろってから反映するため、続きがある場合は印を付ける
+  function nextRemoval() {
+    if (!socket.isBroadcaster) return removals.next(MAX_FRAME_BYTES);
+    const frame = removals.next(MAX_FRAME_BYTES - MORE_BYTES);
+    return frame && !removals.empty ? { ...frame, more: true } : frame;
+  }
 
   // 一覧を捨てる指示、削除と追放、追加の順に1通送る。送った大きさを返し、送れなければ null
   function sendNext() {
-    let frame = !reset && removals.next(MAX_FRAME_BYTES);
+    let frame = !reset && nextRemoval();
     if (!frame) {
       frame = { type: 'chat', videoId, ...(reset ? { reset: true } : {}), items: [] };
       reset = false;
       // 削除と追放が残る間は追加分を入れない。先に入れると、後に送る通知で消える
       if (!held && removals.empty) fill(frame, items);
-      if (!items.length && removals.empty) restoring = null;
     }
     return send(socket, frame) ? bytes(frame) : null;
   }
 
   // 1回の期間に送る量を限る。余りがあれば、次の期間を待たずに送る
   function flush() {
-    while (waiting() && spent < WINDOW_BYTES) {
+    while (waiting() && spent < WINDOW_BYTES && !congested()) {
       const sent = sendNext();
       if (sent === null) return;
       spent += sent;
     }
-    if (timer !== null || spent === 0) return;
+    if (timer !== null || (spent === 0 && !(waiting() && congested()))) return;
     timer = clock.setTimeout(() => {
       timer = null;
       spent = 0;
@@ -111,6 +123,21 @@ function createOutbox(socket, clock) {
     if (kept.length !== rest.length) history = historyFrames(videoId, kept);
   }
 
+  // ルームを終える時の残りを、1回の期間の量を限らずに送る。送信待ちが多い間は、空くのを待つ
+  function drain() {
+    timer = null;
+    while (!removals.empty) {
+      if (congested()) {
+        timer = clock.setTimeout(drain, WINDOW_MS);
+        return;
+      }
+      if (sendNext() === null) return;
+    }
+    const done = ending;
+    ending = null;
+    done();
+  }
+
   return {
     stop() {
       clock.clearTimeout(timer);
@@ -119,7 +146,7 @@ function createOutbox(socket, clock) {
       reset = false;
       held = false;
       history = null;
-      restoring = null;
+      ending = null;
       removals.clear();
       items = [];
     },
@@ -140,28 +167,23 @@ function createOutbox(socket, clock) {
         videoId = change.videoId;
         held = false;
         history = null;
-        restoring = null;
         reset = true;
         // 視聴者も配信者も前の動画のコメントを外すため、その削除と追放は送らない
         removals.clear();
       }
+      const wasAll = removals.all;
       removals.add(change);
       // 消すコメントは、送る前の分からも外す
       if (change.videoId === videoId && (change.ids?.length || change.authors?.length)) {
         items = items.filter((item) => !isRemoved(item, change));
         keepHistory((rest) => rest.filter((item) => !isRemoved(item, change)));
       }
-      // 配信者には、削除と追放を分けて送らない。1通に収まらない場合は、動画の全部を消してもらう
-      const all = socket.isBroadcaster && removals.collapse(MAX_FRAME_BYTES);
-      if (all) restoring = change.recent ?? [];
-      if (change.items?.length || (all && restoring.length)) {
+      // 配信者が持つ一覧は、全部を消す指示で空になるため、直近の一覧を未送信の追加分に重ねて送り直す
+      const resend = socket.isBroadcaster && !wasAll && removals.all ? change.recent ?? [] : [];
+      if (change.items?.length || resend.length) {
         videoId = change.videoId;
-        items = [...items, ...change.items ?? []];
-        // 全部を消してもらった後は、直近の一覧を、未送信の追加分に重ねて送り直す
-        if (all) {
-          const ids = new Set(restoring.map((item) => item.id));
-          items = [...items.filter((item) => !ids.has(item.id)), ...restoring];
-        }
+        const ids = new Set(resend.map((item) => item.id));
+        items = [...[...items, ...change.items ?? []].filter((item) => !ids.has(item.id)), ...resend];
         // 上限を超える分は、直近の一覧の残り、追加分の順に古いものから外す
         const waitingHistory = history?.reduce((sum, frame) => sum + frame.items.length, 0) ?? 0;
         let excess = waitingHistory + items.length - MAX_QUEUED_ITEMS;
@@ -214,11 +236,27 @@ function createOutbox(socket, clock) {
       return false;
     },
 
-    // ルームを終える前に、未送信の削除と追放を、間隔を空けずに送る。追加分は送らない。
-    // 送りきれない場合は send() が接続を打ち切るため、後に続く roomClosed も届かない
-    close() {
+    /**
+     * ルームを終える前に、未送信の削除と追放を、間隔を空けずに送る。追加分は送らない。
+     *
+     * 配信者には、送信待ちが空くのを待ちながらすべて送り、送り終えてから done を呼ぶ。
+     * 視聴者にはすぐに送る。送りきれない場合は send() が接続を打ち切るため、後に続く roomClosed も届かない。
+     *
+     * @param {Function} [done] 配信者へ送り終えた後の処理。
+     */
+    close(done) {
+      if (socket.isBroadcaster) {
+        clock.clearTimeout(timer);
+        reset = false;
+        held = false;
+        history = null;
+        items = [];
+        ending = done;
+        drain();
+        return;
+      }
       // 視聴者に前の動画の一覧が残っている場合は、先に捨ててもらう
-      if (reset && !socket.isBroadcaster) send(socket, { type: 'chat', videoId, reset: true, items: [] });
+      if (reset) send(socket, { type: 'chat', videoId, reset: true, items: [] });
       const changes = removals.changes();
       const frames = [];
       for (let frame = removals.next(MAX_FRAME_BYTES); frame; frame = removals.next(MAX_FRAME_BYTES)) frames.push(frame);
@@ -229,15 +267,20 @@ function createOutbox(socket, clock) {
         return;
       }
       for (const frame of frames) send(socket, frame);
-      // 配信者に全部を消してもらった場合は、直近の一覧を、新しいものから上限まで送り直す
-      let size = 0;
-      const rest = [];
-      for (const item of [...restoring ?? []].reverse()) {
-        size += bytes(item);
-        if (size > MAX_CLOSING_BYTES) break;
-        rest.unshift(item);
+    },
+
+    // close() の残りを送る途中で待てなくなった場合は、動画の全部を消してもらって終える
+    finish() {
+      if (!ending) return;
+      clock.clearTimeout(timer);
+      timer = null;
+      for (const { videoId: target } of removals.changes()) {
+        send(socket, { type: 'chatRemove', videoId: target, ids: [], authors: [], all: true });
       }
-      for (const frame of historyFrames(videoId, rest)) sendData(socket, frame.data);
+      removals.clear();
+      const done = ending;
+      ending = null;
+      done();
     },
   };
 }

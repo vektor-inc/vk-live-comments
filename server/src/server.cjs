@@ -53,7 +53,7 @@ const systemClock = {
 function createRelayServer(config, { clock = systemClock, logger = console, limits: overrides, fetchImpl } = {}) {
   const limits = { ...DEFAULT_LIMITS, ...overrides };
   const keyDigest = digest(config.broadcasterKey);
-  const rooms = createRoomStore({ clock, logger, onDestroy: (room) => chat.sync(room, true) });
+  const rooms = createRoomStore({ clock, logger, onDestroy: (room, afterRemovals) => chat.sync(room, true, afterRemovals) });
   const chat = createChatHub({
     apiKey: config.youtubeApiKey,
     clock,
@@ -145,6 +145,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       sendError(socket, 'already_in_room');
       return;
     }
+    chat.finishClosing(socket);
     const room = joining ? rooms.get(message.roomId) : rooms.create();
     if (!room) {
       sendError(socket, 'room_not_found');

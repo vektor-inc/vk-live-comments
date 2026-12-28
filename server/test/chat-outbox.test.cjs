@@ -1,7 +1,8 @@
 // 1接続あたりの送信待ち
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createOutbox, historyFrames } = require('../src/chat/chat-outbox.cjs');
+const { createChatHub } = require('../src/chat/chat-hub.cjs');
+const { MAX_FRAME_BYTES, createOutbox, historyFrames } = require('../src/chat/chat-outbox.cjs');
 const { createHistoryGate } = require('../src/chat/history-gate.cjs');
 const { send } = require('../src/send.cjs');
 const { createFakeClock } = require('./helpers.cjs');
@@ -130,8 +131,8 @@ test('ルームを終える時は、視聴者に残る前の動画の一覧を�
   ]);
 });
 
-test('ルームを終える時の通知を送りきれない場合は接続を打ち切り、後の roomClosed も送らない', () => {
-  const t = setup({ isBroadcaster: true });
+test('ルームを終える時の視聴者への通知を送りきれない場合は接続を打ち切り、後の roomClosed も送らない', () => {
+  const t = setup();
   t.box.push({ videoId: VIDEO, items: items(0, 100) });
   t.box.push({ videoId: VIDEO, ids: ['m1'], authors: [] });
   t.socket.bufferedAmount = 64 * 1024;
@@ -141,33 +142,120 @@ test('ルームを終える時の通知を送りきれない場合は接続を�
 });
 
 const manyIds = (count) => Array.from({ length: count }, (_, i) => `gone-${i}-${'x'.repeat(40)}`);
-const ALL = { type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true };
+const removalsOf = (frames) => frames.filter((frame) => frame.type === 'chatRemove');
+const idsOf = (frames) => removalsOf(frames).flatMap((frame) => frame.ids);
+// 分けた通知は、最後の1通だけに続きの印が無い
+const assertSplit = (frames) => {
+  const removals = removalsOf(frames);
+  assert.ok(removals.length > 1);
+  assert.deepEqual(removals.map((frame) => frame.more === true), removals.map((_, i) => i < removals.length - 1));
+  assert.equal(removals.some((frame) => frame.all), false);
+  for (const frame of removals) assert.ok(Buffer.byteLength(JSON.stringify(frame)) <= MAX_FRAME_BYTES);
+};
 
-test('配信者には、削除と追放が1通に収まらない場合は全部を消す1通にして、直近の一覧を送り直す', () => {
+// 送った分が送信待ちに積まれ、時間が過ぎると受け取られる接続
+function congested(t, drainMs = 250) {
+  const state = { peak: 0 };
+  const { send: record } = t.socket;
+  t.socket.send = (data) => {
+    record(data);
+    t.socket.bufferedAmount += Buffer.byteLength(data);
+    state.peak = Math.max(state.peak, t.socket.bufferedAmount);
+  };
+  state.advance = (times) => {
+    for (let i = 0; i < times; i += 1) {
+      t.socket.bufferedAmount = 0;
+      t.clock.advance(drainMs);
+    }
+  };
+  return state;
+}
+
+test('配信者には、1通に収まらない削除と追放を続きの印を付けて分け、追加分はその後に送る', () => {
   for (const isBroadcaster of [true, false]) {
     const t = setup({ isBroadcaster });
-    t.box.push({ videoId: VIDEO, ids: manyIds(100), authors: [], items: [], recent: items(0, 3) });
+    const authors = Array.from({ length: 50 }, (_, i) => ({ by: `author-${i}`, before: i }));
+    t.box.push({ videoId: VIDEO, ids: manyIds(300), authors, items: items(0, 3), recent: items(0, 3) });
     t.drain();
-    const removals = t.sent.filter((frame) => frame.type === 'chatRemove');
-    if (isBroadcaster) {
-      assert.deepEqual(removals, [ALL]);
-      assert.deepEqual(t.ids(), ['m0', 'm1', 'm2']);
-      assert.ok(t.sent.findIndex((frame) => frame.all) < t.sent.findIndex((frame) => frame.items?.length));
-    } else {
-      assert.ok(removals.length > 1);
-      assert.equal(removals.some((frame) => frame.all), false);
-    }
+    assert.deepEqual(idsOf(t.sent), manyIds(300), String(isBroadcaster));
+    assert.deepEqual(removalsOf(t.sent).flatMap((frame) => frame.authors), authors);
+    assert.deepEqual(t.ids(), ['m0', 'm1', 'm2']);
+    assert.ok(t.sent.findIndex((frame) => frame.items?.length) > t.sent.findLastIndex((frame) => frame.type === 'chatRemove'));
+    if (isBroadcaster) assertSplit(t.sent);
+    else assert.equal(removalsOf(t.sent).some((frame) => 'more' in frame), false);
   }
 });
 
-test('送信待ちの削除が合わせて1通に収まらなくなった場合も、全部を消す1通にする', () => {
+test('配信者へは、送信待ちの上限を超える量でも接続を打ち切らず、空きを待って続きを送る', () => {
   const t = setup({ isBroadcaster: true });
-  // 1回の期間に送る量を使い切り、削除が送信待ちになる状況
+  const socket = congested(t);
+  // 記録の上限の件数。合わせると送信待ちの上限（64KiB）を超える
+  const ids = manyIds(2000);
+  t.box.push({ videoId: VIDEO, ids, authors: [], items: items(0, 3) });
+  // 受け取りが進まない間は、続きを送らずに待つ
+  t.clock.advance(5000);
+  const first = idsOf(t.sent).length;
+  assert.ok(first > 0 && first < ids.length);
+  socket.advance(40);
+  assert.equal(t.socket.readyState, 1);
+  assert.ok(socket.peak <= 64 * 1024, String(socket.peak));
+  assert.deepEqual(idsOf(t.sent), ids);
+  assertSplit(t.sent);
+  assert.deepEqual(t.ids(), ['m0', 'm1', 'm2']);
+});
+
+test('ルームを終える時も、配信者へは空きを待ちながらすべて送り、送り終えてから完了を知らせる', () => {
+  const t = setup({ isBroadcaster: true });
+  const socket = congested(t);
+  const ids = manyIds(2000);
+  t.box.push({ videoId: VIDEO, ids, authors: [], items: items(0, 3) });
+  let done = 0;
+  t.box.close(() => { done += 1; });
+  assert.equal(done, 0);
+  socket.advance(40);
+  assert.equal(done, 1);
+  assert.equal(t.socket.readyState, 1);
+  assert.ok(socket.peak <= 64 * 1024, String(socket.peak));
+  assert.deepEqual(idsOf(t.sent), ids);
+  assertSplit(t.sent);
+  // 追加分は送らない
+  assert.deepEqual(t.ids(), []);
+  assert.equal(t.clock.pending(), 0);
+});
+
+test('送信待ちが空いていれば、ルームを終える時の配信者への分は、その場で送り終える', () => {
+  const t = setup({ isBroadcaster: true });
   t.box.push({ videoId: VIDEO, items: items(0, 100) });
-  for (const ids of [manyIds(50), manyIds(100).slice(50)]) t.box.push({ videoId: VIDEO, ids, authors: [], recent: items(100, 2) });
+  t.box.push({ videoId: VIDEO, ids: manyIds(500), authors: [] });
+  let done = 0;
+  t.box.close(() => { done += 1; });
+  assert.equal(done, 1);
+  assert.deepEqual(idsOf(t.sent), manyIds(500));
+  assertSplit(t.sent);
+});
+
+test('ルームを終える時の続きを待てなくなった場合は、動画の全部を消す1通で終える', () => {
+  const t = setup({ isBroadcaster: true });
+  congested(t);
+  t.box.push({ videoId: VIDEO, ids: manyIds(2000), authors: [] });
+  let done = 0;
+  t.box.close(() => { done += 1; });
+  t.box.finish();
+  t.box.finish();
+  assert.equal(done, 1);
+  assert.deepEqual(removalsOf(t.sent).at(-1), { type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true });
+  t.clock.advance(5000);
+  assert.equal(done, 1);
+});
+
+const ALL = { type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true };
+
+test('配信者の削除の記録を持ちきれない場合は、全部を消す1通にして、直近の一覧を送り直す', () => {
+  const t = setup({ isBroadcaster: true });
+  t.box.push({ videoId: VIDEO, ids: manyIds(2001), authors: [], recent: items(0, 3) });
   t.drain();
-  assert.deepEqual(t.sent.filter((frame) => frame.type === 'chatRemove'), [ALL]);
-  assert.deepEqual(t.ids().slice(-2), ['m100', 'm101']);
+  assert.deepEqual(removalsOf(t.sent), [ALL]);
+  assert.deepEqual(t.ids(), ['m0', 'm1', 'm2']);
 });
 
 test('動画の切り替えを送る前でも、削除と追放より先に直近の一覧を送らない', () => {
@@ -178,18 +266,69 @@ test('動画の切り替えを送る前でも、削除と追放より先に直�
   t.box.push({ videoId: VIDEO, ids: manyIds(100), authors: [], items: items(200, 2), recent: items(200, 2) });
   t.drain();
   const sent = t.sent.slice(before);
-  assert.deepEqual(sent.filter((frame) => frame.all || frame.items?.length).map((frame) => frame.all ?? frame.items.map((item) => item.id)), [true, ['m200', 'm201']]);
+  assert.deepEqual(idsOf(sent), manyIds(100));
+  assert.deepEqual(sent.flatMap((frame) => frame.items?.map((item) => item.id) ?? []), ['m200', 'm201']);
+  assert.ok(sent.findIndex((frame) => frame.items?.length) > sent.findLastIndex((frame) => frame.type === 'chatRemove'));
 });
 
-test('ルームを終える時も、1通に収まらない削除は全部を消す1通にして、直近の一覧を続けて送る', () => {
-  const t = setup({ isBroadcaster: true });
-  t.box.push({ videoId: VIDEO, items: items(0, 100) });
-  const before = t.sent.length;
-  t.box.push({ videoId: VIDEO, ids: manyIds(100), authors: [], recent: items(100, 2) });
-  t.box.close();
-  const sent = t.sent.slice(before);
-  assert.deepEqual(sent[0], ALL);
-  assert.deepEqual(sent.slice(1).flatMap((frame) => frame.items.map((item) => item.id)), ['m100', 'm101']);
+// 削除の記録が上限まである配信のルームを終える。配信者は、受け取りが遅い
+async function endingRoom() {
+  const clock = createFakeClock();
+  const deleted = (i) => ({ id: `e${i}`, snippet: { type: 'messageDeletedEvent', publishedAt: new Date(clock.now()).toISOString(), messageDeletedDetails: { deletedMessageId: `gone-${i}-${'x'.repeat(40)}` } } });
+  let page = 0;
+  const hub = createChatHub({
+    apiKey: 'dummy-youtube-api-key-for-test-0001',
+    clock,
+    logger: { info() {}, error() {} },
+    onEnded() {},
+    historyBytesPerWindow: 1e9,
+    historyRoomBytesPerWindow: 1e9,
+    async fetchImpl(url) {
+      if (url.pathname.endsWith('/videos')) return new Response(JSON.stringify({ items: [{ liveStreamingDetails: { activeLiveChatId: 'chat' } }] }));
+      const found = page < 4 ? Array.from({ length: 500 }, (_, i) => deleted(page * 500 + i)) : [];
+      page += 1;
+      return new Response(JSON.stringify({ nextPageToken: 't', items: found }));
+    },
+  });
+  const t = { clock, sent: [] };
+  t.socket = { isBroadcaster: true, wantsChat: true, readyState: 1, bufferedAmount: 0, send(data) { t.sent.push(JSON.parse(data)); }, terminate() { this.readyState = 3; } };
+  const room = { videoId: VIDEO, viewers: new Set(), broadcaster: t.socket };
+  hub.join(t.socket, room);
+  hub.sync(room);
+  for (let i = 0; i < 6; i += 1) {
+    clock.advance(10000);
+    for (let j = 0; j < 20; j += 1) await new Promise((resolve) => setImmediate(resolve));
+  }
+  t.sent.length = 0;
+  // 戻った配信者へ、記録を送り直す途中で終える
+  congested(t);
+  hub.join(t.socket, room);
+  const done = [];
+  hub.sync(room, true, () => done.push(removalsOf(t.sent).length));
+  return { ...t, hub, done };
+}
+
+test('ルームの終了の知らせは、配信者へ残りを送り終えてから送る', async () => {
+  const t = await endingRoom();
+  assert.deepEqual(t.done, []);
+  for (let i = 0; i < 40; i += 1) {
+    t.socket.bufferedAmount = 0;
+    t.clock.advance(250);
+  }
+  assert.equal(t.done.length, 1);
+  assert.equal(idsOf(t.sent).length, 2000);
+  assert.equal(t.done[0], removalsOf(t.sent).length);
+  t.hub.stop();
+});
+
+test('残りを送り終える前に、次のルームに入るかサーバーを止める場合は、全部を消す1通の後で終了を知らせる', async () => {
+  for (const finish of [(t) => t.hub.finishClosing(t.socket), (t) => t.hub.stop()]) {
+    const t = await endingRoom();
+    finish(t);
+    assert.equal(t.done.length, 1);
+    assert.equal(removalsOf(t.sent).at(-1).all, true);
+    t.hub.stop();
+  }
 });
 
 test('動画を切り替えると、配信者にも、前の動画の削除と追放は送らない', () => {

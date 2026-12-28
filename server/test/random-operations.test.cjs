@@ -11,7 +11,9 @@ const { YouTubeChat } = require('../../src/youtube.cjs');
 const { selectStreamComments } = require('../../src/chat-stream.cjs');
 
 // 中継サーバーの配信と Mac アプリをつなぎ、操作を乱数の順で実行する。
-// 配信に出たコメントに、その時点で消すと分かっているものと、配信に出さないものが無いことを確かめる。
+// 配信に出たコメントに、その時点で消すと分かっているものと、配信に出さないものが無いことと、
+// 削除・追放されておらず、外す決まりにも当たらない固定表示が、勝手に外れないことを確かめる。
+// 分けて届く削除と追放は、最後の1通を受け取った時点で分かったことになる。
 // 失敗した順を再現するには、表示された値を SEED に指定する
 const SEEDS = process.env.SEED ? [Number(process.env.SEED)] : Array.from({ length: 14 }, (_, i) => i + 1);
 const OPERATIONS = 300;
@@ -35,7 +37,7 @@ function createRandom(seed) {
   };
 }
 
-async function run(seed) {
+async function run(seed, counts) {
   const random = createRandom(seed);
   const below = (limit) => Math.floor(random() * limit);
   const pick = (values) => values[below(values.length)];
@@ -52,6 +54,13 @@ async function run(seed) {
   let failure = null;
   let selectedKey = null;
   let selecting = false;
+  // 固定表示しているコメント。外してよい操作や通知の前に null にする
+  let pinned = null;
+  // 続きを待っている削除と追放の通知
+  let pending = [];
+  // 今のルームで割り当てたか受け取った動画と、最後に確定した映像
+  const roomVideos = new Set();
+  let assigned = null;
   // まとめて追加する間は、1件ごとの確認を省く（終えた後に確かめる）
   let bulk = false;
 
@@ -62,6 +71,13 @@ async function run(seed) {
       const key = commentKey({ videoId, id: by });
       banned.set(key, Math.max(before, banned.get(key) ?? 0));
     }
+  };
+  const unpin = (videos) => {
+    if (pinned && videos.includes(pinned.videoId)) pinned = null;
+  };
+  const learn = () => {
+    pending.forEach(know);
+    pending = [];
   };
   const gone = (c) => removed.has(c.key)
     || Date.parse(c.timestamp) <= banned.get(commentKey({ videoId: c.videoId, id: c.authorKey }));
@@ -92,7 +108,12 @@ async function run(seed) {
       expect(!gone(c), '消すと分かっているコメントが配信に出た', c.key);
       expect(!off.has(c.key), '配信に出さないコメントが配信に出た', c.key);
     }
-    if (selected && selected.key !== selectedKey) expect(selecting || !shown.has(selected.key), '表示済みのコメントが自動で出た', selected.key);
+    if (selected && selected.key !== selectedKey) {
+      expect(selecting || !shown.has(selected.key), '表示済みのコメントが自動で出た', selected.key);
+      expect(selecting || playback.heldAt === null, '削除がそろう前に次のコメントが自動で出た', selected.key);
+    }
+    if (pinned && gone(pinned)) pinned = null;
+    if (pinned) expect(selected?.key === pinned.key, '固定表示が外れた', pinned.key);
     selectedKey = selected?.key ?? null;
     if (selected) shown.add(selected.key);
     for (const c of list.comments) {
@@ -127,15 +148,12 @@ async function run(seed) {
   const room = { videoId: '', viewers: new Set(), broadcaster: null };
   let roomCreated = false;
   async function serve() {
-    batch += 1;
     serverClock.advance(10000);
     for (let i = 0; i < 12; i += 1) await tick();
   }
 
   // ---- 接続 ----
   let socket = null;
-  // 中継サーバーが一度に送った通知の区切り
-  let batch = 0;
   class FakeSocket extends EventTarget {
     constructor() {
       super();
@@ -146,7 +164,7 @@ async function run(seed) {
         isBroadcaster: true, wantsChat: false, readyState: 1, bufferedAmount: 0,
         send: (data) => {
           assert.ok(Buffer.byteLength(data) <= 4096, '1通が Mac アプリの受信上限を超えた');
-          this.queue.push({ ...JSON.parse(data), batch });
+          this.queue.push(JSON.parse(data));
         },
         terminate() { this.readyState = 3; },
       };
@@ -157,7 +175,6 @@ async function run(seed) {
     send(data) {
       const message = JSON.parse(data);
       const { peer } = this;
-      batch += 1;
       const sendRoom = () => peer.send(JSON.stringify({ type: 'room', roomId: ROOM_ID, viewerUrl: `https://relay.example.test/r/${ROOM_ID}`, videoId: room.videoId }));
       if (message.type === 'subscribeChat') peer.wantsChat = true;
       else if (message.type === 'createRoom' || (message.type === 'joinRoom' && message.roomId === ROOM_ID)) {
@@ -197,14 +214,34 @@ async function run(seed) {
   });
   const connect = () => client.connect({ endpoint: ENDPOINT, key: 'dummy-broadcaster-key' });
 
+  // 届いた通知で分かることと、固定表示を外してよい理由を、アプリに渡す前に覚える
+  function learnFrom(message) {
+    if (!client.status.inRoom && message.type !== 'room') return;
+    if (message.type === 'video' || message.type === 'room') {
+      if (message.type === 'video' && !client.videoRequests.length) return;
+      if (assigned !== null && assigned !== message.videoId) {
+        unpin([...roomVideos, message.videoId]);
+        roomVideos.clear();
+        // 映像が変わると、前の映像の残りの通知は届かず、前の映像のコメントは全部外れる
+        pending = [];
+      }
+      assigned = message.videoId;
+    } else if (message.type === 'chat' || message.type === 'roomClosed') {
+      learn();
+    } else if (message.type === 'chatRemove') {
+      if (pending.length && pending[0].videoId !== message.videoId) learn();
+      if (message.all) unpin([message.videoId]);
+      pending.push(message);
+      if (!message.more) learn();
+      else counts.split += 1;
+    }
+    for (const videoId of [message.videoId]) if (videoId) roomVideos.add(videoId);
+  }
+
   function deliver(count = Infinity) {
     for (let i = 0; i < count && socket?.queue.length && socket.readyState === 1; i += 1) {
-      const { batch: sent, ...message } = socket.queue.shift();
-      // 削除と追放が複数の通知に分かれる場合も、最初の通知を受け取った時点で、すべて消すと分かっている
-      if (message.type === 'chatRemove' && client.status.inRoom) {
-        know(message);
-        for (const next of socket.queue) if (next.type === 'chatRemove' && next.batch === sent) know(next);
-      }
+      const message = socket.queue.shift();
+      learnFrom(message);
       const previous = client.status.videoId;
       socket.dispatchEvent(Object.assign(new Event('message'), { data: JSON.stringify(message) }));
       // 映像が変わった時は、直近の一覧が届き直すまで、前の映像と切り替え先のコメントは無い
@@ -213,6 +250,7 @@ async function run(seed) {
           .filter((c) => c.videoId === previous || c.videoId === message.videoId);
         expect(!left.length, '映像を変えた直後にコメントが残っている', left[0]?.key);
       }
+      expect((pending.length > 0) === (playback.heldAt !== null), '削除がそろうのを待つ状態が合わない', message.type);
     }
   }
 
@@ -248,7 +286,7 @@ async function run(seed) {
     }
     // 1通に収まらない数の削除。新しい投稿の削除を、後ろの通知に入る位置に置く
     if (random() < 0.12) {
-      items.push(...Array.from({ length: 150 }, (_, i) => deleted(`none-${sequence}-${i}-${'x'.repeat(20)}`)),
+      items.push(...Array.from({ length: random() < 0.3 ? 420 : 150 }, (_, i) => deleted(`none-${sequence}-${i}-${'x'.repeat(20)}`)),
         ...known.slice(-12).filter(() => random() < 0.4).map(({ id }) => deleted(id)));
     }
     // 削除と追放が本文より後に並ぶ応答と、先に並ぶ応答がある
@@ -260,6 +298,16 @@ async function run(seed) {
 
   // 一覧のコメントから1件選ぶ
   const target = () => (list.comments.length ? pick(list.comments) : null);
+
+  function cut() {
+    const lost = socket;
+    if (!lost || lost.readyState !== 1) return;
+    // 受けかけの分は捨て、戻った時に全部を受け直す
+    if (pending.length) counts.cut += 1;
+    pending = [];
+    lost.release();
+    lost.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+  }
 
   const operations = [
     [20, '中継の取得', async () => {
@@ -287,6 +335,7 @@ async function run(seed) {
       const c = target();
       if (!c || c.blocked) return;
       off.add(c.key);
+      if (pinned?.key === c.key) pinned = null;
       playback.setBlocked(c.key, true);
     }],
     [4, '配信に出す', () => {
@@ -299,12 +348,24 @@ async function run(seed) {
     [8, '固定表示', () => {
       const c = target();
       if (!c) return;
+      pinned = null;
       selecting = true;
       playback.select(c.key);
       selecting = false;
+      if (playback.selected?.key === c.key && playback.settings.manualHold) {
+        pinned = playback.selected;
+        counts.pinned += 1;
+      }
     }],
-    [2, '画面から消す', () => playback.hide()],
-    [3, '自動表示の切り替え', () => playback.setEnabled(!playback.enabled)],
+    [2, '画面から消す', () => {
+      pinned = null;
+      playback.hide();
+    }],
+    // 自動表示を再開すると、固定表示は時間で消える表示に戻る
+    [3, '自動表示の切り替え', () => {
+      pinned = null;
+      playback.setEnabled(!playback.enabled);
+    }],
     [8, '時間の経過', () => macClock.advance(pick([500, 2000, 11000, 35000]))],
     [2, '一覧の上限まで追加', () => {
       if (bulks >= MAX_BULKS) return;
@@ -322,15 +383,23 @@ async function run(seed) {
       const comment = seen.get(random() < 0.7 && keys.length ? pick(keys) : pick([...seen.keys()]));
       if (comment) list.add({ ...comment });
     }],
-    [2, '映像のコメントを外す', () => list.apply({ videoId: pick(VIDEOS), all: true })],
-    [6, '映像の変更', () => { client.setVideo(pick([...VIDEOS, ''])); }],
-    [2, '通信の切断', () => {
-      const lost = socket;
-      if (!lost || lost.readyState !== 1) return;
-      lost.release();
-      lost.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
+    [2, '映像のコメントを外す', () => {
+      const videoId = pick(VIDEOS);
+      unpin([videoId]);
+      list.apply({ videoId, all: true });
     }],
-    [1, '利用者の切断', () => client.disconnect()],
+    [6, '映像の変更', () => { client.setVideo(pick([...VIDEOS, ''])); }],
+    [2, '通信の切断', () => cut()],
+    // 分けて届く削除の途中まで受け取ってから切る
+    [3, '受けかけでの切断', () => {
+      while (socket?.queue.length && socket.readyState === 1 && !pending.length) deliver(1);
+      if (pending.length) cut();
+    }],
+    [1, '利用者の切断', () => {
+      if (!['idle', 'error'].includes(client.status.phase)) unpin([...roomVideos]);
+      pending = [];
+      client.disconnect();
+    }],
     [4, '接続', () => { if (['idle', 'error'].includes(client.status.phase)) connect(); }],
   ];
   const total = operations.reduce((sum, [weight]) => sum + weight, 0);
@@ -353,14 +422,17 @@ async function run(seed) {
   return log;
 }
 
-test('操作をどの順で行っても、消すコメントと配信に出さないコメントは配信に出ず、指定を失わない', async () => {
+test('操作をどの順で行っても、消すコメントと配信に出さないコメントは配信に出ず、指定と固定表示を失わない', async () => {
+  const counts = { split: 0, cut: 0, pinned: 0 };
   for (const seed of SEEDS) {
     try {
-      await run(seed);
+      await run(seed, counts);
     } catch (error) {
       // 例外で止まった場合も、再現に使う値を表示する
       if (!error.message.includes('SEED=')) error.message = `SEED=${seed} ${error.message}`;
       throw error;
     }
   }
+  // 分けて届く削除、受けかけでの切断、固定表示を、実際に通っていること
+  if (!process.env.SEED) assert.ok(counts.split && counts.cut && counts.pinned, JSON.stringify(counts));
 });

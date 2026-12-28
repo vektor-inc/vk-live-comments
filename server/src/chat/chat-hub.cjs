@@ -49,7 +49,7 @@ function remember(collection, limit) {
  * @param {Function} options.onEnded     ルームの配信が終了したかを受け取る（room, ended）。
  * @param {number} options.historyBytesPerWindow     期間ごとに履歴を送る量の上限（全体）。
  * @param {number} options.historyRoomBytesPerWindow 同じく、ルームごとの上限。
- * @return {Object} enabled / sync / join / leave / stop。
+ * @return {Object} enabled / sync / join / leave / finishClosing / stop。
  */
 function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytesPerWindow, historyRoomBytesPerWindow }) {
   const enabled = Boolean(apiKey);
@@ -375,7 +375,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
   }
 
   // ルームの指定が変わった場合に、取得の対象を付け替えて、参加者の一覧を入れ替える
-  function rebind(room, videoId, closed) {
+  function rebind(room, videoId, closed, afterRemovals) {
     unbind(room);
     const entry = videoId ? entryFor(videoId) : null;
     if (entry) {
@@ -386,9 +386,20 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     }
     // 破棄したルームの追加分は捨て、削除と追放は、終了を知らせる前に配信者と視聴者へ送る
     if (closed) {
+      const { broadcaster } = room;
+      const box = broadcaster?.wantsChat ? outboxes.get(broadcaster) : undefined;
       for (const socket of subscribers(room)) {
+        if (box && socket === broadcaster) continue;
         outboxes.get(socket)?.close();
         leave(socket);
+      }
+      // 配信者の分は、送信待ちが空くのを待って送るため、送り終えるまで残す
+      if (!box) afterRemovals?.();
+      else {
+        box.close(() => {
+          leave(broadcaster);
+          afterRemovals?.();
+        });
       }
       return;
     }
@@ -413,17 +424,26 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     enabled,
     leave,
 
+    // 終えたルームの残りを送る途中の接続が次のルームに入る場合は、残りをまとめて終える
+    finishClosing(socket) {
+      outboxes.get(socket)?.finish();
+    },
+
     /**
      * ルームの映像・参加者の変化に、取得の対象を合わせる。
      *
      * @param {Object} room       対象のルーム。
      * @param {boolean} [closed] ルームを破棄した場合は true。
+     * @param {Function} [afterRemovals] 破棄した場合に、配信者へ削除と追放を送り終えてから呼ぶ。
      */
-    sync(room, closed = false) {
-      if (!enabled) return;
+    sync(room, closed = false, afterRemovals = undefined) {
+      if (!enabled) {
+        afterRemovals?.();
+        return;
+      }
       const videoId = closed ? '' : room.videoId;
       // 破棄は、映像の指定が無いルームでも後始末する
-      if (closed || (bindings.get(room)?.videoId ?? '') !== videoId) rebind(room, videoId, closed);
+      if (closed || (bindings.get(room)?.videoId ?? '') !== videoId) rebind(room, videoId, closed, afterRemovals);
       const entry = bindings.get(room);
       if (entry) schedule(entry);
     },
@@ -443,7 +463,10 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
         clock.clearTimeout(entry.expiry);
         schedule(entry);
       }
-      for (const outbox of outboxes.values()) outbox.stop();
+      for (const outbox of outboxes.values()) {
+        outbox.finish();
+        outbox.stop();
+      }
       outboxes.clear();
       gate.stop();
       entries.clear();
