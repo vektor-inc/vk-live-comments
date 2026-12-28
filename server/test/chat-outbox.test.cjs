@@ -260,13 +260,14 @@ test('配信者の削除の記録を持ちきれない場合は、全部を消�
 
 test('直近の一覧を送り直す途中でルームを終える場合は、削除されたコメントの本文を送らない', () => {
   const t = setup({ isBroadcaster: true });
-  // 1回の期間に送る量を使い切り、全部を消す指示と直近の一覧が送信待ちになる状況
+  // 全部を消す指示を送り終え、直近の一覧の残りが送信待ちになる状況
   t.box.push({ videoId: VIDEO, items: items(0, 100) });
-  const before = t.sent.length;
-  t.box.push({ videoId: VIDEO, ids: manyIds(2001), authors: [], recent: items(100, 2) });
-  t.box.push({ videoId: VIDEO, ids: ['m100'], authors: [] });
+  t.box.push({ videoId: VIDEO, ids: manyIds(2001), authors: [], recent: items(100, 100) });
+  t.clock.advance(250);
+  assert.ok(t.ids().includes('m100') && !t.ids().includes('m199'));
+  t.box.push({ videoId: VIDEO, ids: ['m199'], authors: [] });
   t.box.close(() => {});
-  assert.deepEqual(t.sent.slice(before).flatMap((frame) => frame.items?.map((item) => item.id) ?? []), []);
+  assert.equal(t.ids().includes('m199'), false);
 });
 
 test('動画の切り替えを送る前でも、削除と追放より先に直近の一覧を送らない', () => {
