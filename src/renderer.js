@@ -252,6 +252,11 @@ function renderVideoForm(relay) {
   if ($('viewer-video-message').textContent !== message) $('viewer-video-message').textContent = message;
   $('viewer-video-message').classList.toggle('error', error);
   $('apply-video').disabled = !relay.inRoom || relay.videoId === null;
+  // 前の映像のコメントを外すのは、中継サーバーがチャットを配っていて、映像を指定している間
+  const removes = relay.phase === 'connected' && relay.chatSupported && Boolean(relay.videoId);
+  $('apply-video-help').hidden = !removes;
+  if (removes) $('apply-video').setAttribute('aria-describedby', 'apply-video-help');
+  else $('apply-video').removeAttribute('aria-describedby');
 }
 
 // 接続先の URL の読み方は、接続を始めるメインプロセスに任せる

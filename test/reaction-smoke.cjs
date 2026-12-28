@@ -463,6 +463,9 @@ async function createViewer(port, roomId) {
     await until(() => sentVideos().length === 2);
     await wait(500);
     assert.deepEqual(sentVideos(), ['', 'dQw4w9WgXcQ']);
+    // チャットを配らない中継サーバーでは、映像を指定していても、コメントが外れる予告を出さない
+    assert.equal(await page.locator('#apply-video-help').isHidden(), true);
+    assert.equal(await page.locator('#apply-video').getAttribute('aria-describedby'), null);
     rejoined.socket.close();
 
     // 自動の再接続で映像を送っても、操作していないエラー通知は消さず、送信に失敗した場合は通知する
