@@ -181,8 +181,8 @@ async function createBroadcaster(port) {
     for (const size of [{ width: 320, height: 568 }, { width: 375, height: 550 }]) {
       await page.setViewportSize(size);
       await page.evaluate(() => window.scrollTo(0, 0));
-      // 大きさの変化の通知が処理される前の表示で確かめないよう、描画を2回待つ
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      // 指定した大きさと位置になってから確かめる
+      await page.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height && scrollY === 0, size);
       assert.ok((await box(page, '#buttons')).bottom <= size.height, `${size.width}x${size.height}: ${(await box(page, '#buttons')).bottom}`);
       // 空の状態の文は、先頭が隠れない
       await until(async () => (await box(page, '#chat-empty')).top >= (await box(page, '#chat-scroll')).top, `${size.width}x${size.height} の文`);

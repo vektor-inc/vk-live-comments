@@ -41,7 +41,8 @@ const SPEED = 20;
       authorDetails: { displayName: `視聴者 ${id}`, profileImageUrl: '' },
     });
 
-    await page.evaluate(() => window.liveComments.setReviewSeconds(0));
+    // 自動表示は10秒で切り替わるため、手動で選んで固定するまでは自動で出さない
+    await page.evaluate(() => window.liveComments.setReviewSeconds(300));
     assert.equal(await page.locator('#source-lock').isHidden(), true);
     await page.locator('#relay-url').fill(`ws://127.0.0.1:${port}`);
     await page.locator('#relay-key').fill(KEY);
@@ -57,8 +58,6 @@ const SPEED = 20;
     await page.locator('#apply-video').click();
     await count(2);
     await text('#connection-status', '中継で受信中');
-    await overlay.waitForFunction(() => document.getElementById('message').textContent === 'ひとつ目', null, { timeout: 15000 });
-    await text('#preview-text', 'ひとつ目');
     await page.locator('#connection-status').scrollIntoViewIfNeeded();
     for (const theme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme: theme });
@@ -66,10 +65,26 @@ const SPEED = 20;
     }
 
     // 表示中のコメントが削除されると、一覧・プレビュー・配信画面から消え、次が表示される
+    const screens = [[overlay, 'message'], [page, 'preview-text']];
+    await page.locator('.comment-item', { hasText: 'ひとつ目' }).click();
+    for (const [target, id] of screens) {
+      await target.waitForFunction(id => document.getElementById(id).textContent === 'ひとつ目', id, { timeout: 15000 });
+    }
+    await page.evaluate(() => window.liveComments.setReviewSeconds(0));
+    // 次の表示も10秒で終わるため、削除を送る前から、表示の移り変わりを記録する
+    for (const [target, id] of screens) {
+      await target.evaluate(id => {
+        const element = document.getElementById(id);
+        window.shownTexts = [];
+        new MutationObserver(() => window.shownTexts.push(element.textContent)).observe(element, { childList: true, characterData: true, subtree: true });
+      }, id);
+    }
     pages.push([{ id: 'd', snippet: { type: 'messageDeletedEvent', messageDeletedDetails: { deletedMessageId: 'a' } } }]);
     await count(1);
-    await overlay.waitForFunction(() => document.getElementById('message').textContent !== 'ひとつ目', null, { timeout: 3000 });
-    await page.waitForFunction(() => document.getElementById('preview-text').textContent !== 'ひとつ目', null, { timeout: 3000 });
+    assert.match(await page.locator('.comment-item').textContent(), /ふたつ目/);
+    for (const [target] of screens) {
+      await target.waitForFunction(() => window.shownTexts.includes('ふたつ目'), null, { timeout: 15000 });
+    }
 
     // 「視聴者ページの設定へ」は、受信中は「切断」、映像が未指定なら映像の欄へ移る
     const focusedFromSource = async () => {
