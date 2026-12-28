@@ -42,7 +42,8 @@
           redirect: 'error',
           signal: controller.signal,
         });
-        if (response.ok) return { ok: true, data: await response.json() };
+        // 投稿は HTTP の状態だけで成功にする。本文を読めなくても、投稿は済んでいる
+        if (response.ok) return body ? { ok: true } : { ok: true, data: await response.json() };
         // エラーの本文は理由の分類だけに使い、画面には出さない
         const error = await response.json().catch(() => null);
         const reason = error?.error?.errors?.[0]?.reason;
@@ -76,10 +77,10 @@
       },
 
       async insert(token, liveChatId, text) {
-        const result = await request(token, 'liveChat/messages', { part: 'snippet' }, {
+        // status が 0 の失敗は、投稿できたかどうかが分からない
+        return request(token, 'liveChat/messages', { part: 'snippet' }, {
           snippet: { liveChatId, type: 'textMessageEvent', textMessageDetails: { messageText: text } },
         });
-        return result.ok ? { ok: true } : result;
       },
     };
   };

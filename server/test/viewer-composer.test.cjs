@@ -74,14 +74,14 @@ test('未連携では、説明と連携ボタンと YouTube へのリンクを�
   const { view } = setup();
   assert.equal(view().mode, 'unlinked');
   assert.equal(text(view().message), '視聴・チャットの閲覧・リアクションは、連携なしで使えます。');
-  assert.equal(view().connect, 'Google で連携してコメントする');
+  assert.equal(text(view().connect), 'Google で連携してコメントする');
   assert.equal(view().form, false);
   assert.equal(view().link, `https://www.youtube.com/watch?v=${VIDEO}`);
 });
 
 test('連携の設定が無い場合は、YouTube へのリンクだけを出し、映像が無ければ何も出さない', () => {
   const t = setup({ configured: false });
-  assert.deepEqual([t.view().mode, t.view().connect, t.view().message.length, t.view().form], ['none', '', 0, false]);
+  assert.deepEqual([t.view().mode, t.view().connect.length, t.view().message.length, t.view().form], ['none', 0, 0, false]);
   assert.equal(t.view().link, `https://www.youtube.com/watch?v=${VIDEO}`);
   t.setStream({ target: 'none', videoId: '' });
   assert.equal(t.view().link, '');
@@ -117,7 +117,7 @@ test('連携できなかった理由を出し、もう一度ボタンを押せ�
     await settle();
     assert.match(text(t.view().notice), expected);
     assert.equal(t.view().mode, 'unlinked');
-    assert.equal(t.view().connect, 'Google で連携してコメントする');
+    assert.equal(text(t.view().connect), 'Google で連携してコメントする');
     assert.equal(t.calls.channel.length, 0);
   }
 });
@@ -171,7 +171,7 @@ test('送信は配信のチャットへ1回だけ行い、二重に送らない'
 
 test('投稿に失敗した理由を出し、入力した文は消さない', async () => {
   const cases = [
-    [{ status: 0, reason: 'network' }, /通信状況を確認して/],
+    [{ status: 0, reason: 'network' }, /一覧に出ていないか確認してください/],
     [{ status: 403, reason: 'liveChatEnded' }, /終了した/],
     [{ status: 403, reason: 'liveChatDisabled' }, /無効/],
     [{ status: 404, reason: 'liveChatNotFound' }, /利用できない/],
@@ -206,7 +206,7 @@ test('有効期限が切れると再連携を案内し、連携し直すと投�
   t.clock.advance((3600 - 30) * 1000);
   assert.equal(t.view().mode, 'expired');
   assert.match(text(t.view().message), /有効期限が切れました。入力中のコメントは残っています。/);
-  assert.equal(t.view().connect, 'Google でもう一度連携する');
+  assert.equal(text(t.view().connect), 'Google でもう一度連携する');
   assert.equal(t.view().channel, null);
   // 閉じた場合は、期限切れの案内のまま
   t.composer.connect();
@@ -247,8 +247,7 @@ test('連携を解除するとトークンを取り消し、未連携の表示�
   await t.composer.send('こんにちは');
   assert.equal(t.calls.insert.length, 0);
   t.calls.revoke[0].done(false);
-  assert.match(text(t.view().notice), /Google 側の解除を確認できなかった/);
-  assert.equal(t.view().securityLink, true);
+  assert.match(text(t.view().revokeWarning), /Google 側の解除を確認できなかった/);
 });
 
 test('解除や別の連携の後に届いた、前の連携の応答は使わない', async () => {
@@ -274,19 +273,17 @@ test('解除や別の連携の後に届いた、前の連携の応答は使わ�
   const done = u.composer.send('こんにちは');
   await settle();
   u.composer.unlink();
+  u.calls.revoke[0].done(true);
   await u.link();
   sending.resolve({ ok: false, status: 403, reason: 'forbidden' });
   await done;
   assert.equal(u.view().error.length, 0);
   assert.equal(u.view().canSend, true);
-  // 解除の結果が、連携し直した後に届いた場合
-  u.calls.revoke[0].done(false);
-  assert.equal(u.view().notice.length, 0);
-
   // 前の操作の連携の画面からの通知
   const v = setup();
   v.composer.connect();
   const [old] = v.calls.requests;
+  v.composer.cancelConnect();
   v.composer.connect();
   old.response({ accessToken: 'old', expiresIn: 3600, granted: true });
   old.error('popup_closed');
@@ -332,7 +329,7 @@ test('接続が切れた間と映像が無い間は送らず、終了後は入�
   // 終了後も、投稿先と解除は残す
   assert.deepEqual([t.view().mode, t.view().form, t.view().link, t.view().channel.title], ['linked', false, '', CHANNEL.title]);
   t.composer.unlink();
-  assert.deepEqual([t.view().mode, t.view().connect, t.view().message.length, t.view().link], ['none', '', 0, '']);
+  assert.deepEqual([t.view().mode, t.view().connect.length, t.view().message.length, t.view().link], ['none', 0, 0, '']);
 });
 
 test('接続の状態から、投稿先にできる映像を決める', () => {
@@ -366,6 +363,7 @@ test('YouTube の呼び出しは、トークンをヘッダーにだけ載せ、
     { ok: true, json: async () => ({}) },
     { ok: false, status: 403, json: async () => ({ error: { message: TOKEN, errors: [{ reason: 'liveChatEnded' }] } }) },
     { ok: false, status: 502, json: async () => { throw new Error('html'); } },
+    { ok: true, status: 200, json: async () => { throw new Error('aborted'); } },
   ];
   const client = createYouTubeClient({
     clock: createFakeClock(),
@@ -381,6 +379,8 @@ test('YouTube の呼び出しは、トークンをヘッダーにだけ載せ、
   assert.deepEqual(plain(await client.insert(TOKEN, 'chat1', 'やあ')), { ok: true });
   assert.deepEqual(plain(await client.insert(TOKEN, 'chat1', 'やあ')), { ok: false, status: 403, reason: 'liveChatEnded' });
   assert.deepEqual(plain(await client.insert(TOKEN, 'chat1', 'やあ')), { ok: false, status: 502, reason: '' });
+  // 投稿は、本文を読めなくても HTTP の状態で成功にする
+  assert.deepEqual(plain(await client.insert(TOKEN, 'chat1', 'やあ')), { ok: true });
   assert.deepEqual(plain(await client.insert(TOKEN, 'chat1', 'やあ')), { ok: false, status: 0, reason: 'network' });
   for (const { url, options } of requests) {
     assert.ok(url.startsWith('https://www.googleapis.com/youtube/v3/'), url);
@@ -389,6 +389,233 @@ test('YouTube の呼び出しは、トークンをヘッダーにだけ載せ、
     assert.equal(options.credentials, 'omit');
   }
   assert.deepEqual(JSON.parse(requests[2].options.body), { snippet: { liveChatId: 'chat1', type: 'textMessageEvent', textMessageDetails: { messageText: 'やあ' } } });
+});
+
+const A = { target: 'ready', videoId: VIDEO };
+const B = { target: 'ready', videoId: OTHER };
+
+test('送信中に映像が切り替わって戻った場合も、投稿しない', async () => {
+  const found = deferred();
+  const t = setup({ youtube: { liveChatId: () => found.promise } });
+  await t.link();
+  const done = t.composer.send('こんにちは');
+  t.setStream(B);
+  t.setStream(A);
+  found.resolve({ ok: true, liveChatId: 'chat' });
+  await done;
+  assert.equal(t.calls.insert.length, 0);
+  assert.match(text(t.view().error), /映像が変わったため/);
+  assert.equal(t.view().canSend, true);
+});
+
+test('切り替え前の映像の失敗は、切り替え後の映像に出さない', async () => {
+  for (const failure of [{ ok: false, status: 403, reason: 'liveChatEnded' }, { ok: false, status: 0, reason: 'network' }, { ok: true, liveChatId: '' }]) {
+    const found = deferred();
+    const t = setup({ youtube: { liveChatId: () => found.promise } });
+    await t.link();
+    const done = t.composer.send('こんにちは');
+    t.setStream(B);
+    found.resolve(failure);
+    await done;
+    assert.match(text(t.view().error), /映像が変わったため/);
+  }
+  const posted = deferred();
+  const t = setup({ youtube: { insert: () => posted.promise } });
+  await t.link();
+  const done = t.composer.send('こんにちは');
+  await settle();
+  t.setStream(B);
+  posted.resolve({ ok: false, status: 403, reason: 'liveChatEnded' });
+  await done;
+  assert.equal(t.view().error.length, 0);
+  assert.equal(t.view().canSend, true);
+});
+
+test('結果が分からない投稿は、その映像へ戻ると案内する', async () => {
+  const posted = deferred();
+  const t = setup({ youtube: { insert: () => posted.promise } });
+  await t.link();
+  const done = t.composer.send('こんにちは');
+  await settle();
+  t.setStream(B);
+  posted.resolve({ ok: false, status: 0, reason: 'network' });
+  await done;
+  assert.equal(t.view().error.length, 0);
+  t.setStream(A);
+  assert.match(text(t.view().error), /送り直す前に、一覧に出ていないか確認してください。/);
+});
+
+test('連携の状態が変わった後に届いた投稿の結果も、成功と結果不明は伝える', async () => {
+  for (const change of [(t) => t.clock.advance(3600 * 1000), (t) => t.composer.unlink()]) {
+    for (const result of [{ ok: true }, { ok: false, status: 0, reason: 'network' }]) {
+      const posted = deferred();
+      const t = setup({ youtube: { insert: () => posted.promise } });
+      await t.link();
+      const done = t.composer.send('こんにちは');
+      await settle();
+      change(t);
+      posted.resolve(result);
+      await done;
+      if (result.ok) assert.deepEqual(t.calls.sent, ['こんにちは']);
+      else assert.match(text(t.view().error), /一覧に出ていないか確認してください/);
+    }
+  }
+});
+
+test('接続が切れている間は、連携済みでも YouTube へのリンクを出す', async () => {
+  const t = setup();
+  await t.link();
+  t.setStream({ target: 'offline', videoId: VIDEO });
+  assert.equal(t.view().link, `https://www.youtube.com/watch?v=${VIDEO}`);
+  t.setStream(A);
+  assert.equal(t.view().link, '');
+});
+
+test('連携の結果を待つ間は次の要求を始めず、待つのをやめると始められる', async () => {
+  const t = setup();
+  t.composer.connect();
+  t.composer.connect();
+  assert.equal(t.calls.requests.length, 1);
+  assert.deepEqual([t.view().connectReady, t.view().cancelConnect], [false, true]);
+  t.composer.cancelConnect();
+  assert.deepEqual([t.view().connectReady, t.view().cancelConnect, t.view().notice.length], [true, false, 0]);
+  await t.link();
+  assert.equal(t.calls.requests.length, 2);
+  assert.equal(t.view().mode, 'linked');
+
+  // 結果を受け取った要求の、後からの通知は使わない
+  const u = setup();
+  u.composer.connect();
+  u.calls.requests[0].error('popup_closed');
+  u.answer();
+  await settle();
+  assert.equal(u.calls.channel.length, 0);
+});
+
+test('通信の応答を受けた後と投稿の直前にも、有効期限を確かめる', async () => {
+  const past = 3600 * 1000;
+  const channel = deferred();
+  const t = setup({ youtube: { channel: () => channel.promise } });
+  t.composer.connect();
+  t.answer();
+  t.state.now = past;
+  channel.resolve({ ok: true, channel: CHANNEL });
+  await settle();
+  assert.equal(t.view().mode, 'expired');
+
+  const found = deferred();
+  const u = setup({ youtube: { liveChatId: () => found.promise } });
+  await u.link();
+  const done = u.composer.send('こんにちは');
+  u.state.now = past;
+  found.resolve({ ok: true, liveChatId: 'chat' });
+  await done;
+  assert.equal(u.calls.insert.length, 0);
+  assert.equal(u.view().mode, 'expired');
+
+  const v = setup({ youtube: { channel: async () => ({ ok: false, status: 401, reason: 'authError' }) } });
+  await v.link();
+  assert.equal(v.view().mode, 'expired');
+});
+
+test('Google 側の解除を確認できない場合は、配信の終了や連携のやめ直しの後も知らせる', async () => {
+  const t = setup();
+  await t.link();
+  t.setStream({ target: 'closed', videoId: VIDEO });
+  t.composer.unlink();
+  t.calls.revoke[0].done(false);
+  assert.match(text(t.view().revokeWarning), /Google 側の解除を確認できなかった/);
+
+  const u = setup();
+  await u.link();
+  u.composer.unlink();
+  // 解除の結果を待つ間は、次の連携を始めない
+  assert.equal(u.view().connectReady, false);
+  u.composer.connect();
+  assert.equal(u.calls.requests.length, 1);
+  u.calls.revoke[0].done(false);
+  u.composer.connect();
+  assert.ok(u.view().revokeWarning.length);
+  u.composer.cancelConnect();
+  assert.ok(u.view().revokeWarning.length);
+
+  const v = setup({ youtube: { channel: async () => ({ ok: true, channel: null }) } });
+  await v.link();
+  v.calls.revoke[0].done(false);
+  assert.ok(v.view().revokeWarning.length);
+
+  const w = setup();
+  await w.link();
+  w.composer.unlink();
+  w.calls.revoke[0].done(true);
+  assert.deepEqual([w.view().revokeWarning.length, w.view().connectReady], [0, true]);
+});
+
+test('解除の結果が返らない場合は、確認できなかったことにして連携を再開できる', async () => {
+  const t = setup();
+  await t.link();
+  t.composer.unlink();
+  t.clock.advance(15000);
+  assert.ok(t.view().revokeWarning.length);
+  assert.equal(t.view().connectReady, true);
+});
+
+test('Google のライブラリには必要な権限だけを要求し、解除は成功の応答だけを確認済みにする', () => {
+  let config;
+  let response;
+  const google = { accounts: { oauth2: {
+    initTokenClient: (value) => { config = value; return { requestAccessToken: () => {} }; },
+    revoke: (token, done) => done(response),
+  } } };
+  const page = { google };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/viewer/composer-view.js'), 'utf8'), { window: page });
+  const auth = page.createGoogleAuth('client');
+  auth.request({ response: () => {}, error: () => {} });
+  assert.equal(config.include_granted_scopes, false);
+  for (const [value, expected] of [
+    [{ successful: true }, true], [{ successful: false, error: 'invalid_token' }, false],
+    [{ error: 'invalid_token' }, false], [{}, false], [undefined, false],
+  ]) {
+    response = value;
+    auth.revoke(TOKEN, (result) => assert.equal(result, expected, JSON.stringify(value)));
+  }
+});
+
+test('投稿できたことを数秒だけ出し、次の入力で消す', async () => {
+  const t = setup({ stream: { target: 'ready', videoId: VIDEO, chat: true } });
+  await t.link();
+  await t.composer.send('こんにちは');
+  assert.equal(text(t.view().hint), 'コメントを送信しました。一覧には少し遅れて表示されます。');
+  t.clock.advance(5000);
+  assert.equal(t.view().hint.length, 0);
+  t.setStream(A);
+  await t.composer.send('こんにちは');
+  assert.equal(text(t.view().hint), 'コメントを送信しました。');
+  t.composer.edit('次');
+  assert.equal(t.view().hint.length, 0);
+});
+
+test('200文字を超える間は文字数を出して送らない', async () => {
+  const t = setup();
+  await t.link();
+  // 前後の空白は数えず、絵文字は1文字と数える
+  t.composer.edit(` ${'😀'.repeat(200)} `);
+  assert.deepEqual([t.view().error.length, t.view().canSend], [0, true]);
+  const long = 'あ'.repeat(250);
+  t.composer.edit(long);
+  assert.equal(text(t.view().error), '200文字以内にしてください（現在 250 文字）');
+  assert.equal(t.view().canSend, false);
+  await t.composer.send(long);
+  assert.equal(t.calls.insert.length, 0);
+  t.composer.edit('短い');
+  assert.deepEqual([t.view().error.length, t.view().canSend], [0, true]);
+});
+
+test('ライブラリを読み込めない間は、連携ボタンを出さない', () => {
+  const t = setup();
+  t.state.load(false);
+  assert.equal(t.view().connect.length, 0);
+  assert.equal(t.view().link, `https://www.youtube.com/watch?v=${VIDEO}`);
 });
 
 test('コメント投稿のスクリプトは、ブラウザの保存領域とログを使わない', () => {

@@ -3,7 +3,6 @@
   const LIBRARY_URL = 'https://accounts.google.com/gsi/client';
   const LOAD_TIMEOUT_MS = 10000;
   const ANNOUNCE_MS = 5000;
-  const SENT = 'コメントを送信しました。';
   const SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
 
   const $ = (id) => document.getElementById(id);
@@ -50,6 +49,8 @@
           library().initTokenClient({
             client_id: clientId,
             scope: SCOPE,
+            // 以前に許可した別の権限を、トークンに含めない
+            include_granted_scopes: false,
             callback: (result) => response({
               error: result.error,
               accessToken: result.access_token,
@@ -67,14 +68,15 @@
 
       revoke(token, done) {
         try {
-          // 期限切れや取り消し済みの場合（invalid_token）は、解除されている
-          library().revoke(token, (result) => done(!result?.error || result.error === 'invalid_token'));
+          library().revoke(token, (result) => done(result?.successful === true));
         } catch {
           done(false);
         }
       },
     };
   }
+
+  window.createGoogleAuth = createGoogleAuth;
 
   /**
    * @param {Object} options
@@ -87,7 +89,7 @@
     const section = $('comment');
     const input = $('comment-input');
     const dialog = $('consent');
-    let shown = { mode: 'none', message: '', notice: '', error: '' };
+    let shown = { mode: 'none', message: '', notice: '', error: '', revoke: '', sent: false };
     let announceTimer;
     let avatarKey = '';
 
@@ -107,10 +109,10 @@
       google: clientId ? createGoogleAuth(clientId) : null,
       verify,
       onChange: () => render(),
-      onSent: (sent) => {
+      onSent: (sent, message) => {
         // 送っている間に書き換えた内容は残す
         if (input.value === sent) input.value = '';
-        announce(SENT);
+        announce(message.join(''));
       },
     });
 
@@ -138,7 +140,7 @@
       if (active !== document.body && !active.closest('[hidden]')) return;
       let target = section;
       if (view.form) target = input;
-      else if (view.mode === 'unlinked' && view.connect) target = $('comment-connect');
+      else if (view.mode === 'unlinked' && view.connect.length) target = $('comment-connect');
       // 期限切れの直後の入力やスペースキーで、意図せず連携の画面を開かないよう、文へ移す
       else if (view.message.length) target = $('comment-message');
       else if (view.channel) target = $('comment-unlink');
@@ -147,13 +149,26 @@
     }
 
     function announceChange(view) {
-      const next = { mode: view.mode, message: view.message.join(''), notice: view.notice.join(''), error: view.error.join('') };
-      if (next.error && next.error !== shown.error) announce(next.error);
+      const next = {
+        mode: view.mode,
+        message: view.message.join(''),
+        notice: view.notice.join(''),
+        // 文字数の超過は、入力するたびに読み上げない
+        error: view.overLimit ? 'overLimit' : view.error.join(''),
+        revoke: view.revokeWarning.join(''),
+        sent: view.sent,
+      };
+      if (next.error && next.error !== shown.error) announce(view.error.join(''));
+      else if (next.revoke && next.revoke !== shown.revoke) announce(next.revoke);
       else if (next.notice && next.notice !== shown.notice) announce(next.notice);
       else if (next.mode === 'linked' && shown.mode !== 'linked') announce(`投稿先は ${view.channel.title} です。`);
       // ページを開いた時の説明は、読み上げない
       else if (next.message !== shown.message && shown.message) announce(next.message);
+      // 操作の結果と連携の失敗の理由は、固定したリアクションの欄の裏に出ても読めるように、見える位置へ動かす
+      let appeared = ['error', 'notice', 'revoke'].find((key) => next[key] && next[key] !== shown[key]);
+      if (next.sent && !shown.sent) appeared = 'hint';
       shown = next;
+      if (appeared) $(`comment-${appeared}`).scrollIntoView({ block: 'nearest' });
     }
 
     function render() {
@@ -166,14 +181,15 @@
       $('comment-send').setAttribute('aria-disabled', String(!view.canSend));
       $('comment-form').setAttribute('aria-busy', String(view.sending));
       write($('comment-error'), view.error);
-      write($('comment-hint'), view.form ? view.hint : []);
+      write($('comment-hint'), view.hint);
       const connect = $('comment-connect');
-      connect.hidden = !view.connect;
-      connect.textContent = view.connect;
+      write(connect, view.connect);
       connect.setAttribute('aria-disabled', String(!view.connectReady));
       write($('comment-notice'), view.notice);
+      $('comment-cancel').hidden = !view.cancelConnect;
       $('comment-retry').hidden = !view.retryLibrary;
-      $('comment-security').hidden = !view.securityLink;
+      write($('comment-revoke'), view.revokeWarning);
+      $('comment-security').hidden = !view.revokeWarning.length;
       $('comment-create').hidden = !view.createChannel;
       const link = $('comment-link');
       link.hidden = !view.link;
@@ -208,7 +224,9 @@
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) cancel();
     });
+    $('comment-cancel').addEventListener('click', () => composer.cancelConnect());
     $('comment-retry').addEventListener('click', () => composer.retryLibrary());
+    input.addEventListener('input', () => composer.edit(input.value));
     $('comment-unlink').addEventListener('click', () => composer.unlink());
     // 日本語変換を確定する Enter では送信しない（Safari は isComposing が false で keyCode が 229 になる）
     input.addEventListener('keydown', (event) => {

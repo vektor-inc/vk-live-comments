@@ -105,7 +105,8 @@
     if (streamEnded(connection) || ['closed', 'unavailable'].includes(phase)) target = 'closed';
     else if (phase === 'connecting' || phase === 'connected' && (!confirmed || connection.videoId === null)) target = 'waiting';
     else if (phase !== 'connected') target = 'offline';
-    return { target, videoId };
+    // chat は、一覧に新しいコメントが届く状態か
+    return { target, videoId, chat: phase === 'connected' && connection.chatStatus === 'active' };
   };
 
   /**

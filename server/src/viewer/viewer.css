@@ -61,6 +61,8 @@ p {
 .video-note span,
 .boot-note span,
 .comment p span,
+.comment button span,
+.comment a span,
 .consent h2 span {
   display: inline-block;
 }
@@ -256,7 +258,7 @@ h2 {
 }
 
 /* 低い画面では、リアクションボタンが最初の画面に収まる高さにとどめる */
-@media (min-height: 40em) {
+@media (min-height: 48em) {
   .chat-body {
     min-height: 10rem;
   }
@@ -419,7 +421,9 @@ h2 {
   margin-top: 4px;
 }
 
+/* 中の区切り（span）ごとに折り返す */
 .comment .youtube-link {
+  flex-wrap: wrap;
   align-self: flex-start;
 }
 
@@ -517,7 +521,7 @@ h2 {
 
 /* 16px 未満にすると、iOS はフォーカスした時にページを拡大する */
 .comment-input {
-  flex: 1 1 10rem;
+  flex: 1 1 8rem;
   min-width: 0;
   min-height: 3rem;
   padding: 8px 12px;

@@ -96,6 +96,16 @@ module.exports = async function checkComments({ browser, output, freePort, creat
         return rect.left >= outer.left - .5 && rect.right <= outer.right + .5 && el.scrollWidth <= el.clientWidth + 1;
       });
   });
+  // スクロールせずに、画面の中で固定したリアクションの欄に隠れずに見える
+  const inFirstView = (page, selector) => page.locator(selector).evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const reactions = document.querySelector('.reactions');
+    const bottom = getComputedStyle(reactions).position === 'sticky' ? reactions.getBoundingClientRect().top : innerHeight;
+    return rect.height > 0 && rect.top >= -.5 && rect.bottom <= bottom + .5;
+  });
+  // 区切り（span）の途中で折り返していない
+  const unbroken = (page, selector) => page.locator(`${selector} span`).evaluateAll(spans => spans.length > 0
+    && spans.every(span => span.getBoundingClientRect().height < parseFloat(getComputedStyle(span).lineHeight) * 1.5));
   const link = async (page) => {
     await page.locator('#comment-connect').click();
     await page.locator('#consent-accept').click();
@@ -106,7 +116,7 @@ module.exports = async function checkComments({ browser, output, freePort, creat
   try {
     const main = await room();
     const { page, fake, logs, frames } = await open(main.roomId);
-    const connect = page.getByRole('button', { name: 'Google で連携してコメントする' });
+    const connect = page.getByRole('button', { name: /^Google で連携して ?コメントする$/ });
     const input = page.getByRole('textbox', { name: 'コメントを入力' });
     // 改行位置を決める区切りは、名前では空白になることがある
     const dialog = page.getByRole('dialog', { name: /^Google アカウントと ?連携してコメントする$/ });
@@ -142,9 +152,17 @@ module.exports = async function checkComments({ browser, output, freePort, creat
     assert.match(await page.locator('#comment-notice').textContent(), /チェックを入れてください/);
     await shot(page, 'notice-phone');
 
+    // 連携の結果を待つのをやめると、もう一度押せる
+    await connect.click();
+    await page.locator('#consent-accept').click();
+    assert.equal(await page.locator('#comment-connect').getAttribute('aria-disabled'), 'true');
+    await page.getByRole('button', { name: '連携をやめる' }).click();
+    await page.locator('#comment-connect[aria-disabled="false"]').waitFor();
+    assert.equal(await focused(page), 'comment-connect');
+
     // 連携済み。ポップアップは押した操作の中で開く
     await link(page);
-    assert.deepEqual(await page.evaluate(() => [window.gis.requests.at(-1).scope, window.gis.activations.every(Boolean)]), [SCOPE, true]);
+    assert.deepEqual(await page.evaluate(() => [window.gis.requests.at(-1).scope, window.gis.requests.at(-1).include_granted_scopes, window.gis.activations.every(Boolean)]), [SCOPE, false, true]);
     assert.equal(await page.locator('#comment-channel').textContent(), NAME);
     assert.equal(await page.locator('#comment-channel img').count(), 0);
     assert.equal(await page.locator('#comment-avatar img').getAttribute('src'), 'https://yt3.ggpht.com/sample');
@@ -172,6 +190,16 @@ module.exports = async function checkComments({ browser, output, freePort, creat
     assert.deepEqual(fake.posted, [{ liveChatId: `chat-${VIDEO}`, type: 'textMessageEvent', textMessageDetails: { messageText: 'こんにちは' } }]);
     assert.equal(await page.locator('#chat-list li').count(), 0);
     assert.equal(await page.locator('#comment-announce').textContent(), 'コメントを送信しました。');
+    assert.equal(await page.locator('#comment-hint').textContent(), 'コメントを送信しました。');
+
+    // 長すぎる文は切らずに残し、理由を出して送らない
+    await input.fill('あ'.repeat(201));
+    assert.equal((await input.inputValue()).length, 201);
+    assert.equal(await page.locator('#comment-error').textContent(), '200文字以内にしてください（現在 201 文字）');
+    assert.equal(await page.locator('#comment-send').getAttribute('aria-disabled'), 'true');
+    assert.equal(await page.locator('#comment-hint').isVisible(), false);
+    await input.press('Enter');
+    assert.equal(fake.posted.length, 1);
 
     // 失敗の理由は入力欄の直下に出し、入力した文字を残す
     fake.insert = { status: 403, reason: 'liveChatEnded' };
@@ -195,7 +223,7 @@ module.exports = async function checkComments({ browser, output, freePort, creat
     fake.insert = { status: 401, reason: 'authError' };
     await input.fill('入力中の文');
     await input.press('Enter');
-    const again = page.getByRole('button', { name: 'Google でもう一度連携する' });
+    const again = page.getByRole('button', { name: /^Google で ?もう一度連携する$/ });
     await again.waitFor();
     assert.equal(await input.isVisible(), false);
     assert.equal(await page.locator('#comment-destination').isVisible(), false);
@@ -272,6 +300,33 @@ module.exports = async function checkComments({ browser, output, freePort, creat
     await page.getByRole('button', { name: '連携を解除' }).click();
     await page.locator('#comment').waitFor({ state: 'hidden' });
 
+    // 画面の高さや向きが違っても、主な操作と失敗の理由が見える
+    for (const viewport of [{ width: 390, height: 664 }, PHONE, { width: 844, height: 390 }]) {
+      const name = `${viewport.width}x${viewport.height}`;
+      const view = await open((await room()).roomId, { options: { viewport } });
+      await view.page.locator('#comment-connect[aria-disabled="false"]').waitFor();
+      assert.equal(await inFirstView(view.page, '#comment-connect'), true, name);
+      assert.equal(await unbroken(view.page, '#comment-message'), true, name);
+      assert.equal(await unbroken(view.page, '#comment-connect'), true, name);
+      await shot(view.page, `unlinked-${name}`);
+      await link(view.page);
+      assert.equal(await inFirstView(view.page, '#comment-input'), true, name);
+      assert.equal(await inFirstView(view.page, '#comment-send'), true, name);
+      const [field, send] = [await box(view.page, '#comment-input'), await box(view.page, '#comment-send')];
+      assert.equal(send.top, field.top, name);
+      await shot(view.page, `linked-${name}`);
+      await view.page.locator('#comment-input').fill('こんにちは');
+      await view.page.locator('#comment-send').click();
+      await view.page.locator('#comment-hint').waitFor();
+      await until(() => inFirstView(view.page, '#comment-hint'));
+      view.fake.insert = { status: 403, reason: 'liveChatEnded' };
+      await view.page.locator('#comment-input').fill('こんにちは');
+      await view.page.locator('#comment-send').click();
+      await view.page.locator('#comment-error').waitFor();
+      await until(() => inFirstView(view.page, '#comment-error'));
+      await shot(view.page, `error-${name}`);
+    }
+
     // チャンネルが無いアカウント
     const none = await open((await room()).roomId);
     none.fake.channel = { pageInfo: { totalResults: 0 } };
@@ -287,7 +342,7 @@ module.exports = async function checkComments({ browser, output, freePort, creat
     const blocked = await open((await room()).roomId, { library: false });
     await blocked.page.locator('#comment-retry').waitFor();
     assert.match(await blocked.page.locator('#comment-notice').textContent(), /読み込めませんでした/);
-    assert.equal(await blocked.page.locator('#comment-connect').getAttribute('aria-disabled'), 'true');
+    assert.equal(await blocked.page.locator('#comment-connect').isVisible(), false);
     assert.equal(await blocked.page.locator('#comment-link').isVisible(), true);
     await blocked.page.locator('#comment-retry').click();
     await blocked.page.locator('#comment-retry').waitFor();
