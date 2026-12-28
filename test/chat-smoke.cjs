@@ -193,10 +193,18 @@ async function checkLink(view, place, label) {
     assert.equal(await button.textContent(), '新しいコメント 1 件');
 
     // ボタンで最下部へ移り、ボタンは消える
-    // 次のキー操作の前にスクロールが終わったことを待てるように、押す前に記録を始める
+    // 次のキー操作の前にスクロールが終わったことを待てるように記録する。
+    // 直前の操作で起きた scrollend で成立しないように、ボタンを押した時点から、最下部に着いた終了だけを記録する
     const scrolled = await scroller.evaluateHandle(el => {
       const state = { el, ended: false };
-      el.addEventListener('scrollend', () => { state.ended = true; }, { once: true });
+      document.getElementById('chat-new').addEventListener('click', () => {
+        const record = () => {
+          if (el.scrollHeight - el.scrollTop - el.clientHeight > 2) return;
+          state.ended = true;
+          el.removeEventListener('scrollend', record);
+        };
+        el.addEventListener('scrollend', record);
+      }, { capture: true, once: true });
       return state;
     });
     await button.click();
