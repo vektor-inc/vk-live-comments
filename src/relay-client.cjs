@@ -22,6 +22,7 @@ const CLOSE_TIMEOUT_MS = 3000;
 // コメントを外した場合に、状態の文へ足す
 const REMOVED_NOTE = '受け取ったコメントは、一覧と配信画面から外しました。';
 const PREVIOUS_VIDEO_NOTE = '前の映像のコメントは、一覧と配信画面から外しました。';
+const REPLACED_NOTE = '受け取り済みのコメントは、中継サーバーから届く直近のコメントに入れ替えます。固定表示は戻りません。';
 const INCOMPATIBLE = '中継サーバーに接続できませんでした。アプリと中継サーバーのバージョンを確認してください。';
 // 再接続しない切断コードと、表示する理由
 const FATAL_CLOSE = {
@@ -62,7 +63,7 @@ class RelayClient {
    * @param {Function} [options.onChat] 追加するコメントを受け取る。
    * @param {Function} [options.onChatRemove] 消す対象を受け取る。{ videoId, ids, authors, all } か、
    *   { videoIds }（削除と追放を受け取れなくなった動画の全部）。
-   *   コメントを外した場合は true を返す。
+   *   コメントを外した場合は true を返す。videoIds の場合は、コメントを外した動画の ID を返す。
    * @param {Function} [options.checkOnline] 回線の監視に今の状態を確かめさせ、つながっていれば true を返す。
    *   変化があれば、戻る前に suspend('offline') か resume('offline') が呼ばれる。
    * @param {boolean} [options.reactionsEnabled] 保存してある表示の設定。
@@ -135,7 +136,7 @@ class RelayClient {
 
   // 部屋の映像が確定した。チャットを受け取る接続で映像が変わった場合は、前の映像と切り替え先の映像のコメントを
   // まとめて外してもらう。前の映像は削除と追放が届かなくなり、切り替え先は届き直す直近の一覧から戻る。
-  // 前の映像があり、コメントを外した場合は true
+  // removed は前の映像の、replaced は切り替え先の映像の、手元のコメントを外した場合に true
   assignVideo(videoId) {
     // 映像の指定が無かった部屋に指定した場合も、変わったと扱う
     const changed = this.assigned?.roomId === this.enteredRoomId && this.assigned.videoId !== videoId;
@@ -143,9 +144,10 @@ class RelayClient {
     const previous = [...this.roomVideos.get(this.enteredRoomId) ?? []].filter(id => id !== videoId);
     this.roomVideos.delete(this.enteredRoomId);
     this.rememberVideo(videoId);
-    if (!this.chatSubscribed || !(changed || previous.length)) return false;
     const videoIds = videoId ? [...previous, videoId] : previous;
-    return videoIds.length > 0 && this.onChatRemove({ videoIds }) === true && previous.length > 0;
+    const replacing = this.chatSubscribed && (changed || previous.length > 0) && videoIds.length > 0;
+    const gone = (replacing && this.onChatRemove({ videoIds })) || [];
+    return { removed: previous.some(id => gone.includes(id)), replaced: gone.includes(videoId) };
   }
 
   // keep 以外の部屋は、残りの削除と追放を受け取れないため、その部屋の動画のコメントを外してもらう。外した場合は true
@@ -154,7 +156,7 @@ class RelayClient {
     for (const [roomId, videoIds] of this.roomVideos) {
       if (roomId === keep) continue;
       this.roomVideos.delete(roomId);
-      if (this.onChatRemove({ videoIds: [...videoIds] }) === true) removed = true;
+      if (this.onChatRemove({ videoIds: [...videoIds] })?.length) removed = true;
     }
     return removed;
   }
@@ -535,9 +537,10 @@ class RelayClient {
     this.viewerUrl = validViewerUrl(viewerUrl, roomId) ? viewerUrl : '';
     this.videoId = typeof videoId === 'string' && VIDEO_ID.test(videoId) ? videoId : null;
     // 指定の返事を受け取る前に切れた場合は、戻った時の映像で前の映像のコメントを外す
-    if (this.videoId !== null && this.assignVideo(this.videoId)) {
-      note += PREVIOUS_VIDEO_NOTE;
-      this.switchedVideo = { roomId, videoId: this.videoId };
+    if (this.videoId !== null) {
+      const result = this.assignVideo(this.videoId);
+      note += `${result.removed ? PREVIOUS_VIDEO_NOTE : ''}${result.replaced ? REPLACED_NOTE : ''}`;
+      if (result.removed || result.replaced) this.switchedVideo = { roomId, videoId: this.videoId, ...result };
     }
     // 公開 URL を使えない応答では、覚えている部屋を置き換えない
     if (this.viewerUrl) this.room = { endpoint: this.endpoint, roomId };
@@ -564,7 +567,8 @@ class RelayClient {
    * 中継サーバーが確定した指定を返すまで、videoId は変えない。
    *
    * @param {string} videoId 動画 ID。空文字は指定の解除。
-   * @param {Function} [onRemoved] この指定で前の映像のコメントを外した場合に、結果を返す前に呼ぶ。
+   * @param {Function} [onRemoved] この指定でコメントを外した場合に、結果を返す前に { removed, replaced } を渡す。
+   *   removed は前の映像、replaced は切り替え先の映像の手元のコメント。
    * @return {Promise<boolean>} 反映を確認できたら true。送れない・切れた・部屋が無い場合は false。
    */
   setVideo(videoId, onRemoved = () => {}) {
@@ -608,9 +612,14 @@ class RelayClient {
     this.clearTimer('video');
     if (this.videoRequests.length > 0) this.expectVideo();
     this.videoId = videoId;
-    const switched = this.switchedVideo?.roomId === this.enteredRoomId && this.switchedVideo.videoId === videoId;
+    // ルームへ戻った時点で外した分は、この指定の結果でも伝える
+    const switched = this.switchedVideo?.roomId === this.enteredRoomId && this.switchedVideo.videoId === videoId
+      ? this.switchedVideo : null;
     this.switchedVideo = null;
-    if (this.assignVideo(videoId) || switched) request.onRemoved();
+    const result = this.assignVideo(videoId);
+    const removed = result.removed || Boolean(switched?.removed);
+    const replaced = result.replaced || Boolean(switched?.replaced);
+    if (removed || replaced) request.onRemoved({ removed, replaced });
     this.onStatus(this.status);
     request.resolve(true);
   }

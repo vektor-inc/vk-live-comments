@@ -596,18 +596,19 @@ test('配信 URL の欄の値を写せるのは、空で未編集の場合だけ
   assert.equal(form.canPrefill(''), false);
 });
 
-test('前の映像のコメントを外した指定だけ、結果の文の後ろに足す', () => {
+test('コメントを外した指定だけ、前の映像、切り替え先の順に結果の文の後ろに足す', () => {
   const window = {};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/viewer-video-form.js'), 'utf8'), { window });
   const { messages } = window.viewerVideoForm;
   assert.equal(messages.removed, '前の映像のコメントは、一覧と配信画面から外しました。');
   for (const [value, result] of [[VIDEO, messages.applied], ['', messages.cleared]]) {
-    for (const removed of [true, false]) {
+    for (const [removed, replaced] of [[true, true], [true, false], [false, true], [false, false]]) {
       const form = window.viewerVideoForm.create();
       const relay = { phase: 'connected', inRoom: true, videoId: value, viewerUrl: VIEWER_URL, canCreateRoom: false, returnsToRoom: true };
       form.entered(relay, value);
-      form.applied(form.sending(value), value, removed);
-      assert.equal(form.status(relay, value, true).message, removed ? `${result}${messages.removed}` : result);
+      form.applied(form.sending(value), value, { removed, replaced });
+      const notes = `${removed ? messages.removed : ''}${replaced ? messages.replaced : ''}`;
+      assert.equal(form.status(relay, value, true).message, `${result}${notes}`);
     }
   }
 });

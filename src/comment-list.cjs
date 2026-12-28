@@ -58,10 +58,10 @@ class CommentList {
    *
    * @param {Object} change { videoId, ids, authors, all } か { videoIds }。
    *   all と videoIds は個別に消さず、取得元を問わず、その動画のコメントを外す。
-   * @return {boolean} コメントを外した場合は true。
+   * @return {boolean|string[]} コメントを外した場合は true。videoIds の場合は、コメントを外した動画の ID。
    */
   apply(change) {
-    if (change.videoIds) return this.discard(c => change.videoIds.includes(c.videoId));
+    if (change.videoIds) return this.discardVideos(change.videoIds);
     if (change.all) return this.discard(c => c.videoId === change.videoId);
     return this.remove(change);
   }
@@ -110,6 +110,19 @@ class CommentList {
     return this.drop(this.matching(matches));
   }
 
+  // 複数の動画のコメントをまとめて外し、一覧か画面にあったコメントを外した動画の ID を返す
+  discardVideos(videoIds) {
+    const gone = this.matching(c => videoIds.includes(c.videoId));
+    const shown = videoIds.filter(videoId => gone.some(c => c.videoId === videoId && this.isShown(c)));
+    this.drop(gone);
+    return shown;
+  }
+
+  // 一覧か画面にあるか。表示を終えて件数の上限で一覧から外れたものは含まない
+  isShown(comment) {
+    return comment === this.playback.selected || this.comments.includes(comment);
+  }
+
   // 一覧と画面にあるコメントから選ぶ。固定表示と表示を終えた直後のものは、件数の上限で一覧から外れた後も対象にする
   matching(matches) {
     const { selected, recent } = this.playback;
@@ -118,8 +131,7 @@ class CommentList {
 
   drop(gone) {
     if (!gone.length) return false;
-    // 一覧か画面にあったものを外したか。表示を終えて件数の上限で一覧から外れたものは数えない
-    const shown = gone.some(c => c === this.playback.selected || this.comments.includes(c));
+    const shown = gone.some(c => this.isShown(c));
     // 一覧から外してから表示を更新する
     this.comments = this.comments.filter(c => !gone.includes(c));
     this.cleared.push(...gone.map(c => c.key));

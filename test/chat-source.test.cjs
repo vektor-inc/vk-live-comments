@@ -305,7 +305,7 @@ function createRelay(handlers = {}) {
   const removed = [];
   const client = new RelayClient({
     WebSocketImpl: FakeSocket, clock: { now: () => 0, setTimeout: () => 1, clearTimeout() {} },
-    onChat: comments => received.push(...comments), onChatRemove: change => removed.push(change),
+    onChat: comments => received.push(...comments), onChatRemove: change => { removed.push(change); return []; },
     ...handlers,
   });
   client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
@@ -803,10 +803,10 @@ test('前の応答のコメントを同じ応答で2件消す場合、次の表�
   assert.deepEqual([...shown], ['a', 'c']);
 });
 
-// 映像の指定の結果と、前の映像のコメントの扱い。removed は、指定の結果で外したと伝えるか
+// 映像の指定の結果と、手元のコメントの扱い。removed は前の映像、replaced は切り替え先の映像を外したと伝えるか
 const changeVideo = (t, videoId) => {
-  const state = { removed: false };
-  state.result = t.client.setVideo(videoId, () => { state.removed = true; });
+  const state = { removed: false, replaced: false };
+  state.result = t.client.setVideo(videoId, notes => Object.assign(state, notes));
   return state;
 };
 const sendOne = socket => socket.deliver({ type: 'chat', videoId: VIDEO, items: [relayItem('one')] });
@@ -947,7 +947,37 @@ test('前の映像が無い指定では、切り替え先のコメントを外�
   const change = changeVideo(t, VIDEO);
   t.socket.deliver({ type: 'video', videoId: VIDEO });
   await change.result;
-  assert.deepEqual([ids(t.list), change.removed], [[], false]);
+  assert.deepEqual([ids(t.list), change.removed, change.replaced], [[], false, true]);
+});
+
+test('切り替え先の手元のコメントを実際に外した場合だけ伝え、前の映像も外した場合は続けて並べる', async () => {
+  const PREVIOUS = '前の映像のコメントは、一覧と配信画面から外しました。';
+  const REPLACED = '受け取り済みのコメントは、中継サーバーから届く直近のコメントに入れ替えます。固定表示は戻りません。';
+  for (const previous of [true, false]) {
+    for (const replaced of [true, false]) {
+      // 返事を受け取った場合と、返事の前に切れて戻った場合
+      for (const lost of [true, false]) {
+        const t = createMacLike();
+        if (previous) sendOne(t.socket);
+        if (replaced) t.list.add(comment('destination', { videoId: OTHER_VIDEO }));
+        let change = changeVideo(t, OTHER_VIDEO);
+        let socket = t.socket;
+        if (lost) {
+          closeWith(socket, 1006);
+          t.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+          socket = t.sockets.at(-1);
+          socket.deliver({ type: 'authenticated', chat: true });
+          socket.deliver({ type: 'room', roomId: ROOM, viewerUrl: `https://relay.example.test/r/${ROOM}`, reactionsEnabled: true, videoId: OTHER_VIDEO });
+          const notes = `${previous ? PREVIOUS : ''}${replaced ? REPLACED : ''}`;
+          assert.equal(t.client.status.message, notes ? `中継サーバー 接続中。${notes}` : '中継サーバー 接続中', `${previous} ${replaced}`);
+          change = changeVideo(t, OTHER_VIDEO);
+        }
+        socket.deliver({ type: 'video', videoId: OTHER_VIDEO });
+        assert.equal(await change.result, true);
+        assert.deepEqual([change.removed, change.replaced], [previous, replaced], `${previous} ${replaced} ${lost}`);
+      }
+    }
+  }
 });
 
 test('戻った時に映像が変わっていた場合も、切り替え先の手元のコメントを一緒に外す', async () => {
