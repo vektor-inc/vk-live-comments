@@ -66,10 +66,13 @@ async function readLog(overlay) {
 // クラスの有無によらず、表示領域に残っている要素を数える
 const shownCount = overlay => overlay.evaluate(() => document.getElementById('reactions').childElementCount);
 
-// 記録を始めてから count 個以上が現れるまで待つ
+// 記録を始めてから count 個が現れるまで待ち、ちょうど count 個が同時に出ていたことを確かめる
 async function appeared(overlay, count) {
   await overlay.waitForFunction(count => globalThis.reactionLog.added.length >= count, count, { timeout: 8000 });
-  return readLog(overlay);
+  const log = await readLog(overlay);
+  assert.equal(log.added.length, count);
+  assert.equal(log.peak, count);
+  return log;
 }
 
 // 出力ウィンドウの setTimeout / clearTimeout を、テストが進める時計に差し替える。表示時間はこの時計だけで進むので、
@@ -215,8 +218,9 @@ async function openViewerPage(browser, port, roomId) {
     await recordReactions(overlay);
     await page.locator('#test-reactions').click();
     await overlay.waitForFunction(() => globalThis.reactionLog.added.length >= 10 && globalThis.reactionLog.added.every(entry => entry.loaded), null, { timeout: 8000 });
-    const tested = (await readLog(overlay)).added;
+    const { added: tested, peak } = await readLog(overlay);
     assert.equal(tested.length, 10);
+    assert.equal(peak, 10);
     assert.deepEqual([...new Set(tested.map(entry => entry.type))].sort(), ['clap', 'cracker', 'heart', 'hundred', 'surprised']);
     await gone();
 
@@ -305,7 +309,7 @@ async function openViewerPage(browser, port, roomId) {
     await until(() => videos().at(-1) === 'abcdefghijk');
     await recordReactions(overlay);
     viewer.react({ heart: 2, clap: 1 });
-    assert.equal((await appeared(overlay, 3)).added.length, 3);
+    await appeared(overlay, 3);
     await gone();
 
     // 実際の視聴者ページのパネルから送った絵文字が、配信画面に文字として出る
@@ -313,6 +317,7 @@ async function openViewerPage(browser, port, roomId) {
     const viewerPage = await openViewerPage(browser, port, roomId);
     await viewerPage.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
     await recordReactions(overlay);
+    await holdTimers(overlay);
     await viewerPage.getByRole('button', { name: 'ほかの絵文字を選ぶ' }).click();
     await viewerPage.getByRole('button', { name: '炎を送る' }).click();
     await viewerPage.getByRole('button', { name: 'コーヒーを送る' }).click();
@@ -334,6 +339,8 @@ async function openViewerPage(browser, port, roomId) {
       for (const element of document.querySelectorAll('.reaction')) for (const animation of element.getAnimations()) animation.play();
     });
     await browser.close();
+    await advance(overlay, 10000);
+    await releaseTimers(overlay);
     await gone();
 
     // 24個の上限は5種類と共通で、種類ごとに順番に出す。名前は HTML として挿入しない
@@ -343,8 +350,6 @@ async function openViewerPage(browser, port, roomId) {
     await recordReactions(overlay);
     await deliver({ '🔥': 24, '☕': 24, heart: 24 });
     const mixed = (await appeared(overlay, 24)).added;
-    assert.equal(mixed.length, 24);
-    assert.equal(await shownCount(overlay), 24);
     assert.deepEqual(['heart', '🔥', '☕'].map(type => mixed.filter(entry => entry.type === type).length), [8, 8, 8]);
     await gone();
     await recordReactions(overlay);
@@ -375,8 +380,7 @@ async function openViewerPage(browser, port, roomId) {
     await gone();
     await recordReactions(overlay);
     await deliver({ heart: 1e9, hundred: 1e9 });
-    assert.equal((await appeared(overlay, 24)).added.length, 24);
-    assert.equal(await shownCount(overlay), 24);
+    await appeared(overlay, 24);
     const layout = await overlay.evaluate(() => ({
       width: innerWidth,
       lane: document.getElementById('reactions').getBoundingClientRect().toJSON(),
@@ -403,7 +407,7 @@ async function openViewerPage(browser, port, roomId) {
     await gone();
     await recordReactions(overlay);
     await page.locator('#test-reactions').click();
-    assert.equal((await appeared(overlay, 10)).added.length, 10);
+    await appeared(overlay, 10);
     await freeze();
     await overlay.screenshot({ path: path.join(output, 'reactions-right.png') });
 
@@ -414,7 +418,7 @@ async function openViewerPage(browser, port, roomId) {
     await gone();
     await recordReactions(overlay);
     await page.locator('#test-reactions').click();
-    assert.equal((await appeared(overlay, 10)).added.length, 10);
+    await appeared(overlay, 10);
     await freeze();
     await overlay.screenshot({ path: path.join(output, 'reactions-left.png') });
     await overlay.evaluate(() => { document.body.style.background = ''; });
@@ -521,7 +525,7 @@ async function openViewerPage(browser, port, roomId) {
       await recordReactions(overlay);
       await holdTimers(overlay);
       await page.locator('#test-reactions').click();
-      assert.equal((await appeared(overlay, 10)).added.length, 10);
+      await appeared(overlay, 10);
       // 偶数番目は開始待ち、奇数番目は浮かんでいる途中にして止める
       const waiting = await overlay.evaluate(() => [...document.getElementById('reactions').children].map((image, index) => {
         const [animation] = image.getAnimations();
@@ -564,7 +568,6 @@ async function openViewerPage(browser, port, roomId) {
       BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', { heart: 1e9 });
     });
     await appeared(overlay, 24);
-    assert.equal((await readLog(overlay)).peak, 24);
     await turnOff(24);
     await page.waitForFunction(() => !document.getElementById('reaction-enabled').disabled);
     await page.locator('#reaction-enabled').check();
@@ -575,7 +578,6 @@ async function openViewerPage(browser, port, roomId) {
     await holdTimers(overlay);
     await page.locator('#test-reactions').click();
     const still = (await appeared(overlay, 10)).added;
-    assert.equal(still.length, 10);
     assert.deepEqual(still.map(entry => entry.animations), still.map(() => 0));
     await assertStillLifetime(overlay, 10);
     await releaseTimers(overlay);
@@ -585,7 +587,7 @@ async function openViewerPage(browser, port, roomId) {
     await page.waitForFunction(async () => (await window.liveComments.getState()).outputMode === 'obs');
     await recordReactions(overlay);
     viewer.react({ hundred: 1 });
-    assert.equal((await appeared(overlay, 1)).added.length, 1);
+    await appeared(overlay, 1);
 
     // 接続キーは画面の状態・ファイルの平文・ログに出ない
     assert.equal(JSON.stringify(await page.evaluate(() => window.liveComments.getState())).includes(KEY), false);
