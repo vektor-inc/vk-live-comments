@@ -1213,7 +1213,14 @@ const HELD = {
   '出しているコメントを手動で選ぶ': [t => t.playback.select(key('two')), 'two', ['two', 'three']],
   '手動で選んで消す': [t => { t.playback.select(key('four')); t.stream(); t.playback.select(key('four')); t.advance(20000); }, null, ['three', 'four']],
   '画面から消す': [t => { t.playback.hide(); t.settings.enabled = false; }, null, []],
-  'チャットストリームを無効にして有効にする': [t => { t.settings.enabled = false; t.stream(); t.settings.enabled = true; }, 'one', ['two', 'three']],
+  'チャットストリームを無効にして有効にする': [t => { t.settings.enabled = false; t.stream(); t.settings.enabled = true; }, 'one', []],
+  '画面から消した後にチャットストリームを有効にする': [t => { t.playback.hide(); t.settings.enabled = false; t.stream(); t.settings.enabled = true; }, null, []],
+  'ストリームが無効の間に手動で選ぶ': [t => { t.settings.enabled = false; t.stream(); t.playback.select(key('four')); t.stream(); t.settings.enabled = true; }, 'four', ['four']],
+  '件数を減らして戻す': [t => { t.settings.count = 1; t.stream(); t.settings.count = 2; }, 'one', ['three']],
+  '待ち時間を長くして戻す': [t => { t.playback.setDelaySeconds(300); t.stream(); t.playback.setDelaySeconds(10); }, 'one', []],
+  '待ち時間を長くして、その時間が過ぎる': [t => { t.playback.setDelaySeconds(300); t.stream(); t.advance(400000); }, null, []],
+  '手動で選んだコメントが押し出した後に、選んだコメントを配信に出さない': [t => { t.playback.select(key('four')); t.stream(); t.off('four'); }, null, ['three']],
+  '手動で選んだコメントが押し出した後に、選んだコメントを削除する': [t => { t.playback.select(key('four')); t.stream(); t.list.apply({ videoId: VIDEO, ids: ['four'] }); }, null, ['three']],
   '件数を増やす': [t => { t.settings.count = 10; }, 'one', ['two', 'three']],
   '件数を減らす': [t => { t.settings.count = 1; }, 'one', ['three']],
   削除: [t => t.list.apply({ videoId: VIDEO, ids: ['two'] }), 'one', ['three']],
@@ -1229,6 +1236,16 @@ for (const [operation, [run, selected, streamed]] of Object.entries(HELD)) {
     assert.deepEqual(t.output(), [selected, streamed]);
   });
 }
+
+test('待つ間にストリームから外れたコメントは、待ち終わったら一覧全体から選び直す', () => {
+  const t = createHeld();
+  t.settings.count = 1;
+  t.stream();
+  t.settings.count = 2;
+  assert.deepEqual(t.stream(), ['three']);
+  t.playback.hold(false);
+  assert.deepEqual(t.stream(), ['two', 'three']);
+});
 
 test('チャットストリームが無効のまま待ち始めた場合は、有効にしても待ち終わるまで出さない', () => {
   const t = createHeld({ streamEnabled: false });

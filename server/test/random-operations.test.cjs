@@ -60,8 +60,9 @@ async function run(seed, counts) {
   let pinned = null;
   // 削除と追放の続きを待っているはずか
   let held = false;
-  // 待つ間にストリームに出てよいコメント
-  let allowed = new Set();
+  // 直前にストリームに出たコメントと、待つ間に手動で選んで表示中のコメント
+  let streamed = new Set();
+  let picked = null;
   const streamSettings = { enabled: true, count: 10000 };
   // 今のルームで割り当てたか受け取った動画と、最後に確定した映像
   const roomVideos = new Set();
@@ -106,13 +107,12 @@ async function run(seed, counts) {
     if (!list || bulk) return;
     const { selected } = playback;
     const stream = selectStream(list.comments, streamSettings, macClock.now());
-    for (const c of list.comments) if (playback.held && c.blocked) allowed.delete(c.key);
+    if (selecting && playback.held && selected) picked = selected.key;
+    if (!playback.held || picked !== selected?.key) picked = null;
     if (playback.held) {
-      if (selecting && selected) allowed.add(selected.key);
-      for (const c of stream) expect(allowed.has(c.key), '待つ間にコメントがストリームに新しく出た', c.key);
-    } else {
-      allowed = new Set(stream.map((c) => c.key));
+      for (const c of stream) expect(streamed.has(c.key) || c.key === picked, '待つ間に外れていたコメントがストリームに出た', c.key);
     }
+    streamed = new Set(stream.map((c) => c.key));
     for (const c of [...stream, ...(selected ? [selected] : [])]) {
       expect(!gone(c), '消すと分かっているコメントが配信に出た', c.key);
       expect(!off.has(c.key), '配信に出さないコメントが配信に出た', c.key);
@@ -410,6 +410,8 @@ async function run(seed, counts) {
     }],
     [2, '画面から消す', () => {
       pinned = null;
+      // アプリはチャットストリームも止める
+      streamSettings.enabled = false;
       playback.hide();
     }],
     // 自動表示を再開すると、固定表示は時間で消える表示に戻る
