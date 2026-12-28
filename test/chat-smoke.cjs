@@ -190,9 +190,18 @@ async function checkLink(view, place, label) {
 
     // 一覧はキーボードでスクロールできる
     await scroller.focus();
+    await painted(page);
     const before = await scroller.evaluate(el => el.scrollTop);
-    await page.keyboard.press('PageUp');
-    await until(async () => await scroller.evaluate(el => el.scrollTop) < before);
+    // 描画が遅いと直後のキーが無視されることがあるため、動くまで間隔を空けて押し直す
+    let pressedAt = 0;
+    await until(async () => {
+      if (await scroller.evaluate(el => el.scrollTop) < before) return true;
+      if (Date.now() - pressedAt >= 200) {
+        await page.keyboard.press('PageUp');
+        pressedAt = Date.now();
+      }
+      return false;
+    });
 
     for (const [name, size] of [['pc', { width: 1280, height: 720 }], ['landscape', { width: 844, height: 390 }], ['phone-320', { width: 320, height: 568 }]]) {
       await page.setViewportSize(size);
