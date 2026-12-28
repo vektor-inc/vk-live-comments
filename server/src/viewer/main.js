@@ -11,6 +11,12 @@
   };
   const roomId = location.pathname.slice('/r/'.length);
   const view = window.createViewerView();
+  const chat = window.createChatList({
+    scroller: document.getElementById('chat-scroll'),
+    list: document.getElementById('chat-list'),
+    button: document.getElementById('chat-new'),
+    announcer: document.getElementById('chat-announce'),
+  });
   // 最後に接続に成功した後（まだ無ければページを開いた後）に、接続できない状態を通ったか
   let troubled = false;
   let wasLimited = false;
@@ -20,6 +26,14 @@
     WebSocketImpl: window.WebSocket,
     clock,
     isOnline: () => navigator.onLine,
+    onChat: (change) => {
+      if (change.type === 'chatRemove') chat.remove(change);
+      else {
+        if (change.reset) chat.reset(connection.chatVideoId);
+        chat.add(change.items);
+      }
+      render();
+    },
     onChange: (state) => {
       if (state.phase === 'reconnecting' || state.phase === 'failed') troubled = true;
       const reconnected = state.phase === 'connected' && troubled;
@@ -48,7 +62,7 @@
     const sendable = released && connection.phase === 'connected' && connection.enabled && connection.canSendReaction();
     // 確認で接続し直すことがあるため、状態はこの後に読む
     const { state } = connection;
-    const screen = window.viewerState(state, sender);
+    const screen = window.viewerState(state, sender, chat.size > 0);
     view.render(screen);
     // 裏のタブでは読めないため、表示時間を数えない
     sender.noticeShown(screen.noticeShown && !document.hidden);
@@ -86,4 +100,6 @@
 
   connection.start({ online: navigator.onLine });
   render();
+  // スクリプトが動いたため、読み込み直しの案内は要らない
+  document.getElementById('boot-note')?.remove();
 })();

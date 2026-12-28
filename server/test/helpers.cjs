@@ -141,13 +141,13 @@ async function until(condition) {
  * @param {Object} [config] 上書きする設定。
  * @param {Object} [limits] 上書きする上限。
  */
-async function startServer(t, config = {}, limits = {}) {
+async function startServer(t, config = {}, limits = {}, fetchImpl) {
   const clock = createFakeClock();
   const logs = [];
   const logger = { info: (line) => logs.push(line), error: (line) => logs.push(line) };
   const server = createRelayServer({
     broadcasterKey: KEY, port: 0, host: '127.0.0.1', allowedOrigin: ORIGIN, trustFlyClientIp: false, ...config,
-  }, { clock, logger, limits });
+  }, { clock, logger, limits, fetchImpl });
   const { port } = await server.listen();
   const clients = [];
   t.after(async () => {
@@ -176,11 +176,12 @@ async function startServer(t, config = {}, limits = {}) {
     return { client, room, roomId: room.roomId };
   }
 
-  // 接続直後に届く受け付け状態と映像まで受け取って返す
+  // 接続直後に届く受け付け状態・映像・チャットの状態まで受け取って返す
   async function viewer(roomId, headers = {}) {
     const client = await connect(`/ws/rooms/${roomId}`, { origin: ORIGIN, headers });
     client.state = await client.next();
     client.video = await client.next();
+    client.chatStatus = await client.next();
     return client;
   }
 

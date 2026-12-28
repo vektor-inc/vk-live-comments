@@ -19,6 +19,7 @@
     let bandTimer;
     let shownVideoId = null;
     let noteKey = '';
+    let emptyKey;
     const announceTimers = {};
 
     // 画面に出さない読み上げ文
@@ -34,6 +35,16 @@
       // 取り決めが合わない場合は、接続し直すだけでは直らないためページを読み込み直す
       $('retry').textContent = reload ? 'ページを再読み込み' : '再接続する';
       $('band').classList.toggle('filled', text.length > 0);
+    }
+
+    // リンクは、指定した場所の1つだけを出す
+    function renderLink(link) {
+      for (const place of ['band', 'empty']) {
+        const anchor = $(`${place}-link`);
+        const shown = link?.place === place;
+        anchor.hidden = !shown;
+        if (shown) anchor.href = link.url;
+      }
     }
 
     // 同じ内容は書き直さない。再接続中の帯は、すぐ直る場合に出さないよう遅らせる
@@ -66,7 +77,15 @@
       announce,
       retract,
 
-      render({ pill, band, buttons, line }) {
+      render({ pill, band, buttons, line, empty, link }) {
+        const emptyText = empty.join('');
+        if (emptyText !== emptyKey) {
+          emptyKey = emptyText;
+          // 読み上げの対象は消さずに中身だけを変え、空の間は余白を付けない
+          $('chat-empty').replaceChildren(...phrases(empty));
+          $('chat-state').classList.toggle('filled', Boolean(emptyText));
+        }
+        renderLink(link);
         $('pill-text').textContent = pill.text;
         $('pill').dataset.tone = pill.tone;
         renderBand(band);

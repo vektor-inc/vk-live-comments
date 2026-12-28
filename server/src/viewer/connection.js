@@ -10,6 +10,33 @@
   const TICK_MS = 3000;
   // 時刻がこれ以上飛んだらスリープとみなす。裏のタブはタイマーが約1分間隔になるため、それより長くする
   const SLEEP_GAP_MS = 75000;
+  const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+  const CHAT_STATUSES = ['disabled', 'none', 'waiting', 'active', 'quota', 'error', 'unavailable', 'ended'];
+
+  // 一覧を捨てる変更
+  const CLEAR = () => ({ type: 'chat', reset: true, items: [] });
+
+  /**
+   * chatRemove を、一覧の変更にする。受け付ける形は docs/spec.md の「ライブチャット」。
+   *
+   * @param {Object} message chatRemove。
+   * @param {string} videoId 一覧に出している動画。
+   * @return {?Object} 一覧の変更。使わない通知は null。
+   */
+  function removal({ videoId: target, ids, authors, all }, videoId) {
+    if (typeof target !== 'string' || !VIDEO_ID.test(target) || target !== videoId) return null;
+    if (!Array.isArray(ids) || !Array.isArray(authors) || !['undefined', 'boolean'].includes(typeof all)) return null;
+    // 個別に消せない場合は、一覧を捨てる。個別の指定を併せ持つ通知は使わない
+    if (all) return ids.length || authors.length ? null : CLEAR();
+    return {
+      type: 'chatRemove',
+      ids: ids.filter((id) => typeof id === 'string'),
+      authors: authors.filter((ban) => typeof ban?.by === 'string' && Number.isFinite(ban.before)),
+    };
+  }
+
+  const isMessage = (item) => ['id', 'name', 'text', 'avatar', 'by'].every((key) => typeof item?.[key] === 'string')
+    && Number.isFinite(item.at);
 
   window.ViewerConnection = class ViewerConnection {
     /**
@@ -21,15 +48,21 @@
      * @param {Function} [options.isOnline] 回線がつながっていれば true を返す。
      * @param {Function} [options.random] 0 以上 1 未満の乱数。
      * @param {Function} [options.onChange] 状態が変わったときに呼ぶ。
+     * @param {Function} [options.onChat] 一覧の変更を受け取る（{ type: 'chat' | 'chatRemove', ... }）。
      */
-    constructor({ url, WebSocketImpl, clock, random = Math.random, onChange = () => {}, isOnline = () => true }) {
-      Object.assign(this, { url, WebSocketImpl, clock, random, onChange, isOnline });
+    constructor({ url, WebSocketImpl, clock, random = Math.random, onChange = () => {}, isOnline = () => true, onChat = () => {} }) {
+      Object.assign(this, { url, WebSocketImpl, clock, random, onChange, isOnline, onChat });
+      // null は、まだ通知が届いていない
+      this.chatStatus = null;
+      this.closeReason = '';
       // connecting / connected / reconnecting / failed / incompatible / closed / unavailable
       this.phase = 'connecting';
       this.everConnected = false;
       this.enabled = false;
       // null は、まだ通知が届いていない
       this.videoId = null;
+      // 一覧に出している動画
+      this.chatVideoId = '';
       this.retries = 0;
       this.generation = 0;
       this.interruptions = 0;
@@ -42,7 +75,8 @@
     }
 
     get state() {
-      return { phase: this.phase, everConnected: this.everConnected, enabled: this.enabled, videoId: this.videoId };
+      const { phase, everConnected, enabled, videoId, chatStatus, closeReason } = this;
+      return { phase, everConnected, enabled, videoId, chatStatus, closeReason };
     }
 
     start({ online = true } = {}) {
@@ -140,10 +174,11 @@
       socket?.close(1000);
     }
 
-    // 再接続をやめる
-    end(phase) {
+    // 再接続をやめる。削除と追放をすべて受け取れた場合（roomClosed）のほかは、確かめられない一覧を残さない
+    end(phase, { complete = false } = {}) {
       this.stopped = true;
       this.discard();
+      if (!complete) this.onChat(CLEAR());
       this.update(phase);
     }
 
@@ -182,7 +217,10 @@
       });
       socket.addEventListener('close', (event) => {
         if (!current()) return;
-        if (event.code === 4000) this.end('closed');
+        if (event.code === 4000) {
+          this.closeReason ||= event.reason || '';
+          this.end('closed');
+        }
         else if (event.code === 4404) this.end(this.everConnected ? 'closed' : 'unavailable');
         else if ([4400, 1008, 1009].includes(event.code)) this.end('incompatible');
         else this.lost();
@@ -241,8 +279,18 @@
       } else if (message?.type === 'video' && /^(?:[A-Za-z0-9_-]{11})?$/.test(message.videoId)) {
         this.videoId = message.videoId;
         this.update();
+      } else if (message?.type === 'chatStatus' && CHAT_STATUSES.includes(message.status)) {
+        this.chatStatus = message.status;
+        this.update();
+      } else if (message?.type === 'chat' && Array.isArray(message.items)) {
+        if (typeof message.videoId === 'string') this.chatVideoId = message.videoId;
+        this.onChat({ type: 'chat', reset: message.reset === true, items: message.items.filter(isMessage) });
+      } else if (message?.type === 'chatRemove') {
+        const change = removal(message, this.chatVideoId);
+        if (change) this.onChat(change);
       } else if (message?.type === 'roomClosed') {
-        this.end('closed');
+        this.closeReason = typeof message.reason === 'string' ? message.reason : '';
+        this.end('closed', { complete: true });
       }
     }
 

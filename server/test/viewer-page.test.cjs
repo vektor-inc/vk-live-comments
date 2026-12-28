@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 const { ORIGIN, rejectedStatus, startServer } = require('./helpers.cjs');
 const { REACTIONS } = require('../src/protocol.cjs');
 
@@ -60,11 +62,13 @@ test('視聴者ページの応答ヘッダーは、必要な資産と接続だ�
   assert.equal(headers['x-robots-tag'], 'noindex');
   assert.equal(headers.connection, 'close');
   assert.deepEqual(headers['content-security-policy'].split('; '), [
-    "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self'",
+    "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' https://ggpht.com https://*.ggpht.com https://googleusercontent.com https://*.googleusercontent.com",
     `connect-src 'self' ${ORIGIN.replace('https:', 'wss:')}`, 'frame-src https://www.youtube-nocookie.com',
     "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
   ]);
 });
+
+const GUARD = '/assets/guard.js';
 
 test('ページが参照する資産をすべて返し、インラインのスクリプトとスタイルは使わない', async (t) => {
   const context = await startServer(t);
@@ -75,9 +79,39 @@ test('ページが参照する資産をすべて返し、インラインのス�
   for (const url of urls) {
     const asset = await get(context.base, url);
     assert.equal(asset.status, 200, url);
-    assert.equal(asset.headers['cache-control'], 'public, max-age=300', url);
+    // 版の合わない場合を扱うスクリプトは、ブラウザに残さない
+    assert.equal(asset.headers['cache-control'], url === GUARD ? 'no-store' : 'public, max-age=300', url);
     assert.equal(asset.headers['x-content-type-options'], 'nosniff', url);
     assert.match(asset.headers['content-type'], /^(text\/css|text\/javascript|image\/svg\+xml)/, url);
+  }
+});
+
+test('資産の URL には内容から作る版が入り、版の無い URL は返さない', async (t) => {
+  const context = await startServer(t);
+  const { body } = await get(context.base, `/r/${ROOM}`);
+  const all = [...body.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((match) => match[1]);
+  // 版の合わない場合を扱うスクリプトは、前の版のページからも読める固定の URL で、ほかの資産より先に読む
+  assert.equal(all[0], GUARD);
+  assert.match(body, /<script src="\/assets\/guard\.js"><\/script>/);
+  const urls = all.slice(1);
+  const versions = new Set(urls.map((url) => url.split('/')[2]));
+  assert.equal(versions.size, 1);
+  const [version] = versions;
+  assert.match(version, /^[0-9a-f]{16}$/);
+
+  // 版は、配信する資産の名前・長さ・内容から決まる（内容が変われば URL が変わる）
+  const names = [
+    'viewer.css', 'connection.js', 'sender.js', 'view-state.js', 'view.js', 'chat-list.js', 'main.js',
+    ...REACTIONS.map((name) => `reactions/${name}.svg`),
+  ];
+  const digest = crypto.createHash('sha256');
+  for (const name of names) {
+    const file = fs.readFileSync(path.join(__dirname, '../src/viewer', name));
+    digest.update(`${name}\0${file.length}\0`).update(file);
+  }
+  assert.equal(version, digest.digest('hex').slice(0, 16));
+  for (const name of ['chat-list.js', 'viewer.css', 'reactions/heart.svg']) {
+    assert.equal((await get(context.base, `/assets/${name}`)).status, 404, name);
   }
 });
 
@@ -237,4 +271,62 @@ test('視聴者ページは、画面の端まで広げる指定をしない', ()
   const read = (file) => fs.readFileSync(path.join(__dirname, '../src/viewer', file), 'utf8');
   assert.doesNotMatch(read('index.html'), /viewport-fit/);
   assert.doesNotMatch(read('viewer.css'), /safe-area-inset/);
+});
+
+test('前の版のページが版の無い URL で読むスクリプトには、読み込み直すスクリプトを返す', async (t) => {
+  const context = await startServer(t);
+  // main の視聴者ページの HTML（この版より前に配ったもの）
+  const previous = fs.readFileSync(path.join(__dirname, 'fixtures/viewer-previous.html'), 'utf8');
+  const scripts = [...previous.matchAll(/<script src="([^"]+)"/g)].map((match) => match[1]);
+  assert.equal(scripts.length, 5);
+  for (const url of scripts) {
+    const response = await get(context.base, url);
+    assert.equal(response.status, 200, url);
+    assert.equal(response.headers['cache-control'], 'no-store', url);
+    assert.match(response.headers['content-type'], /^text\/javascript/, url);
+    assert.equal(response.body, fs.readFileSync(path.join(__dirname, '../src/viewer/reload.js'), 'utf8'), url);
+  }
+});
+
+test('前の版のページの読み込み直しは一度だけで、読み込み直さない場合は案内を一度だけ出す', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/viewer/reload.js'), 'utf8');
+  const element = (tag) => ({
+    tag, children: [], attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; },
+    append(...nodes) { this.children.push(...nodes); },
+  });
+  const texts = (node) => [node.textContent, ...(node.children ?? []).flatMap(texts)].filter(Boolean);
+  // 前の版のページは、5つの URL から同じスクリプトを読む
+  const run = (sessionStorage, reload) => {
+    let reloads = 0;
+    const app = element('div');
+    const boxes = [];
+    const document = {
+      getElementById: (id) => (id === 'app' ? app : boxes.find((box) => box.id === id) ?? null),
+      createElement: element,
+      body: { prepend: (node) => boxes.push(node) },
+    };
+    const context = vm.createContext({ sessionStorage, document, location: { reload: () => { reloads += 1; reload?.(); } } });
+    context.window = context;
+    for (let i = 0; i < 5; i += 1) {
+      try { vm.runInContext(source, context); } catch (error) { assert.equal(error.message, 'refused'); }
+    }
+    return { reloads, app, boxes };
+  };
+  const stored = new Map();
+  const storage = { getItem: (key) => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) };
+  const first = run(storage);
+  assert.deepEqual([first.reloads, first.boxes.length], [1, 0]);
+
+  const cases = {
+    読み込み直しても前の版のまま: run(storage),
+    記録できない: run({ getItem: () => null, setItem: () => { throw new Error('blocked'); } }),
+    読み込み直しに失敗: run({ getItem: () => null, setItem() {} }, () => { throw new Error('refused'); }),
+  };
+  for (const [name, { boxes, app }] of Object.entries(cases)) {
+    assert.equal(boxes.length, 1, name);
+    assert.deepEqual(texts(boxes[0]), ['ページを読み込めませんでした。', '読み込み直す'], name);
+    assert.equal(app.attributes.hidden, '', name);
+  }
+  assert.equal(cases.記録できない.reloads, 0);
 });

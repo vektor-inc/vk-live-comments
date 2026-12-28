@@ -107,10 +107,24 @@ async function createBroadcaster(port) {
     const broadcaster = await createBroadcaster(port);
     const room = await broadcaster.room({ type: 'createRoom' });
     const url = `${origin}/r/${room.roomId}`;
-    const page = await open(url, { colorScheme: 'light', reducedMotion: 'no-preference' });
+    const page = await open(url, { colorScheme: 'light', reducedMotion: 'no-preference' }, async target => {
+      // チャット欄の大きさが変わった後の処理が終わったことを待てるように、終わった時の大きさを残す
+      await target.addInitScript(() => {
+        window.ResizeObserver = class extends window.ResizeObserver {
+          constructor(callback) {
+            super((entries, observer) => {
+              callback(entries, observer);
+              for (const { target: el } of entries) {
+                if (el.id === 'chat-scroll') window.chatResized = { width: innerWidth, height: innerHeight, clientWidth: el.clientWidth, clientHeight: el.clientHeight };
+              }
+            });
+          }
+        };
+      });
+    });
 
-    // 接続できると受信中になり、映像は未指定
-    await pill(page, '受信中');
+    // API キーの無いサーバーは、接続できると「接続中」になる。映像は未指定
+    await pill(page, '接続中');
     assert.deepEqual(await disabled(page), all('false'));
     assert.equal(await bandText(page), '');
     assert.equal(await page.locator('#video-note').textContent(), '配信の映像は、まだ指定されていません。指定されると、ここに表示されます。');
@@ -122,7 +136,7 @@ async function createBroadcaster(port) {
     const regions = await page.locator('[role="status"], [role="alert"], [aria-live]').evaluateAll(list => list.map(el => ({
       id: el.id, mixed: el.querySelectorAll('button, [role="status"], [role="alert"], [aria-live]').length,
     })));
-    assert.deepEqual(regions, ['band-text', 'band-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
+    assert.deepEqual(regions, ['load-error', 'band-text', 'band-announce', 'chat-empty', 'chat-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
     assert.equal(await page.locator('#retry').evaluate(el => el.closest('[role="status"], [role="alert"], [aria-live]')), null);
 
     // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
@@ -130,7 +144,7 @@ async function createBroadcaster(port) {
     const shared = await open(`${url}?fbclid=Shared123&utm_source=sns`, {}, async target => {
       target.on('websocket', socket => sharedSockets.push(socket.url()));
     });
-    await pill(shared, '受信中');
+    await pill(shared, '接続中');
     assert.deepEqual(sharedSockets, [`${origin.replace('http:', 'ws:')}/ws/rooms/${room.roomId}`]);
     await shared.context().close();
 
@@ -153,6 +167,52 @@ async function createBroadcaster(port) {
     broadcaster.send({ type: 'setReactionsEnabled', enabled: true });
     await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
     await page.frameLocator('#video iframe').locator('body').waitFor();
+
+    // このページでコメントを読めない場合は、YouTube で開くリンクを出す
+    const link = page.locator('#empty-link');
+    assert.equal(await link.getAttribute('href'), `https://www.youtube.com/watch?v=${SECOND_VIDEO}`);
+    assert.equal(await link.getAttribute('target'), '_blank');
+    assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+    // 字の外側も押せる
+    const area = await link.evaluate(el => {
+      el.scrollIntoView({ block: 'center' });
+      const box = el.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const hit = y => document.elementFromPoint(x, y)?.id;
+      return { height: box.height, line: parseFloat(getComputedStyle(el).lineHeight), edges: [hit(box.top - 6.5), hit(box.top + 34.5)] };
+    });
+    // 1行のリンクの高さは行の高さのままで、見た目の余白は増やさない
+    assert.ok(Math.abs(area.height - area.line) < .1, `${area.height} / ${area.line}`);
+    assert.deepEqual(area.edges, ['empty-link', 'empty-link']);
+    assert.deepEqual(await page.locator('#chat-state').evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.rowGap, style.paddingTop, style.paddingLeft, parseFloat(style.paddingBottom).toFixed(1)];
+    }), ['8px', '8px', '16px', '13.6']);
+    assert.equal(await page.locator('#band-link').isHidden(), true);
+    await shot(page, 'phone-youtube-link');
+
+    // 低い画面でも、最初の画面にリアクションボタンが収まる
+    // 375x550 は文が欄からあふれるかが字の形で変わるため、あふれていることは 320x568 で確かめる
+    for (const { overflows, ...size } of [{ width: 320, height: 568, overflows: true }, { width: 375, height: 550 }]) {
+      await page.evaluate(() => { window.chatResized = null; });
+      await page.setViewportSize(size);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      // 指定した大きさと位置になり、その大きさでのチャット欄の処理が終わってから確かめる
+      await page.waitForFunction(({ width, height }) => {
+        const chat = document.getElementById('chat-scroll');
+        const done = window.chatResized;
+        return innerWidth === width && innerHeight === height && scrollY === 0 && done?.width === width && done.height === height
+          && done.clientWidth === chat.clientWidth && done.clientHeight === chat.clientHeight;
+      }, size, { timeout: 15000 });
+      assert.ok((await box(page, '#buttons')).bottom <= size.height, `${size.width}x${size.height}: ${(await box(page, '#buttons')).bottom}`);
+      // 空の状態の文は、欄からあふれていても先頭が隠れない
+      const chat = await page.locator('#chat-scroll').evaluate(el => ({ top: el.scrollTop, over: el.scrollHeight > el.clientHeight }));
+      if (overflows) assert.equal(chat.over, true, `${size.width}x${size.height} の文があふれていません。`);
+      assert.equal(chat.top, 0, `${size.width}x${size.height} のスクロール位置`);
+      assert.ok((await box(page, '#chat-empty')).top >= (await box(page, '#chat-scroll')).top, `${size.width}x${size.height} の文`);
+      await shot(page, `phone-first-view-${size.width}x${size.height}`);
+    }
+    await page.setViewportSize(PHONE);
 
     // 押すと手元に反応が出て、まとめて配信者へ届く。初回だけ案内を出す
     await page.getByRole('button', { name: 'ハートを送る' }).click();
@@ -221,6 +281,25 @@ async function createBroadcaster(port) {
     assert.equal(await noHorizontalScroll(page), true);
     await shot(page, 'pc-light');
 
+    // hidden を付けた要素は、ほかのスタイルの指定があっても表示しない
+    for (const size of [PHONE, { width: 1280, height: 720 }]) {
+      await page.setViewportSize(size);
+      assert.deepEqual(await page.evaluate(() => {
+        const filled = [...document.querySelectorAll('.band, .chat-state')].filter(el => !el.classList.contains('filled'));
+        filled.forEach(el => el.classList.add('filled'));
+        const shown = [...document.querySelectorAll('body *')].filter(el => !['SCRIPT', 'STYLE'].includes(el.tagName)).filter(el => {
+          const before = el.hasAttribute('hidden');
+          el.setAttribute('hidden', '');
+          const display = getComputedStyle(el).display;
+          if (!before) el.removeAttribute('hidden');
+          return display !== 'none';
+        }).map(el => el.id || el.className || el.tagName);
+        filled.forEach(el => el.classList.remove('filled'));
+        return shown;
+      }), [], `${size.width}x${size.height}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+
     // 横向きは2列で、見出し行を隠しても読み上げには残し、6個が1列に収まる
     for (const size of [{ width: 568, height: 320 }, { width: 844, height: 390 }]) {
       await page.setViewportSize(size);
@@ -270,14 +349,15 @@ async function createBroadcaster(port) {
     const names = ['ハートを送る', '拍手を送る', '驚いている顔を送る', 'クラッカーを送る', '100点を送る'];
     await page.evaluate(() => document.activeElement.blur());
     await page.reload();
-    await pill(page, '受信中');
+    await pill(page, '接続中');
     const focused = [];
-    for (let i = 0; i < 8 && focused.length < 5; i++) {
+    for (let i = 0; i < 9 && focused.length < 6; i++) {
       await page.keyboard.press('Tab');
       const name = await page.evaluate(() => document.activeElement.getAttribute('aria-label'));
       if (name) focused.push(name);
     }
-    assert.deepEqual(focused, names);
+    // コメント一覧はキーボードでスクロールできるため、ボタンの前に止まる
+    assert.deepEqual(focused, ['コメント一覧', ...names]);
     assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
     const before = broadcaster.reactions().length;
     await page.keyboard.press('Enter');
@@ -304,7 +384,7 @@ async function createBroadcaster(port) {
     broadcaster.close();
     await line(page, 'いまはリアクションを受け付けていません。');
     assert.deepEqual(await disabled(page), all('true'));
-    assert.equal(await page.locator('#pill-text').textContent(), '受信中');
+    assert.equal(await page.locator('#pill-text').textContent(), '接続中');
     const back = await createBroadcaster(port);
     await back.room({ type: 'joinRoom', roomId: room.roomId });
     await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
@@ -313,7 +393,7 @@ async function createBroadcaster(port) {
     // 受付の終了。ボタンは押せないまま残し、映像も消さない
     back.send({ type: 'endRoom' });
     await pill(page, '配信終了');
-    assert.equal(await bandText(page), 'このページでのリアクションの受付は終了しました。');
+    assert.equal(await bandText(page), '配信は終了しました。コメントとリアクションの受付も終了しています。');
     assert.equal(await page.locator('#retry').isHidden(), true);
     assert.equal(await buttons(page).count(), 5);
     assert.deepEqual(await disabled(page), all('true'));
@@ -403,7 +483,7 @@ async function createBroadcaster(port) {
     await pill(mocked, '再接続中');
     assert.equal(await mocked.locator('#band-announce').textContent(), '');
     await runUntil('切断');
-    assert.equal(await bandText(mocked), '接続が切れました。リアクションは送れません。');
+    assert.equal(await bandText(mocked), '接続が切れました。コメントを表示できず、リアクションも送れません。');
 
     // 内容の食い違いによる切断は、再接続せずに案内する
     mode = 'incompatible';
@@ -420,6 +500,117 @@ async function createBroadcaster(port) {
     await mocked.getByRole('button', { name: 'ページを再読み込み' }).click();
     await mocked.waitForFunction(() => window.beforeReload === undefined);
     await until(() => sockets === attempts + 2);
+
+    // ページと資産の版が合わない場合（配備の切り替え中に開いた場合）。スクリプトの失敗は、この中だけで起きる
+    for (const kind of ['old-page', 'missing-module']) {
+      const stale = await browser.newContext({ viewport: PHONE });
+      await stale.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await stale.newPage();
+      const blocked = [];
+      view.on('console', message => { if (/Content Security Policy/i.test(message.text())) blocked.push(message.text()); });
+      let documents = 0;
+      view.on('request', request => { if (request.resourceType() === 'document' && /\/r\//.test(request.url())) documents += 1; });
+      // 最初に開いたページの資産は、配備が切り替わって無くなった扱いにする。ページ本体は差し替えない
+      // （差し替えると、Chromium がローカル宛ての WebSocket を止める）
+      if (kind === 'old-page') {
+        await view.route(/\/assets\/[0-9a-f]{16}\//, route => (documents === 1 ? route.fulfill({ status: 404, body: '' }) : route.continue()));
+      }
+      // 入口のスクリプトは読めて、途中の1つだけが無い
+      if (kind === 'missing-module') await view.route('**/assets/*/view.js', route => route.fulfill({ status: 404, body: '' }));
+      const room = await (await createBroadcaster(port)).room({ type: 'createRoom' });
+      await view.goto(`${origin}/r/${room.roomId}`);
+      if (kind === 'old-page') {
+        await pill(view, '接続中');
+        assert.equal(await view.locator('#load-error').isHidden(), true);
+      } else {
+        await view.locator('#load-error').waitFor({ state: 'visible' });
+        assert.equal(await view.locator('#app').isHidden(), true);
+        assert.equal(await view.locator('#boot-note').count(), 0);
+        await shot(view, 'phone-load-error');
+        // PC と横向きの2列でも、本体は消えて、案内が最初の画面に見える
+        for (const size of [{ width: 1280, height: 720 }, { width: 899, height: 700 }, { width: 667, height: 375 }, { width: 568, height: 320 }, PHONE]) {
+          const label = `${size.width}x${size.height}`;
+          await view.setViewportSize(size);
+          await view.evaluate(() => window.scrollTo(0, 0));
+          assert.equal(await view.locator('#app').isHidden(), true, label);
+          const notice = await box(view, '#load-error');
+          assert.ok(notice.top >= 0 && notice.bottom <= size.height, `${label}: ${notice.top}-${notice.bottom}`);
+          await shot(view, `load-error-${label}`);
+        }
+      }
+      await wait(1000);
+      // 読み込み直すのは一度だけ
+      assert.equal(documents, 2, kind);
+      assert.deepEqual(blocked, []);
+      await stale.close();
+    }
+
+    // この版より前の HTML（main の視聴者ページ）から切り替える。版の無い URL を読むため、読み込み直して今の版になる
+    const previous = await fs.readFile(path.join(__dirname, '../server/test/fixtures/viewer-previous.html'), 'utf8');
+    const scripts = ['connection.js', 'sender.js', 'view-state.js', 'view.js', 'main.js'];
+    const cases = {
+      'どれもキャッシュに無い': [],
+      // 前の版の main.js だけが残っている（ほかが無いまま動くと失敗する）
+      'main.js だけがキャッシュにある': ['main.js'],
+      'main.js だけがキャッシュに無い': scripts.slice(0, -1),
+      '読み込み直しても前の版の HTML が返る': [],
+    };
+    for (const [label, cached] of Object.entries(cases)) {
+      const context = await browser.newContext({ viewport: PHONE });
+      await context.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await context.newPage();
+      const again = label === '読み込み直しても前の版の HTML が返る';
+      let documents = 0;
+      await view.route(/\/r\//, route => {
+        documents += 1;
+        return documents === 1 || again ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: previous }) : route.continue();
+      });
+      for (const name of cached) {
+        await view.route(`**/assets/${name}`, route => route.fulfill({ contentType: 'text/javascript', body: name === 'main.js' ? 'window.createViewerView();' : '' }));
+      }
+      const room = await (await createBroadcaster(port)).room({ type: 'createRoom' });
+      await view.goto(`${origin}/r/${room.roomId}`);
+      await until(() => documents === 2, label);
+      if (!again) {
+        await pill(view, '接続中');
+        assert.equal(await view.locator('#boot-note').count(), 0, label);
+      }
+      await wait(1000);
+      assert.equal(documents, 2, label);
+      if (again) {
+        // 読み込み直さない場合は、案内と手動のリンクを1つだけ出し、「接続しています…」は残さない
+        const retry = view.getByRole('link', { name: '読み込み直す' });
+        assert.equal(await retry.count(), 1);
+        assert.equal(await view.getByRole('alert').getByText('ページを読み込めませんでした。').isVisible(), true);
+        assert.equal(await view.locator('#app').isHidden(), true);
+        await shot(view, 'phone-previous-page');
+        await view.setViewportSize({ width: 320, height: 480 });
+        await view.emulateMedia({ colorScheme: 'dark' });
+        await shot(view, 'phone-previous-page-320-dark');
+        // 押す前のページにもリンクが出ているため、読み込み直しの完了を待つ
+        await Promise.all([view.waitForEvent('load'), retry.click()]);
+        await until(() => documents === 3, label);
+        await retry.waitFor();
+      }
+      await context.close();
+    }
+
+    // 前の版へ戻した直後は、今の版の HTML が読む資産がどれも無い。最初の HTML の案内がそのまま出る。
+    // スタイルだけを読めた場合は、しばらく残ったときに出る
+    for (const [label, missing] of [['資産がどれも無い', /\/assets\//], ['スクリプトがどれも無い', /\/assets\/.*\.js$/]]) {
+      const context = await browser.newContext({ viewport: PHONE });
+      await context.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await context.newPage();
+      await view.route(missing, route => route.fulfill({ status: 404, body: '' }));
+      const room = await (await createBroadcaster(port)).room({ type: 'createRoom' });
+      await view.goto(`${origin}/r/${room.roomId}`);
+      const note = view.locator('#boot-note');
+      assert.equal(await note.textContent(), '表示が変わらないときは、ページを読み込み直してください。', label);
+      if (label === 'スクリプトがどれも無い') assert.equal(await note.isVisible(), false, label);
+      await note.waitFor({ state: 'visible', timeout: 10000 });
+      await shot(view, label === '資産がどれも無い' ? 'phone-boot-note-unstyled' : 'phone-boot-note');
+      await context.close();
+    }
 
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

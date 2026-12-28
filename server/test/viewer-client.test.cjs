@@ -277,11 +277,11 @@ test('状態ごとの表示の名前、帯、ボタン、下の1行', () => {
   assert.deepEqual(view('reconnecting'), ['再接続中', '接続が切れました。自動で再接続しています。', false, 'off', '']);
   assert.deepEqual(view('reconnecting', { everConnected: false }),
     ['再接続中', '接続できていません。自動でもう一度試しています。', false, 'off', '']);
-  assert.deepEqual(view('failed'), ['切断', '接続が切れました。リアクションは送れません。', true, 'off', '']);
+  assert.deepEqual(view('failed'), ['切断', '接続が切れました。コメントを表示できず、リアクションも送れません。', true, 'off', '']);
   assert.deepEqual(view('failed', { everConnected: false }), ['切断', '接続できませんでした。', true, 'off', '']);
   assert.deepEqual(view('incompatible'),
     ['切断', '接続できませんでした。再読み込みしても直らない場合は、配信者にお知らせください。', true, 'off', '']);
-  assert.deepEqual(view('closed'), ['配信終了', 'このページでのリアクションの受付は終了しました。', false, 'off', '']);
+  assert.deepEqual(view('closed'), ['受付終了', 'このページでのコメントとリアクションの受付は終了しました。配信が続いている場合は、YouTube で視聴できます。', false, 'off', '']);
 });
 
 test('回線が切れた状態で開くと、戻るまで試行せず、戻ったら接続する', () => {
@@ -503,6 +503,7 @@ function createPage({ hidden = false, online = true } = {}) {
     replaceChildren(...children) { this.textContent = children.map((child) => child.textContent).join(''); },
     querySelector: () => null,
     append: (child) => { frames.push(child); },
+    remove() { this.removed = true; },
   });
   const document = Object.assign(new EventTarget(), { hidden, getElementById: element, createElement: () => ({ textContent: '' }) });
   const navigator = { onLine: online };
@@ -537,6 +538,8 @@ function createPage({ hidden = false, online = true } = {}) {
       renderVideo: view.renderVideo, showUnavailable() {}, pressed: () => { shown.pressed++; }, focusBand() {},
     };
   };
+  // 一覧の画面操作は、ブラウザの操作テスト（test/viewer-smoke.cjs）で確かめる
+  window.createChatList = () => ({ size: 0, reset() {}, add() {}, remove() {} });
   run('main.js');
   const last = () => sockets.at(-1);
   const enable = (enabled = true) => last().deliver({ type: 'reactionsEnabled', enabled });
@@ -1002,7 +1005,7 @@ function dropAndWait(p) {
 for (const [name, retries, happen, pill] of [
   ['再び切断した', 1, (p) => p.last().drop(), '再接続中'],
   ['再試行が終わった', 10, (p) => p.last().drop(), '切断'],
-  ['配信が終了した', 1, (p) => p.last().deliver({ type: 'roomClosed' }), '配信終了'],
+  ['配信が終了した', 1, (p) => p.last().deliver({ type: 'roomClosed', reason: 'ended' }), '配信終了'],
   ['非互換になった', 1, (p) => p.last().drop(4400), '切断'],
 ]) {
   test(`再接続の直後に${name}場合は、「接続しました。」を消す`, () => {

@@ -1,3 +1,5 @@
+const { authorKey } = require('./author-key.cjs');
+
 function videoIdFrom(value) {
   const input = String(value || '').trim();
   if (/^[\w-]{11}$/.test(input)) return input;
@@ -17,8 +19,8 @@ function videoIdFrom(value) {
 }
 
 class YouTubeChat {
-  constructor({ onComment, onStatus, fetchImpl = fetch, schedule = setTimeout, cancel = clearTimeout }) {
-    Object.assign(this, { onComment, onStatus, fetchImpl, schedule, cancel });
+  constructor({ onComment, onStatus, onRemove = () => {}, fetchImpl = fetch, schedule = setTimeout, cancel = clearTimeout }) {
+    Object.assign(this, { onComment, onStatus, onRemove, fetchImpl, schedule, cancel });
     this.status = { phase: 'idle', message: 'YouTube 未接続' };
     this.generation = 0;
   }
@@ -71,6 +73,7 @@ class YouTubeChat {
     // ヘッダーで送れない文字があると fetch が送信前に失敗し、ネットワークの案内になるため、先に確かめる
     if (!/^[\x21-\x7e]+$/.test(key.trim())) throw new Error('APIキーを確認してください。');
     this.disconnect();
+    this.videoId = videoId;
     const generation = this.generation;
     this.abort = new AbortController();
     this.key = key.trim();
@@ -89,17 +92,45 @@ class YouTubeChat {
     }
   }
 
+  // 応答の中の削除と追放を、まとめて通知する。
+  // 返すのは、配信の終了が含まれるか（ended）と、本文がこの応答の削除と追放に当たるか（removes）
+  moderate(items) {
+    const ids = new Set();
+    const banned = new Map();
+    const channelKey = item => authorKey(item.snippet.authorChannelId || item.authorDetails?.channelId);
+    let ended = false;
+    for (const item of items) {
+      const snippet = item?.snippet;
+      if (snippet?.type === 'messageDeletedEvent') ids.add(snippet.messageDeletedDetails?.deletedMessageId);
+      else if (snippet?.type === 'tombstone') ids.add(item.id);
+      else if (snippet?.type === 'userBannedEvent') {
+        const by = authorKey(snippet.userBannedDetails?.bannedUserDetails?.channelId);
+        if (by) banned.set(by, Math.max(Date.parse(snippet.publishedAt) || Date.now(), banned.get(by) ?? 0));
+      } else if (snippet?.type === 'chatEndedEvent') ended = true;
+    }
+    const valid = [...ids].filter(id => typeof id === 'string' && id);
+    const authors = [...banned].map(([by, before]) => ({ by, before }));
+    if (valid.length || authors.length) this.onRemove({ videoId: this.videoId, ids: valid, authors });
+    const removes = item => ids.has(item.id) || Date.parse(item.snippet.publishedAt) <= banned.get(channelKey(item));
+    return { ended, removes };
+  }
+
   async poll(generation, initial = false) {
     try {
       const data = await this.request('liveChat/messages', { liveChatId: this.chatId, part: 'snippet,authorDetails', maxResults: '200', ...(this.token ? { pageToken: this.token } : {}) });
       if (generation !== this.generation) return;
       this.token = data.nextPageToken;
-      for (const item of data.items || []) {
-        if (item.snippet?.hasDisplayContent && item.snippet.displayMessage) {
-          this.onComment({ id: `youtube:${item.id}`, author: item.authorDetails?.displayName || '視聴者', avatarUrl: item.authorDetails?.profileImageUrl || '', text: item.snippet.displayMessage, timestamp: item.snippet.publishedAt, source: 'youtube' });
+      const items = data.items || [];
+      // 同じ応答の削除と追放を、本文より先に反映する
+      const { ended, removes } = this.moderate(items);
+      for (const item of items) {
+        const snippet = item?.snippet;
+        if (['messageDeletedEvent', 'tombstone', 'userBannedEvent', 'chatEndedEvent'].includes(snippet?.type)) continue;
+        if (snippet?.hasDisplayContent && snippet.displayMessage && !removes(item)) {
+          this.onComment({ id: `youtube:${item.id}`, videoId: this.videoId, author: item.authorDetails?.displayName || '視聴者', avatarUrl: item.authorDetails?.profileImageUrl || '', text: snippet.displayMessage, timestamp: snippet.publishedAt, source: 'youtube', authorKey: authorKey(snippet.authorChannelId || item.authorDetails?.channelId) });
         }
       }
-      if (data.offlineAt) { this.key = null; this.update('idle', 'ライブ配信が終了しました。'); return; }
+      if (data.offlineAt || ended) { this.key = null; this.update('idle', 'ライブ配信が終了しました。'); return; }
       this.update('connected', 'YouTube 接続中');
       // YouTubeが指定した間隔を守り、過剰な取得を防ぐ。
       this.timer = this.schedule(() => this.poll(generation), Math.max(5000, Number(data.pollingIntervalMillis) || 5000));

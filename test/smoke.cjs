@@ -48,7 +48,7 @@ const os = require('node:os');
     avatarState.selected = avatarState.comments[2];
     const deliver = state => app.evaluate(({ BrowserWindow }, state) => {
       BrowserWindow.getAllWindows().find(w => w.getTitle() === 'VK Live Comments').webContents.send('state', state);
-      BrowserWindow.getAllWindows().find(w => w.getTitle() === 'VK Live Comments - コメント出力').webContents.send('overlay', { selected: state.selected, fontSize: state.fontSize, blockedIds: state.comments.filter(c => c.blocked).map(c => c.id), entranceEffect: state.entranceEffect });
+      BrowserWindow.getAllWindows().find(w => w.getTitle() === 'VK Live Comments - コメント出力').webContents.send('overlay', { selected: state.selected, fontSize: state.fontSize, blockedComments: state.comments.filter(c => c.blocked), entranceEffect: state.entranceEffect });
     }, state);
     await deliver(avatarState);
     await page.waitForFunction(() => document.querySelector('#preview-avatar img')?.naturalWidth > 0 && !document.querySelector('#preview-avatar img').hidden);

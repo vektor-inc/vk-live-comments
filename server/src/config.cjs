@@ -15,7 +15,8 @@ class ConfigError extends Error {
  * 環境変数からサーバーの設定を組み立てる。
  *
  * @param {Object} env 環境変数。
- * @return {{broadcasterKey: string, port: number, host: string, allowedOrigin: string, trustFlyClientIp: boolean}} 設定。
+ * @return {{broadcasterKey: string, port: number, host: string, allowedOrigin: string, trustFlyClientIp: boolean,
+ *   youtubeApiKey: string}} 設定。
  */
 function loadConfig(env) {
   // 配信者の接続キー
@@ -47,8 +48,15 @@ function loadConfig(env) {
     throw new ConfigError('TRUST_FLY_CLIENT_IP は true か false にしてください。');
   }
 
+  // YouTube の API キー（省略可）。省略した場合はチャットを取得しない
+  const youtubeApiKey = env.YOUTUBE_API_KEY || '';
+  if (youtubeApiKey && !/^[A-Za-z0-9_-]{10,200}$/.test(youtubeApiKey)) {
+    throw new ConfigError('YOUTUBE_API_KEY の形式が違います。空白や引用符を含めずに指定してください。');
+  }
+
   return {
     broadcasterKey,
+    youtubeApiKey,
     port: Number(portText),
     host: env.HOST || '0.0.0.0',
     allowedOrigin,

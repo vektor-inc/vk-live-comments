@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { REACTIONS } = require('./protocol.cjs');
@@ -11,6 +12,8 @@ const TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
+// 前の版のページが、版の無い URL で読むスクリプト
+const PREVIOUS_SCRIPTS = ['connection.js', 'sender.js', 'view-state.js', 'view.js', 'main.js'];
 // 配信する資産はこの一覧だけ
 const ASSETS = [
   'viewer.css',
@@ -18,6 +21,7 @@ const ASSETS = [
   'sender.js',
   'view-state.js',
   'view.js',
+  'chat-list.js',
   'main.js',
   ...REACTIONS.map((name) => `reactions/${name}.svg`),
 ];
@@ -36,7 +40,7 @@ function createViewerPage(allowedOrigin) {
       "default-src 'none'",
       "script-src 'self'",
       "style-src 'self'",
-      "img-src 'self'",
+      "img-src 'self' https://ggpht.com https://*.ggpht.com https://googleusercontent.com https://*.googleusercontent.com",
       `connect-src 'self' ${socketOrigin}`,
       'frame-src https://www.youtube-nocookie.com',
       "base-uri 'none'",
@@ -50,15 +54,26 @@ function createViewerPage(allowedOrigin) {
     Connection: 'close',
   };
 
-  function load(file, cacheControl) {
-    return {
-      body: fs.readFileSync(path.join(DIRECTORY, file)),
-      headers: { ...headers, 'Content-Type': TYPES[path.extname(file)], 'Cache-Control': cacheControl },
-    };
+  function load(body, file, cacheControl) {
+    return { body, headers: { ...headers, 'Content-Type': TYPES[path.extname(file)], 'Cache-Control': cacheControl } };
   }
+  const read = (file) => fs.readFileSync(path.join(DIRECTORY, file));
 
-  const page = load('index.html', 'no-store');
-  const assets = new Map(ASSETS.map((file) => [`/assets/${file}`, load(file, 'public, max-age=300')]));
+  // 資産の URL には内容から作る版を入れ、更新後のページが、ブラウザに残った前の版の資産を読まないようにする
+  const files = ASSETS.map((file) => [file, read(file)]);
+  const digest = crypto.createHash('sha256');
+  for (const [file, body] of files) digest.update(`${file}\0${body.length}\0`).update(body);
+  const prefix = `/assets/${digest.digest('hex').slice(0, 16)}/`;
+
+  // 版の合わない資産を読もうとしたページを扱うスクリプトだけは、版の無い固定の URL にする
+  const guard = '/assets/guard.js';
+  const html = read('index.html').toString('utf8').replaceAll('"/assets/', `"${prefix}`).replace(`"${prefix}guard.js"`, `"${guard}"`);
+  const page = load(Buffer.from(html), 'index.html', 'no-store');
+  const assets = new Map(files.map(([file, body]) => [`${prefix}${file}`, load(body, file, 'public, max-age=300')]));
+  assets.set(guard, load(read('guard.js'), 'guard.js', 'no-store'));
+  // 版の無い URL を読む前の版のページには、読み込み直すスクリプトを返す。どれか1つを取得すれば読み直せる
+  const reload = load(read('reload.js'), 'reload.js', 'no-store');
+  for (const file of PREVIOUS_SCRIPTS) assets.set(`/assets/${file}`, reload);
 
   return {
     handle(request, response) {

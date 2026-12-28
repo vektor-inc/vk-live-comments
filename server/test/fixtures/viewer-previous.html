@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <title>ライブ配信</title>
+  <link rel="stylesheet" href="/assets/viewer.css">
+  <script src="/assets/connection.js" defer></script>
+  <script src="/assets/sender.js" defer></script>
+  <script src="/assets/view-state.js" defer></script>
+  <script src="/assets/view.js" defer></script>
+  <script src="/assets/main.js" defer></script>
+</head>
+<body>
+  <main class="app" id="app">
+    <header class="head"><h1>ライブ配信</h1></header>
+    <div class="video" id="video"><p class="video-note" id="video-note"></p></div>
+    <section class="chat" aria-labelledby="chat-title">
+      <div class="chat-head">
+        <h2 id="chat-title">チャット</h2>
+        <span class="pill" id="pill"><span class="pill-dot" aria-hidden="true"></span><span id="pill-text">接続しています…</span></span>
+      </div>
+      <div class="band" id="band" tabindex="-1">
+        <p id="band-text" role="status"></p>
+        <button type="button" class="retry" id="retry" hidden>再接続する</button>
+        <span class="visually-hidden" id="band-announce" role="status"></span>
+      </div>
+      <p class="empty chat-body"><span>このページには、</span><span>まだチャットが</span><span>表示されません。</span></p>
+    </section>
+    <section class="comment" aria-label="コメント">
+      <p class="empty"><span>このページでは、</span><span>まだコメントを</span><span>投稿できません。</span></p>
+    </section>
+    <div class="reactions">
+      <div class="buttons" id="buttons" role="group" aria-label="リアクション">
+        <button type="button" class="reaction" data-type="heart" aria-label="ハートを送る" title="ハートを送る" aria-disabled="true"><img src="/assets/reactions/heart.svg" alt=""></button>
+        <button type="button" class="reaction" data-type="clap" aria-label="拍手を送る" title="拍手を送る" aria-disabled="true"><img src="/assets/reactions/clap.svg" alt=""></button>
+        <button type="button" class="reaction" data-type="surprised" aria-label="驚いている顔を送る" title="驚いている顔を送る" aria-disabled="true"><img src="/assets/reactions/surprised.svg" alt=""></button>
+        <button type="button" class="reaction" data-type="cracker" aria-label="クラッカーを送る" title="クラッカーを送る" aria-disabled="true"><img src="/assets/reactions/cracker.svg" alt=""></button>
+        <button type="button" class="reaction" data-type="hundred" aria-label="100点を送る" title="100点を送る" aria-disabled="true"><img src="/assets/reactions/hundred.svg" alt=""></button>
+      </div>
+      <p class="line"><span id="line-text" role="status"></span><span class="visually-hidden" id="line-announce" role="status"></span></p>
+    </div>
+    <section class="unavailable" id="unavailable" hidden>
+      <h2>この URL は現在使えません</h2>
+      <p><span>URL が正しいか、</span><span>配信者の案内を確認してください。</span></p>
+    </section>
+    <span class="visually-hidden" id="page-announce" role="status"></span>
+  </main>
+</body>
+</html>

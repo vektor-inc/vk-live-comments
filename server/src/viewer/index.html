@@ -6,14 +6,21 @@
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="light dark">
   <title>ライブ配信</title>
+  <script src="/assets/guard.js"></script>
   <link rel="stylesheet" href="/assets/viewer.css">
   <script src="/assets/connection.js" defer></script>
   <script src="/assets/sender.js" defer></script>
   <script src="/assets/view-state.js" defer></script>
   <script src="/assets/view.js" defer></script>
+  <script src="/assets/chat-list.js" defer></script>
   <script src="/assets/main.js" defer></script>
 </head>
 <body>
+  <p class="boot-note" id="boot-note"><span>表示が変わらないときは、</span><span>ページを読み込み直してください。</span></p>
+  <div class="load-error" id="load-error" role="alert" hidden>
+    <p>ページを読み込めませんでした。</p>
+    <p><a href="">読み込み直す</a></p>
+  </div>
   <main class="app" id="app">
     <header class="head"><h1>ライブ配信</h1></header>
     <div class="video" id="video"><p class="video-note" id="video-note"></p></div>
@@ -25,9 +32,20 @@
       <div class="band" id="band" tabindex="-1">
         <p id="band-text" role="status"></p>
         <button type="button" class="retry" id="retry" hidden>再接続する</button>
+        <a class="youtube-link" id="band-link" target="_blank" rel="noopener noreferrer" hidden>YouTube でコメントを開く</a>
         <span class="visually-hidden" id="band-announce" role="status"></span>
       </div>
-      <p class="empty chat-body"><span>このページには、</span><span>まだチャットが</span><span>表示されません。</span></p>
+      <div class="chat-body">
+        <div class="chat-scroll" id="chat-scroll" tabindex="0" role="region" aria-label="コメント一覧">
+          <div class="chat-state" id="chat-state">
+            <p class="empty chat-empty" id="chat-empty" role="status"></p>
+            <a class="youtube-link" id="empty-link" target="_blank" rel="noopener noreferrer" hidden>YouTube でコメントを開く</a>
+          </div>
+          <ul class="chat-list" id="chat-list"></ul>
+        </div>
+        <button type="button" class="chat-new" id="chat-new" hidden></button>
+        <span class="visually-hidden" id="chat-announce" role="status"></span>
+      </div>
     </section>
     <section class="comment" aria-label="コメント">
       <p class="empty"><span>このページでは、</span><span>まだコメントを</span><span>投稿できません。</span></p>

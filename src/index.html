@@ -79,6 +79,8 @@
           <div class="connection-actions"><button type="submit" id="connect" class="primary">YouTubeに接続</button><button type="button" id="disconnect" class="secondary" disabled>切断</button></div>
         </form>
         <p class="connection-message" id="connection-message" role="status">公開中のライブ配信からコメントを取得します。</p>
+        <p class="connection-message relay-no-chat" id="relay-no-chat" role="status"></p>
+        <div id="source-lock" class="source-lock" hidden><p class="help">中継サーバーに接続している間は、YouTube への直接の接続は使えません。直接取得するには、「視聴者ページ」の「切断」を押してください。切断している間は、視聴者のリアクションを受け付けません。</p><button type="button" id="open-source-settings" class="secondary">視聴者ページの設定へ</button></div>
       </section>
       <section class="connection-section viewer-section" aria-labelledby="viewer-title">
         <div class="section-heading"><div><p class="eyebrow">VIEWER PAGE</p><h2 id="viewer-title">視聴者ページ</h2></div><span id="relay-status" class="status">未接続</span></div>
@@ -86,7 +88,8 @@
           <label for="relay-url">中継サーバーの URL</label><input type="text" id="relay-url" required placeholder="https://…" autocomplete="off" spellcheck="false">
           <label for="relay-key">配信者用の接続キー <span id="relay-key-status" class="muted">未保存</span></label><input type="password" id="relay-key" required autocomplete="off" spellcheck="false">
           <p class="help">接続キーは視聴者に知らせないでください。接続に成功すると保存し、次回からは入力せずに接続できます。</p>
-          <div class="connection-actions"><button type="submit" id="relay-connect" class="primary">中継サーバーに接続</button><button type="button" id="relay-disconnect" class="secondary" disabled>切断</button></div>
+          <div class="connection-actions"><button type="submit" id="relay-connect" class="primary">中継サーバーに接続</button><button type="button" id="relay-disconnect" class="secondary" aria-describedby="relay-disconnect-help" disabled>切断</button></div>
+          <p class="help" id="relay-disconnect-help" hidden>切断すると、中継サーバー経由のコメントは一覧と配信画面から外れます。</p>
         </form>
         <p class="connection-message" id="relay-message" role="status"></p>
         <p class="connection-message error save-error" id="relay-save-error" role="status"></p>
@@ -95,6 +98,7 @@
           <label for="viewer-video">視聴者ページに映す YouTube の配信 URL</label>
           <input type="text" id="viewer-video" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off" spellcheck="false">
           <button type="submit" id="apply-video" class="secondary" disabled>映像を反映</button>
+          <p class="help" id="apply-video-help" hidden>映像を変えるか消すと、前の映像のコメントは一覧と配信画面から外れます。</p>
           <p class="connection-message" id="viewer-video-message" role="status"></p>
         </form>
         <div id="viewer-url-block" class="viewer-url-block" hidden>

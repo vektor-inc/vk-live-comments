@@ -13,6 +13,7 @@ const BROADCASTER_MESSAGES = {
   endRoom: {},
   setReactionsEnabled: { enabled: 'boolean' },
   setVideo: { videoId: 'string' },
+  subscribeChat: {},
 };
 // 省略できる項目。joinRoom の表示のオン／オフは、旧版の Mac アプリは送らない
 const OPTIONAL_FIELDS = {

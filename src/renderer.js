@@ -87,11 +87,11 @@ function renderList() {
   const isNew = comment => Number.isFinite(comment.receivedAt) && now - comment.receivedAt < 10000;
   const expires = current.comments.filter(isNew).map(c => c.receivedAt + 10000);
   if (expires.length) newCommentTimer = setTimeout(renderList, Math.max(1, Math.min(...expires) - now));
-  const retainedIds = new Set(current.comments.map(c => c.id));
-  for (const id of animatedComments) if (!retainedIds.has(id)) animatedComments.delete(id);
+  const retained = new Set(current.comments.map(c => c.key));
+  for (const key of animatedComments) if (!retained.has(key)) animatedComments.delete(key);
   const query = $('search').value.trim().toLocaleLowerCase();
   const shown = current.comments.filter(c => `${c.author} ${c.text}`.toLocaleLowerCase().includes(query));
-  const signature = JSON.stringify([shown.map(c => [c, isNew(c)]), current.selected?.id]);
+  const signature = JSON.stringify([shown.map(c => [c, isNew(c)]), current.selected?.key]);
   if (signature === listSignature) return;
   listSignature = signature;
   const oldScroll = $('comments').scrollTop;
@@ -104,12 +104,12 @@ function renderList() {
     item.type = 'button';
     item.className = 'comment-item';
     item.classList.toggle('is-new', isNew(comment));
-    if (isNew(comment) && !animatedComments.has(comment.id)) {
+    if (isNew(comment) && !animatedComments.has(comment.key)) {
       item.classList.add('is-arriving');
-      animatedComments.add(comment.id);
+      animatedComments.add(comment.key);
     }
-    item.dataset.commentId = comment.id;
-    item.setAttribute('aria-pressed', String(current.selected?.id === comment.id));
+    item.dataset.commentId = comment.key;
+    item.setAttribute('aria-pressed', String(current.selected?.key === comment.key));
     item.disabled = Boolean(comment.blocked);
     const meta = document.createElement('span');
     meta.className = 'comment-meta';
@@ -130,12 +130,12 @@ function renderList() {
     const text = document.createElement('span');
     text.className = 'comment-body';
     text.textContent = comment.text;
-    item.title = comment.blocked ? '配信には出しません' : current.selected?.id === comment.id ? 'もう一度クリックして消す' : 'クリックして今すぐ表示';
+    item.title = comment.blocked ? '配信には出しません' : current.selected?.key === comment.key ? 'もう一度クリックして消す' : 'クリックして今すぐ表示';
     const avatar = document.createElement('span');
     avatar.className = 'avatar';
     window.commentAvatar.render(avatar, comment);
     item.append(avatar, meta, text);
-    item.addEventListener('click', () => perform(() => api.select(comment.id)));
+    item.addEventListener('click', () => perform(() => api.select(comment.key)));
     const row = document.createElement('div');
     row.className = 'comment-row';
     row.classList.toggle('is-blocked', Boolean(comment.blocked));
@@ -143,16 +143,16 @@ function renderList() {
     moderation.className = 'comment-moderation';
     const status = document.createElement('span');
     status.className = 'queue-status';
-    status.dataset.queueStatus = comment.id;
+    status.dataset.queueStatus = comment.key;
     const label = document.createElement('label');
     label.className = 'switch-label';
     const allowed = document.createElement('input');
     allowed.type = 'checkbox';
-    allowed.dataset.moderationId = comment.id;
+    allowed.dataset.moderationId = comment.key;
     allowed.setAttribute('role', 'switch');
     allowed.setAttribute('aria-label', `${comment.author}のコメントを配信に出す`);
     allowed.checked = !comment.blocked;
-    allowed.addEventListener('change', () => perform(() => api.setBlocked(comment.id, !allowed.checked)));
+    allowed.addEventListener('change', () => perform(() => api.setBlocked(comment.key, !allowed.checked)));
     label.append(allowed, '配信に出す');
     moderation.append(status, label);
     row.append(item, moderation);
@@ -169,9 +169,9 @@ function renderList() {
 
 function updateCountdowns() {
   if (!current) return;
-  const byId = new Map(current.comments.map(c => [c.id, c]));
+  const byKey = new Map(current.comments.map(c => [c.key, c]));
   for (const element of $('comments').querySelectorAll('[data-queue-status]')) {
-    const comment = byId.get(element.dataset.queueStatus);
+    const comment = byKey.get(element.dataset.queueStatus);
     if (!comment) continue;
     const seconds = Math.max(0, Math.ceil((comment.readyAt - Date.now()) / 1000));
     element.textContent = comment.displayStatus === 'pending'
@@ -187,6 +187,43 @@ let shownRelayUrl;
 let shownViewerUrl = '';
 // 接続先の欄の URL へ接続した場合に、作った部屋へ戻るか
 let urlReturnsToRoom = false;
+
+// 中継サーバー経由の取得の状態。[状態の名前, 説明, 取得できていないか]
+const RELAY_CHAT = {
+  none: ['配信未指定', '「視聴者ページ」の欄で映す配信を指定すると、コメントを取得します。'],
+  waiting: ['配信待ち', 'ライブチャットの開始を待っています。'],
+  active: ['中継で受信中', '中継サーバー経由でコメントを受け取っています。'],
+  quota: ['取得停止', 'YouTube API の利用枠を使い切りました。利用枠は日本時間の 17 時（夏時間は 16 時）に戻ります。それまでは YouTube でコメントを確認してください。取得は 15 分ごとに自動で試し直します。', true],
+  error: ['取得停止', 'YouTube から取得できません。自動で取得し直します。', true],
+  config: ['取得停止', '中継サーバーの YouTube API の設定に問題があります。API キーと API の有効化を確認してください。', true],
+  unavailable: ['取得停止', 'この配信のチャットは取得できません。映像の指定と、配信のチャットの設定を確認してください。', true],
+  ended: ['配信終了', 'ライブ配信が終了しました。'],
+};
+
+// 中継サーバーがチャットを配らないときの案内
+const RELAY_NO_CHAT = {
+  keyMissing: '接続中の中継サーバーはチャットを取得しないため、視聴者ページにコメントは表示されません。表示するには、中継サーバーの環境変数 YOUTUBE_API_KEY を設定して起動し直し、接続し直してください。この一覧には「YouTubeに接続」でコメントを取り込めます。',
+  unsupported: '接続中の中継サーバーはチャットに対応していないため、視聴者ページにコメントは表示されません。表示するには、中継サーバーを最新版にし、環境変数 YOUTUBE_API_KEY を設定して起動し直してから、接続し直してください。この一覧には「YouTubeに接続」でコメントを取り込めます。',
+};
+
+// コメントの取得元の状態。中継サーバーが配る間は、直接の接続を始められない
+function renderSource({ connection, relay }) {
+  const relayed = relay.phase === 'connected' && relay.chatSupported;
+  const { phase } = connection;
+  const [label, message, failed] = relayed
+    ? RELAY_CHAT[relay.chatStatus] ?? RELAY_CHAT.none
+    : [{ idle: '未接続', connecting: '接続中…', connected: '接続中', error: '接続エラー' }[phase], connection.message, phase === 'error'];
+  $('connection-status').textContent = label;
+  $('connection-status').classList.toggle('active', relayed ? relay.chatStatus === 'active' : phase === 'connected');
+  // 同じ文を書き直すと読み上げが繰り返されるため、変わった時だけ入れる
+  if ($('connection-message').textContent !== message) $('connection-message').textContent = message;
+  $('connection-message').classList.toggle('error', Boolean(failed));
+  $('source-lock').hidden = !relayed;
+  const noChat = relay.phase === 'connected' && !relay.chatSupported;
+  const noChatText = noChat ? RELAY_NO_CHAT[relay.chatKeyMissing ? 'keyMissing' : 'unsupported'] : '';
+  if ($('relay-no-chat').textContent !== noChatText) $('relay-no-chat').textContent = noChatText;
+  if (relayed) $('connect').disabled = true;
+}
 
 function renderReactions(state) {
   if (!reactionOperation) $('reaction-enabled').checked = state.reactionsEnabled;
@@ -215,6 +252,11 @@ function renderVideoForm(relay) {
   if ($('viewer-video-message').textContent !== message) $('viewer-video-message').textContent = message;
   $('viewer-video-message').classList.toggle('error', error);
   $('apply-video').disabled = !relay.inRoom || relay.videoId === null;
+  // 前の映像のコメントを外すのは、中継サーバーがチャットを配っていて、映像を指定している間
+  const removes = relay.phase === 'connected' && relay.chatSupported && Boolean(relay.videoId);
+  $('apply-video-help').hidden = !removes;
+  if (removes) $('apply-video').setAttribute('aria-describedby', 'apply-video-help');
+  else $('apply-video').removeAttribute('aria-describedby');
 }
 
 // 接続先の URL の読み方は、接続を始めるメインプロセスに任せる
@@ -235,7 +277,7 @@ async function applyVideo() {
   try {
     result = await api.setVideo(value);
   } finally {
-    if (result.ok) videoForm.applied(request, result.videoId);
+    if (result.ok) videoForm.applied(request, result.videoId, result);
     else if (result.invalid) videoForm.invalid(request);
     else videoForm.failed(request);
     renderVideoForm(current.relay);
@@ -255,7 +297,7 @@ async function prefillVideo() {
   if (current) renderVideoForm(current.relay);
 }
 
-function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin }) {
+function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCreateRoom, hasSavedKey, keyOrigin, chatSupported }) {
   const busy = ['connecting', 'reconnecting', 'connected'].includes(phase);
   // 入力中の URL は上書きせず、保存された値が変わったときだけ反映する
   if (url !== shownRelayUrl) {
@@ -272,6 +314,7 @@ function renderRelay({ phase, message, error, saveError, url, viewerUrl, canCrea
   $('relay-connect').disabled = busy || relayForm.operating;
   // 保存したキーの読み出し中や保存中も、取り消せるようにする
   $('relay-disconnect').disabled = !(busy || relayForm.operating);
+  $('relay-disconnect-help').hidden = !(phase === 'connected' && chatSupported);
   $('relay-message').textContent = error || message;
   $('relay-message').classList.toggle('error', Boolean(error) || phase === 'error');
   // 同じ文を書き直すと読み上げが繰り返されるため、変わった時だけ入れる
@@ -304,7 +347,7 @@ function render(state) {
   }
   $('count').textContent = state.comments.length;
   layoutEditor.setLayout(draftLayout || state.commentLayout);
-  previewTransition.update(previewComment(), state.comments.filter(c => c.blocked).map(c => c.id), state.entranceEffect);
+  previewTransition.update(previewComment(), { blockedComments: state.comments.filter(c => c.blocked), clearedKeys: state.clearedKeys }, state.entranceEffect);
   applyPreviewLayout();
   $('edit-layout').setAttribute('aria-pressed', String(layoutDemo));
   $('edit-layout').textContent = layoutDemo ? '調整用サンプルを閉じる' : '位置・幅を調整';
@@ -330,10 +373,8 @@ function render(state) {
     $('display').dataset.signature = signature;
   }
   $('display').value = state.displayId;
-  const { phase, message } = state.connection;
+  const { phase } = state.connection;
   const busy = ['connecting', 'connected'].includes(phase);
-  $('connection-status').textContent = { idle: '未接続', connecting: '接続中…', connected: '接続中', error: '接続エラー' }[phase];
-  $('connection-status').classList.toggle('active', phase === 'connected');
   $('connect').disabled = busy || keyOperation;
   $('disconnect').disabled = !busy;
   $('video-url').disabled = busy;
@@ -346,8 +387,7 @@ function render(state) {
     : '一度保存すれば、次回からは配信URLだけで接続できます。接続時にも自動で保存します。';
   $('save-key').disabled = busy || keyOperation || !$('api-key').value.trim();
   $('delete-key').disabled = busy || keyOperation || !state.hasSavedKey;
-  $('connection-message').textContent = message;
-  $('connection-message').classList.toggle('error', phase === 'error');
+  renderSource(state);
   renderReactions(state);
   renderRelay(state.relay);
   const enteredRoom = videoForm.entered(state.relay, $('viewer-video').value);
@@ -482,11 +522,13 @@ $('reaction-enabled').addEventListener('change', () => perform(async () => {
   } finally { reactionOperation = false; $('reaction-enabled').disabled = false; render(current); }
 }));
 $('test-reactions').addEventListener('click', () => perform(() => api.testReactions()));
-$('open-viewer-settings').addEventListener('click', () => {
+function openViewerSettings() {
   $('viewer-title').scrollIntoView({ block: 'start' });
-  const target = $('relay-url').disabled ? $('relay-disconnect') : $('relay-url');
+  const target = $(relayForm.settingsField($('relay-url').disabled, current?.relay));
   target.focus({ preventScroll: true });
-});
+}
+$('open-viewer-settings').addEventListener('click', openViewerSettings);
+$('open-source-settings').addEventListener('click', openViewerSettings);
 $('relay-url').addEventListener('input', () => {
   if (current) renderRelayKey(current.relay);
   checkRoomReturn().catch(notice);

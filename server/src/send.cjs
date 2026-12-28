@@ -26,7 +26,17 @@ function transmit(socket, bytes, write) {
  * @return {boolean} 送信を始めたら true。
  */
 function send(socket, message) {
-  const data = JSON.stringify(message);
+  return sendData(socket, JSON.stringify(message));
+}
+
+/**
+ * 組み立て済みの JSON を、send() と同じ上限で送る。
+ *
+ * @param {WebSocket} socket 送り先。
+ * @param {string} data 送る内容。
+ * @return {boolean} 送信を始めたら true。
+ */
+function sendData(socket, data) {
   return transmit(socket, Buffer.byteLength(data), () => socket.send(data));
 }
 
@@ -51,4 +61,4 @@ function sendPing(socket) {
   return transmit(socket, 0, () => socket.ping());
 }
 
-module.exports = { FRAME_HEADER_BYTES, MAX_BUFFERED_BYTES, send, sendPing, sendPong };
+module.exports = { FRAME_HEADER_BYTES, MAX_BUFFERED_BYTES, send, sendData, sendPing, sendPong };

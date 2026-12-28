@@ -57,10 +57,12 @@ p {
 .line span span,
 .band p span,
 .unavailable p span,
-.video-note span {
+.video-note span,
+.boot-note span {
   display: inline-block;
 }
 
+a:focus-visible,
 button:focus-visible,
 .band:focus-visible {
   outline: 3px solid var(--accent);
@@ -207,20 +209,184 @@ h2 {
   cursor: pointer;
 }
 
+/* YouTube へのリンク */
+.youtube-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent);
+  font-size: .875rem;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+/* 見た目の高さを増やさず、押せる範囲だけを上下に広げる。
+   上へは、直前の文との間隔の 8px までにして、残りは下へ広げる */
+.youtube-link::after {
+  content: '';
+  position: absolute;
+  top: clamp(-8px, calc((100% - 44px) / 2), 0px);
+  right: 0;
+  left: 0;
+  height: max(100%, 44px);
+}
+
+/* 帯の中は、帯の文字色に合わせる */
+.band .youtube-link {
+  color: inherit;
+}
+
 .empty {
   color: var(--muted);
   font-size: .875rem;
   text-align: center;
 }
 
+/* 一覧はこの中でスクロールする。内容の量でページが伸びないよう、絶対配置にする */
 .chat-body {
-  display: flex;
+  position: relative;
   flex: 1;
-  flex-wrap: wrap;
-  align-content: center;
-  justify-content: center;
-  min-height: 72px;
-  padding: 16px;
+  min-height: 7rem;
+}
+
+/* 低い画面では、リアクションボタンが最初の画面に収まる高さにとどめる */
+@media (min-height: 40em) {
+  .chat-body {
+    min-height: 10rem;
+  }
+}
+
+.chat-scroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  /* 位置の調整はスクリプトで行うため、ブラウザの調整を重ねない */
+  overflow-anchor: none;
+}
+
+.chat-scroll:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+
+/* 文が出る前から置き、空の間は場所を取らない */
+.chat-state.filled {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: auto;
+  padding: 8px 16px 12px;
+}
+
+/* リンクがある場合の余白。下は、下へ広げた押せる範囲（44px - 8px - 1行の高さ 1.4rem）を収める。
+   4px + .5rem は、文字を大きくしても、余白を文とリンクの間より狭くしないための値 */
+.band.filled:where(:has(> .youtube-link:not([hidden]))) {
+  padding-top: max(12px, calc(4px + .5rem));
+}
+
+.band.filled:where(:has(> .youtube-link:not([hidden]))),
+.chat-state.filled:where(:has(> .youtube-link:not([hidden]))) {
+  padding-bottom: max(12px, calc(36px - 1.4rem), calc(4px + .5rem));
+}
+
+/* コメントが少ない間は、下に寄せる */
+.chat-list {
+  margin: auto 0 0;
+  padding: 8px 16px;
+  list-style: none;
+}
+
+.chat-item {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.chat-name,
+.chat-text {
+  overflow-wrap: anywhere;
+}
+
+.chat-name {
+  color: var(--muted);
+  font-size: .8125rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.chat-text {
+  font-size: .9375rem;
+  line-height: 1.5;
+}
+
+/* 投稿者アイコン
+   ========================================================================== */
+.chat-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #7a4a99;
+  color: #fff;
+  font-size: .875rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.chat-avatar[data-tone='1'] {
+  background: #5d6b1c;
+}
+
+.chat-avatar[data-tone='2'] {
+  background: #a13f5f;
+}
+
+.chat-avatar[data-tone='3'] {
+  background: #256a58;
+}
+
+.chat-avatar[data-tone='4'] {
+  background: #8f4f2c;
+}
+
+.chat-avatar[data-tone='5'] {
+  background: #40619f;
+}
+
+.chat-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 新しいコメントのボタン
+   ========================================================================== */
+.chat-new {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  min-height: 2.75rem;
+  padding: 8px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--accent);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  cursor: pointer;
 }
 
 .comment {
@@ -238,7 +404,17 @@ h2 {
 }
 
 /* 低い画面や文字を大きくした場合は固定せず、画面を塞がない */
-@media (min-height: 40em) {
+@media (min-height: 30em) {
+  /* キーボードで移動した要素が、固定したボタンの裏に隠れないようにする */
+  html {
+    scroll-padding-bottom: 8rem;
+  }
+
+  /* 固定したボタンへの移動では、上の余白の分を打ち消して、ページを動かさない */
+  .reaction {
+    scroll-margin-bottom: -8rem;
+  }
+
   .reactions {
     position: sticky;
     bottom: 0;
@@ -425,6 +601,12 @@ h2 {
 }
 
 @media (min-width: 900px) and (max-height: 500px), (orientation: landscape) and (min-width: 560px) and (max-height: 500px) {
+  /* 帯が出ても行の高さを増やさず、収まらない分はチャット列の中でスクロールする */
+  .chat {
+    contain: size;
+    overflow-y: auto;
+  }
+
   /* 見出し行は、読み上げには残す */
   .head {
     position: absolute;
@@ -445,7 +627,38 @@ h2 {
   }
 }
 
-/* 詳細度が同じ display の指定より後に置くこと */
+/* 読み込みに失敗した場合の案内 */
+.load-error {
+  padding: 48px 16px;
+  text-align: center;
+}
+
+/* スクリプトが動くと消える案内。このスタイルを読めなかった場合は、本文の先頭にそのまま出る。
+   読めた場合は、配置を動かさず、しばらく残ったときだけ見せる */
+.boot-note {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font-size: .875rem;
+  text-align: center;
+  visibility: hidden;
+  animation: boot-note 0s 5s forwards;
+}
+
+@keyframes boot-note {
+  to {
+    visibility: visible;
+  }
+}
+
+/* 詳細度の高い display の指定があっても、hidden を必ず効かせる */
 [hidden] {
-  display: none;
+  display: none !important;
 }

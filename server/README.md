@@ -28,6 +28,7 @@ npm start
 | `HOST` | 任意 | `0.0.0.0` | 待ち受けるアドレス |
 | `ALLOWED_ORIGIN` | 任意 | `https://live.vektor-inc.co.jp` | 視聴者の接続を許可するオリジン（完全一致）。視聴者向け URL の先頭と、視聴者ページが接続を許可する WebSocket の接続先にも使います。末尾の `/` は付けません。手元で視聴者ページを開く場合は `http://localhost:8080` のように、開くアドレスと同じにします |
 | `TRUST_FLY_CLIENT_IP` | 任意 | `false` | `true` にすると、Fly.io が付ける `Fly-Client-IP` ヘッダーを接続元として使います。Fly.io の外では `true` にしないでください |
+| `YOUTUBE_API_KEY` | 任意 | なし | YouTube Data API v3 の API キー。設定するとライブチャットを取得して配ります。作り方と利用枠の目安は [../README.md](../README.md) の「中継サーバーでチャットを取得する」。空白や引用符を含むなど形式が違うと、起動に失敗します |
 
 ### `TRUST_FLY_CLIENT_IP` が `false` のときの影響
 
@@ -66,7 +67,15 @@ Fly.io のアカウント作成と `flyctl`（Fly.io のコマンド）の導入
    unset RELAY_KEY
    ```
 
-3. 下の「配置のたびに行う手順」で配置します。
+3. ライブチャットを表示する場合は、YouTube の API キーも同じ方法で登録します。
+
+   ```sh
+   read -rs YT_KEY
+   printf 'YOUTUBE_API_KEY=%s\n' "$YT_KEY" | fly secrets import --stage
+   unset YT_KEY
+   ```
+
+4. 下の「配置のたびに行う手順」で配置します。
 
 ### 公開する入口（運用の条件）
 

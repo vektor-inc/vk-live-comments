@@ -7,12 +7,14 @@ const { RelayKey } = require('./relay-key.cjs');
 const { CommentPlayback } = require('./comment-playback.cjs');
 const { loadOutputMode, saveOutputMode, loadColor, saveColor, loadDelay, saveDelay, loadEffect, saveEffect, loadStream, saveStream, loadLayout, saveLayout, loadReactionsEnabled, saveReactionsEnabled } = require('./preferences.cjs');
 const { RelayClient } = require('./relay-client.cjs');
+const { CommentList } = require('./comment-list.cjs');
+const { DirectChat } = require('./direct-chat.cjs');
 const { RelayConnection } = require('./relay-connection.cjs');
 const { watchRelayInterruptions } = require('./relay-interruptions.cjs');
 const { relayUrlOptions, parseRelayUrl } = require('./relay-url.cjs');
 const WebSocket = require('ws');
 const { validLayout } = require('./comment-layout.cjs');
-const { selectStreamComments } = require('./chat-stream.cjs');
+const { createStream } = require('./chat-stream.cjs');
 
 const hiddenTest = process.argv.includes('--smoke-test');
 if (hiddenTest) {
@@ -32,14 +34,11 @@ let commentLayout = loadLayout(preferencesFile);
 let streamSettings = loadStream(preferencesFile);
 let streamSuppressed = false;
 let streamTimer;
-let receivedOrder = 0;
 let quitting = false;
-let connectionRequest = 0;
 let manager;
 let overlay;
 let fontSize = 32;
 let displayId;
-const comments = [];
 const webPreferences = { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true };
 
 function displays() {
@@ -48,7 +47,7 @@ function displays() {
 
 function streamState() {
   const settings = { ...streamSettings, enabled: streamSettings.enabled && !streamSuppressed };
-  return { ...settings, comments: selectStreamComments(comments, settings, playback.delayMs) };
+  return { ...settings, comments: selectStream(commentList.comments, settings) };
 }
 
 // チャットストリームが右側にあるときは、リアクションを左端に出す
@@ -61,42 +60,55 @@ function showReactions(counts) {
   overlay.webContents.send('reactions', counts);
 }
 
-function state() {
-  return { outputMode, comments, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error, saveError: relayConnection.saveError }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
+// clearedKeys は、今回の表示の更新で一覧から外したコメント
+function state(clearedKeys = []) {
+  return { outputMode, comments: commentList.comments, clearedKeys, selected: playback.selected, fontSize, displayId, displays: displays(), connection: youtube.status, hasSavedKey: keyStore.hasSavedKey, reactionsEnabled, relay: { ...relay.status, url: relayConnection.url, hasSavedKey: relayKey.hasSavedKey, keyOrigin: relayConnection.keyOrigin, error: relayConnection.error, saveError: relayConnection.saveError }, autoDisplay: playback.settings, entranceEffect, chatStream: streamState(), commentLayout, accentColor };
 }
 
 function publish() {
   if (quitting) return;
-  if (manager && !manager.isDestroyed()) manager.webContents.send('state', state());
-  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedIds: comments.filter(c => c.blocked).map(c => c.id), entranceEffect, chatStream: streamState(), commentLayout, accentColor, reactions: reactionLane() });
+  const clearedKeys = commentList.takeCleared();
+  if (manager && !manager.isDestroyed()) manager.webContents.send('state', state(clearedKeys));
+  if (overlay && !overlay.isDestroyed()) overlay.webContents.send('overlay', { selected: playback.selected, fontSize, blockedComments: commentList.comments.filter(c => c.blocked), clearedKeys, entranceEffect, chatStream: streamState(), commentLayout, accentColor, reactions: reactionLane() });
   clearTimeout(streamTimer);
   if (streamSettings.enabled && !streamSuppressed) {
     const now = Date.now();
-    const deadlines = comments.filter(c => !c.blocked && !c.hasBeenDisplayed)
+    const deadlines = commentList.comments.filter(c => !c.blocked && !c.hasBeenDisplayed)
       .map(c => c.reviewStartedAt + playback.delayMs).filter(at => at > now);
     if (deadlines.length) streamTimer = setTimeout(publish, Math.max(1, Math.min(...deadlines) - now));
   }
 }
 
 function addComment(comment) {
-  if (comments.some(c => c.id === comment.id)) return;
-  comment.receivedAt = Date.now();
-  comment.receivedOrder = ++receivedOrder;
-  comments.push(comment);
-  comments.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-  if (comments.length > 500) comments.shift();
-  playback.retain(new Set(comments.map(c => c.id)));
-  if (comments.includes(comment)) playback.add(comment);
+  commentList.add(comment);
+}
+
+// 一覧から消した時点で、画面にも知らせる
+function removeComments(change) {
+  const removed = commentList.apply(change);
+  publish();
+  return removed;
+}
+
+// チャットに対応した中継サーバーへ接続している間は、YouTube から直接は取得しない
+function relayChatActive() {
+  return relay.status.phase === 'connected' && relay.status.chatSupported;
 }
 
 const playback = new CommentPlayback({ onChange: publish, delaySeconds: loadDelay(preferencesFile) });
-const youtube = new YouTubeChat({ onComment: addComment, onStatus: publish });
+const commentList = new CommentList({ playback });
+const selectStream = createStream(playback);
+const youtube = new YouTubeChat({ onComment: addComment, onRemove: removeComments, onStatus: publish });
+const directChat = new DirectChat({ youtube, relayActive: relayChatActive });
 const relay = new RelayClient({
   WebSocketImpl: WebSocket,
   // macOS の performance.now はスリープ中も進み、端末の時刻の変更に影響されない
   clock: { now: () => performance.now(), setTimeout, clearTimeout },
-  onStatus: status => { relayConnection.statusChanged(status.phase); publish(); },
+  onStatus: status => { relayConnection.statusChanged(status.phase); directChat.sync(); publish(); },
   onReactions: showReactions,
+  onChat: comments => comments.forEach(addComment),
+  onChatRemove: removeComments,
+  onChatHold: held => playback.hold(held),
   // 監視を始める前は確かめられないため、つながっているとは扱わない
   checkOnline: () => interruptions?.check() === true,
   reactionsEnabled,
@@ -159,7 +171,7 @@ function handle(channel, action) {
   });
 }
 
-handle('get-state', state);
+handle('get-state', () => state());
 handle('output-mode', async mode => {
   try {
     await saveOutputMode(preferencesFile, mode);
@@ -235,21 +247,15 @@ handle('display', id => {
   displayId = id; placeOverlay(); publish();
 });
 handle('font', size => { fontSize = Math.max(24, Math.min(48, Number(size) || 32)); publish(); });
-handle('youtube-connect', async options => {
-  const request = ++connectionRequest;
-  try {
-    videoIdFrom(options.url);
-    const enteredKey = typeof options.key === 'string' ? options.key.trim() : '';
-    const key = enteredKey || (keyStore.hasSavedKey ? await keyStore.load() : '');
-    if (!key) throw new Error('APIキーを入力してください。');
-    if (enteredKey) { await keyStore.save(enteredKey); publish(); }
-    if (request !== connectionRequest) return { ok: false, error: '接続を中止しました。' };
-    await youtube.connect({ url: options.url, key });
-    return { ok: true };
-  }
-  catch (error) { return { ok: false, error: error.message }; }
-});
-handle('youtube-disconnect', () => { connectionRequest++; youtube.disconnect(); });
+handle('youtube-connect', options => directChat.connect(async () => {
+  videoIdFrom(options.url);
+  const enteredKey = typeof options.key === 'string' ? options.key.trim() : '';
+  const key = enteredKey || (keyStore.hasSavedKey ? await keyStore.load() : '');
+  if (!key) throw new Error('APIキーを入力してください。');
+  if (enteredKey) { await keyStore.save(enteredKey); publish(); }
+  return { url: options.url, key };
+}));
+handle('youtube-disconnect', () => directChat.disconnect());
 handle('save-key', async key => {
   try { await keyStore.save(key); publish(); return { ok: true }; }
   catch (error) { return { ok: false, error: error.message }; }
@@ -292,7 +298,8 @@ handle('viewer-video', async value => {
     catch { return { ok: false, invalid: true }; }
   }
   // 中継サーバーが反映を返すまで待つ
-  return await relay.setVideo(videoId) ? { ok: true, videoId } : { ok: false };
+  let notes = { removed: false, replaced: false };
+  return await relay.setVideo(videoId, result => { notes = result; }) ? { ok: true, videoId, ...notes } : { ok: false };
 });
 // コピーする値はレンダラーから受け取らず、検証済みの公開 URL だけを使う
 handle('relay-copy-url', () => {
