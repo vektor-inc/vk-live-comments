@@ -26,8 +26,8 @@
   function removal({ videoId: target, ids, authors, all }, videoId) {
     if (typeof target !== 'string' || !VIDEO_ID.test(target) || target !== videoId) return null;
     if (!Array.isArray(ids) || !Array.isArray(authors) || !['undefined', 'boolean'].includes(typeof all)) return null;
-    // 個別に消せない場合は、一覧を捨てる
-    if (all) return CLEAR();
+    // 個別に消せない場合は、一覧を捨てる。個別の指定を併せ持つ通知は使わない
+    if (all) return ids.length || authors.length ? null : CLEAR();
     return {
       type: 'chatRemove',
       ids: ids.filter((id) => typeof id === 'string'),

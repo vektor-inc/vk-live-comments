@@ -8,7 +8,7 @@ const { CommentList } = require('../../src/comment-list.cjs');
 const { CommentPlayback, commentKey } = require('../../src/comment-playback.cjs');
 const { RelayClient } = require('../../src/relay-client.cjs');
 const { YouTubeChat } = require('../../src/youtube.cjs');
-const { selectStreamComments } = require('../../src/chat-stream.cjs');
+const { createStream } = require('../../src/chat-stream.cjs');
 
 // 中継サーバーの配信と Mac アプリをつなぎ、操作を乱数の順で実行する。
 // 配信に出たコメントに、その時点で消すと分かっているものと、配信に出さないものが無いことと、
@@ -58,8 +58,11 @@ async function run(seed, counts) {
   let selecting = false;
   // 固定表示しているコメント。外してよい操作や通知の前に null にする
   let pinned = null;
-  // 続きを待っている削除と追放の通知
-  let pending = [];
+  // 削除と追放の続きを待っているはずか
+  let held = false;
+  // 待つ間にストリームに出てよいコメント
+  let allowed = new Set();
+  const streamSettings = { enabled: true, count: 10000 };
   // 今のルームで割り当てたか受け取った動画と、最後に確定した映像
   const roomVideos = new Set();
   let assigned = null;
@@ -77,10 +80,6 @@ async function run(seed, counts) {
   const unpin = (videos) => {
     if (pinned && videos.includes(pinned.videoId)) pinned = null;
   };
-  const learn = () => {
-    pending.forEach(know);
-    pending = [];
-  };
   const gone = (c) => removed.has(c.key)
     || Date.parse(c.timestamp) <= banned.get(commentKey({ videoId: c.videoId, id: c.authorKey }));
 
@@ -89,6 +88,7 @@ async function run(seed, counts) {
     onChange: () => check(), now: macClock.now, schedule: macClock.setTimeout, cancel: macClock.clearTimeout, delaySeconds: below(2),
   });
   list = new CommentList({ playback, now: macClock.now });
+  const selectStream = createStream(playback);
   // 一覧に入れようとしたコメントの内容。届き直しに使う
   const seen = new Map();
   const add = (comment) => {
@@ -105,14 +105,21 @@ async function run(seed, counts) {
   function check() {
     if (!list || bulk) return;
     const { selected } = playback;
-    const stream = selectStreamComments(list.comments, { enabled: true, count: 10000 }, playback.delayMs, macClock.now());
+    const stream = selectStream(list.comments, streamSettings, macClock.now());
+    for (const c of list.comments) if (playback.held && c.blocked) allowed.delete(c.key);
+    if (playback.held) {
+      if (selecting && selected) allowed.add(selected.key);
+      for (const c of stream) expect(allowed.has(c.key), '待つ間にコメントがストリームに新しく出た', c.key);
+    } else {
+      allowed = new Set(stream.map((c) => c.key));
+    }
     for (const c of [...stream, ...(selected ? [selected] : [])]) {
       expect(!gone(c), '消すと分かっているコメントが配信に出た', c.key);
       expect(!off.has(c.key), '配信に出さないコメントが配信に出た', c.key);
     }
     if (selected && selected.key !== selectedKey) {
       expect(selecting || !shown.has(selected.key), '表示済みのコメントが自動で出た', selected.key);
-      expect(selecting || playback.heldAt === null, '削除がそろう前に次のコメントが自動で出た', selected.key);
+      expect(selecting || !playback.held, '削除がそろう前に次のコメントが自動で出た', selected.key);
     }
     if (pinned && gone(pinned)) pinned = null;
     if (pinned) expect(selected?.key === pinned.key, '固定表示が外れた', pinned.key);
@@ -172,8 +179,8 @@ async function run(seed, counts) {
       };
       this.peer = peer;
       socket = this;
-      // 前の接続で受けかけた分は、Mac アプリが捨てる
-      pending = [];
+      // 前の接続の続きは待たない
+      held = false;
     }
 
     send(data) {
@@ -227,17 +234,16 @@ async function run(seed, counts) {
         unpin([...roomVideos, message.videoId]);
         roomVideos.clear();
         // 映像が変わると、前の映像の残りの通知は届かず、前の映像のコメントは全部外れる
-        pending = [];
+        held = false;
       }
       assigned = message.videoId;
     } else if (message.type === 'chat' || message.type === 'roomClosed') {
-      learn();
+      held = false;
     } else if (message.type === 'chatRemove') {
-      if (pending.length && pending[0].videoId !== message.videoId) learn();
+      know(message);
       if (message.all) unpin([message.videoId]);
-      pending.push(message);
-      if (!message.more) learn();
-      else counts.split += 1;
+      held = Boolean(message.more);
+      if (held) counts.split += 1;
     }
     for (const videoId of [message.videoId]) if (videoId) roomVideos.add(videoId);
   }
@@ -254,7 +260,7 @@ async function run(seed, counts) {
           .filter((c) => c.videoId === previous || c.videoId === message.videoId);
         expect(!left.length, '映像を変えた直後にコメントが残っている', left[0]?.key);
       }
-      expect((pending.length > 0) === (playback.heldAt !== null), '削除がそろうのを待つ状態が合わない', message.type);
+      expect(held === playback.held, '削除がそろうのを待つ状態が合わない', message.type);
     }
   }
 
@@ -309,14 +315,52 @@ async function run(seed, counts) {
   function cut() {
     const lost = socket;
     if (!lost || lost.readyState !== 1) return;
-    // 受けかけの分は捨て、戻った時に全部を受け直す
-    if (pending.length) counts.cut += 1;
-    pending = [];
+    // 戻った時に全部を受け直す
+    if (held) counts.cut += 1;
+    held = false;
     lost.release();
     lost.dispatchEvent(Object.assign(new Event('close'), { code: 1006 }));
   }
 
+  function deliverUntilHeld() {
+    while (socket?.queue.length && socket.readyState === 1 && !held) deliver(1);
+  }
+
+  // 待つ間にも配信者が行える、表示の設定の変更
+  const settingChanges = [
+    () => playback.setDelaySeconds(pick([0, 1, 30, 300])),
+    () => { streamSettings.enabled = !streamSettings.enabled; },
+    () => { streamSettings.count = pick([1, 3, 10000]); },
+    () => { pinned = null; playback.setEnabled(!playback.enabled); },
+    () => {
+      const c = list.comments.find((comment) => comment.blocked);
+      if (!c) return;
+      off.delete(c.key);
+      manual.delete(c.key);
+      playback.setBlocked(c.key, false);
+    },
+  ];
+
   const operations = [
+    [6, '表示の設定の変更', () => pick(settingChanges)()],
+    [6, '受けかけでの設定の変更', () => {
+      deliverUntilHeld();
+      if (!held) return;
+      counts.heldSettings += 1;
+      for (let i = below(4) + 1; i > 0; i -= 1) {
+        pick(settingChanges)();
+        check();
+        macClock.advance(pick([500, 2000, 35000]));
+        check();
+      }
+    }],
+    [3, '受けかけでの全部を消す通知', () => {
+      deliverUntilHeld();
+      if (!held || socket.readyState !== 1) return;
+      counts.heldAll += 1;
+      socket.queue.unshift({ type: 'chatRemove', videoId: client.status.videoId || room.videoId, ids: [], authors: [], all: true });
+      deliver(1);
+    }],
     [20, '中継の取得', async () => {
       const videoId = room.videoId || pick(VIDEOS);
       pages.get(videoId).push(page(videoId));
@@ -399,12 +443,12 @@ async function run(seed, counts) {
     [2, '通信の切断', () => cut()],
     // 分けて届く削除の途中まで受け取ってから切る
     [3, '受けかけでの切断', () => {
-      while (socket?.queue.length && socket.readyState === 1 && !pending.length) deliver(1);
-      if (pending.length) cut();
+      deliverUntilHeld();
+      if (held) cut();
     }],
     [1, '利用者の切断', () => {
       if (!['idle', 'error'].includes(client.status.phase)) unpin([...roomVideos]);
-      pending = [];
+      held = false;
       client.disconnect();
     }],
     [4, '接続', () => { if (['idle', 'error'].includes(client.status.phase)) connect(); }],
@@ -430,7 +474,7 @@ async function run(seed, counts) {
 }
 
 test('操作をどの順で行っても、消すコメントと配信に出さないコメントは配信に出ず、指定と固定表示を失わない', async () => {
-  const counts = { split: 0, cut: 0, pinned: 0 };
+  const counts = { split: 0, cut: 0, pinned: 0, heldSettings: 0, heldAll: 0 };
   for (const seed of SEEDS) {
     try {
       await run(seed, counts);
@@ -441,5 +485,5 @@ test('操作をどの順で行っても、消すコメントと配信に出さ�
     }
   }
   // 分けて届く削除、受けかけでの切断、固定表示を、実際に通っていること
-  if (!process.env.SEED) assert.ok(counts.split && counts.cut && counts.pinned, JSON.stringify(counts));
+  if (!process.env.SEED) assert.ok(Object.values(counts).every(Boolean), JSON.stringify(counts));
 });

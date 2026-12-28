@@ -9,6 +9,7 @@ const { authorKey } = require('../src/author-key.cjs');
 const serverAuthorKey = require('../server/src/chat/author-key.cjs').authorKey;
 const { avatarUrl: serverAvatarUrl } = require('../server/src/chat/chat-items.cjs');
 const { YouTubeChat } = require('../src/youtube.cjs');
+const { createStream } = require('../src/chat-stream.cjs');
 const { DirectChat, RELAY_SOURCE } = require('../src/direct-chat.cjs');
 const { selectStreamComments } = require('../src/chat-stream.cjs');
 
@@ -1038,48 +1039,63 @@ test('個別に消えたコメントの指定は忘れ、有効な指定を押�
   }
 });
 
-// 分けて届く削除の1通目を受け取った後に、ほかの出来事が起きた場合の扱い。
-// left は一覧に残るコメント、waiting は続きを待って次の自動表示を止めているか
+// 分けて届く削除の1通目を受け取った後に、ほかの出来事が起きた場合。
+// left は一覧に残るコメント、held は新しいコメントを自動で出さない状態が続くか
 const removal = (ids, fields = {}) => ({ type: 'chatRemove', videoId: VIDEO, ids, authors: [], ...fields });
 const chatOf = (...list) => ({ type: 'chat', videoId: VIDEO, items: list.map(relayItem) });
 const deliver = message => t => t.socket.deliver(message);
+const rest = ['two', 'three', 'four'];
 const BETWEEN = {
-  続きの通知: [deliver(removal(['three'], { more: true })), ['one', 'two', 'three', 'four'], true],
+  続きの通知: [deliver(removal(['two'], { more: true })), ['three', 'four'], true],
   最後の通知: [deliver(removal(['two'])), ['three', 'four'], false],
   同じ動画の全部: [deliver(removal([], { all: true })), [], false],
-  別の動画の削除: [deliver(removal(['x'], { videoId: OTHER_VIDEO })), ['two', 'three', 'four'], false],
-  コメント: [deliver(chatOf('five')), ['two', 'three', 'four', 'five'], false],
-  チャットの状態: [deliver({ type: 'chatStatus', status: 'error' }), ['one', 'two', 'three', 'four'], true],
-  リアクション: [deliver({ type: 'reactions', counts: { heart: 1 } }), ['one', 'two', 'three', 'four'], true],
-  操作の拒否: [deliver({ type: 'error', code: 'no_room' }), ['one', 'two', 'three', 'four'], true],
-  同じ映像の指定の確定: [t => { t.client.setVideo(VIDEO); t.socket.deliver({ type: 'video', videoId: VIDEO }); }, ['one', 'two', 'three', 'four'], true],
+  別の動画の削除: [deliver(removal(['x'], { videoId: OTHER_VIDEO })), rest, false],
+  コメント: [deliver(chatOf('five')), [...rest, 'five'], false],
+  チャットの状態: [deliver({ type: 'chatStatus', status: 'error' }), rest, true],
+  リアクション: [deliver({ type: 'reactions', counts: { heart: 1 } }), rest, true],
+  操作の拒否: [deliver({ type: 'error', code: 'no_room' }), rest, true],
+  同じ映像の指定の確定: [t => { t.client.setVideo(VIDEO); t.socket.deliver({ type: 'video', videoId: VIDEO }); }, rest, true],
   映像の変更: [t => { t.client.setVideo(OTHER_VIDEO); t.socket.deliver({ type: 'video', videoId: OTHER_VIDEO }); }, [], false],
-  ルームの終了: [deliver({ type: 'roomClosed', reason: 'max_lifetime' }), ['two', 'three', 'four'], false],
-  通信の切断: [t => closeWith(t.socket, 1006), ['one', 'two', 'three', 'four'], false],
-  接続し直し: [t => { t.client.suspend('offline'); t.client.resume('offline'); }, ['one', 'two', 'three', 'four'], false],
+  映像の指定の解除: [t => { t.client.setVideo(''); t.socket.deliver({ type: 'video', videoId: '' }); }, [], false],
+  ルームの終了: [deliver({ type: 'roomClosed', reason: 'max_lifetime' }), rest, false],
+  ルームの終了の後の別のルーム: [t => {
+    t.socket.deliver({ type: 'roomClosed', reason: 'max_lifetime' });
+    t.client.createRoom();
+    t.socket.deliver({ type: 'room', roomId: 'z'.repeat(22), viewerUrl: `https://relay.example.test/r/${'z'.repeat(22)}`, reactionsEnabled: true, videoId: '' });
+  }, rest, false],
+  '戻れずに別のルーム': [t => {
+    closeWith(t.socket, 1006);
+    t.client.connect({ endpoint: 'wss://other.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+    t.connect(t.sockets.at(-1));
+  }, [], false],
+  通信の切断: [t => closeWith(t.socket, 1006), rest, false],
+  接続し直し: [t => { t.client.suspend('offline'); t.client.resume('offline'); }, rest, false],
   利用者の切断: [t => t.client.disconnect(), [], false],
+  再接続の打ち切り: [t => { closeWith(t.socket, 1006); t.client.giveUp(); }, [], false],
+  再接続しない切断: [t => closeWith(t.socket, 4409), [], false],
 };
 
-for (const [event, [run, left, waiting]] of Object.entries(BETWEEN)) {
+for (const [event, [run, left, held]] of Object.entries(BETWEEN)) {
   test(`分けて届く削除の途中の出来事: ${event}`, () => {
     const t = createMacLike();
     t.socket.deliver(chatOf('one', 'two', 'three', 'four'));
     t.socket.deliver(removal(['one'], { more: true }));
-    assert.deepEqual([ids(t.list).length, t.playback.heldAt !== null], [4, true]);
+    assert.deepEqual([ids(t.list), t.playback.held], [rest, true]);
     run(t);
-    assert.deepEqual([ids(t.list), t.playback.heldAt !== null], [left, waiting]);
+    assert.deepEqual([ids(t.list), t.playback.held], [left, held]);
   });
 }
 
-test('分けて届く削除は、そろうまで次のコメントを自動で出さず、そろった時点で一度に反映する', () => {
+test('分けて届く削除は届いた分から反映し、最後の通知まで次のコメントを自動で出さない', () => {
   const t = createMacLike();
   t.socket.deliver(chatOf('one', 'two', 'three'));
   assert.equal(t.playback.selected.key, key('one'));
-  t.socket.deliver(removal(['two'], { more: true }));
-  // 表示中のコメントの時間が過ぎても、次は出さない
+  // 表示中のコメントは、1通目で消える。後の通知で消えるコメントも、次としては出さない
+  t.socket.deliver(removal(['one'], { more: true }));
+  assert.equal(t.playback.selected, null);
   t.advance(20000);
   assert.equal(t.playback.selected, null);
-  t.socket.deliver(removal(['one']));
+  t.socket.deliver(removal(['two']));
   assert.equal(t.playback.selected.key, key('three'));
   assert.deepEqual([...new Set(t.shown)], [key('one'), key('three')]);
 });
@@ -1099,22 +1115,31 @@ test('分けて届く削除では、削除されていない固定表示を外�
   assert.equal(t.client.status.message, '中継サーバー 接続中');
 });
 
-test('持てる量を超える削除と追放は、その動画の全部を外して、状態の文で伝える', () => {
-  const NOTE = '中継サーバー 接続中。削除されたコメントが多いため、この映像のコメントを直近の分に入れ替えました。固定表示は戻りません。';
-  const many = (count, from = 0) => Array.from({ length: count }, (_, i) => `gone${from + i}`);
-  const bans = count => ({ authors: Array.from({ length: count }, (_, i) => ({ by: `b${i}`, before: AT })) });
-  const cases = {
-    削除の上限まで: [[removal(many(100), { more: true }), ...Array.from({ length: 39 }, (_, i) => removal(many(100, 100 * (i + 1)), { more: true }))], false],
-    削除の上限超え: [[...Array.from({ length: 41 }, (_, i) => removal(many(100, 100 * i), { more: true }))], true],
-    追放の上限超え: [[...Array.from({ length: 5 }, () => removal([], { ...bans(81), more: true }))], true],
-  };
-  for (const [label, [messages, over]] of Object.entries(cases)) {
+test('分けて届く削除と追放の後に全部を消す通知が届いても、有効な指定を押し出さない', () => {
+  const removals = { 削除: removal(['target'], { more: true }), 追放: removal([], { authors: [{ by: 'by-target', before: AT + 1000 }], more: true }) };
+  for (const [label, message] of Object.entries(removals)) {
     const t = createMacLike();
-    t.socket.deliver(chatOf('one'));
-    for (const message of messages) t.socket.deliver(message);
-    assert.deepEqual([ids(t.list), t.playback.heldAt === null], [over ? [] : ['one'], over], label);
-    assert.equal(t.client.status.message, over ? NOTE : '中継サーバー 接続中', label);
+    const block = id => {
+      t.socket.deliver(chatOf(id));
+      t.playback.setBlocked(key(id), true);
+    };
+    // 一覧の外に、オフの指定を上限まで覚える
+    for (let i = 0; i < 2000; i += 1) {
+      block(`off${i}`);
+      t.list.apply({ videoIds: [VIDEO] });
+    }
+    block('target');
+    t.socket.deliver(message);
+    t.socket.deliver(removal([], { all: true }));
+    t.socket.deliver(chatOf('off0'));
+    assert.deepEqual([ids(t.list), t.list.comments[0].blocked, t.playback.held], [['off0'], true, false], label);
   }
+});
+
+test('全部を消す指示と個別の指定を併せ持つ通知は使わない', () => {
+  assert.equal(relayRemovals({ videoId: VIDEO, ids: ['a'], authors: [], all: true }), null);
+  assert.equal(relayRemovals({ videoId: VIDEO, ids: [], authors: [{ by: 'k', before: 1 }], all: true }), null);
+  assert.equal(relayRemovals({ videoId: VIDEO, ids: [], authors: [], all: true }).all, true);
 });
 
 test('動画の全部を消す通知は、コメントを実際に外した場合だけ、状態の文で伝える', () => {
@@ -1124,4 +1149,83 @@ test('動画の全部を消す通知は、コメントを実際に外した場�
     t.socket.deliver(removal([], { all: true }));
     assert.equal(t.client.status.message.includes('直近の分に入れ替えました'), received);
   }
+});
+
+// 待つ間の操作。表示中の one と、チャットストリームの two・three がある状態で、新しいコメントを待たせて始める
+function createHeld({ streamEnabled = true } = {}) {
+  let now = AT;
+  const playback = new CommentPlayback({ onChange() {}, now: () => now, schedule: () => 1, cancel() {}, delaySeconds: 10 });
+  const list = new CommentList({ playback, now: () => now });
+  const settings = { enabled: streamEnabled, count: 2 };
+  const select = createStream(playback);
+  const stream = () => select(list.comments, settings, now).map(c => c.id.slice('youtube:'.length));
+  const advance = ms => { now += ms; playback.tick(); };
+  const add = id => list.add(comment(id, { seconds: list.order }));
+  ['one', 'two', 'three'].forEach(add);
+  advance(10000);
+  add('four');
+  stream();
+  playback.hold(true);
+  const selected = () => playback.selected?.id.slice('youtube:'.length) ?? null;
+  const output = () => [selected(), stream()];
+  return { playback, list, settings, stream, output, advance, add, off: id => playback.setBlocked(key(id), true), on: id => playback.setBlocked(key(id), false) };
+}
+
+// 値は [操作, 1件の表示, チャットストリーム]
+const HELD = {
+  時間の経過: [t => t.advance(20000), null, ['two', 'three']],
+  '待ち時間を短くする': [t => t.playback.setDelaySeconds(0), 'one', ['two', 'three']],
+  '待ち時間を長くする': [t => t.playback.setDelaySeconds(300), 'one', []],
+  '自動表示の停止と再開': [t => { t.playback.setEnabled(false); t.playback.setEnabled(true); t.advance(20000); }, null, ['two', 'three']],
+  '配信に出さない': [t => t.off('three'), 'one', ['two']],
+  '表示中を配信に出さない': [t => t.off('one'), null, ['two', 'three']],
+  '配信に出すへ戻す': [t => { t.off('three'); t.stream(); t.on('three'); t.advance(20000); }, null, ['two']],
+  '出していないコメントを手動で選ぶ': [t => t.playback.select(key('four')), 'four', ['three', 'four']],
+  '出しているコメントを手動で選ぶ': [t => t.playback.select(key('two')), 'two', ['two', 'three']],
+  '手動で選んで消す': [t => { t.playback.select(key('four')); t.stream(); t.playback.select(key('four')); t.advance(20000); }, null, ['three', 'four']],
+  '画面から消す': [t => { t.playback.hide(); t.settings.enabled = false; }, null, []],
+  'チャットストリームを無効にして有効にする': [t => { t.settings.enabled = false; t.stream(); t.settings.enabled = true; }, 'one', ['two', 'three']],
+  '件数を増やす': [t => { t.settings.count = 10; }, 'one', ['two', 'three']],
+  '件数を減らす': [t => { t.settings.count = 1; }, 'one', ['three']],
+  削除: [t => t.list.apply({ videoId: VIDEO, ids: ['two'] }), 'one', ['three']],
+  '表示中の削除': [t => t.list.apply({ videoId: VIDEO, ids: ['one'] }), null, ['two', 'three']],
+  'コメントの追加': [t => { t.add('five'); t.playback.setDelaySeconds(0); t.advance(20000); }, null, ['two', 'three']],
+};
+
+for (const [operation, [run, selected, streamed]] of Object.entries(HELD)) {
+  test(`削除の続きを待つ間の操作: ${operation}`, () => {
+    const t = createHeld();
+    assert.deepEqual(t.output(), ['one', ['two', 'three']]);
+    run(t);
+    assert.deepEqual(t.output(), [selected, streamed]);
+  });
+}
+
+test('チャットストリームが無効のまま待ち始めた場合は、有効にしても待ち終わるまで出さない', () => {
+  const t = createHeld({ streamEnabled: false });
+  t.settings.enabled = true;
+  assert.deepEqual(t.stream(), []);
+  t.playback.hold(false);
+  assert.deepEqual(t.stream(), ['two', 'three']);
+});
+
+test('待つ間に「配信に出す」へ戻したコメントは、待ち終わってから、戻した時刻からの待ち時間で出す', () => {
+  const t = createHeld();
+  t.settings.count = 10;
+  t.off('four');
+  t.advance(5000);
+  t.on('four');
+  t.advance(20000);
+  assert.equal(t.stream().includes('four'), false);
+  t.playback.hold(false);
+  assert.equal(t.stream().includes('four'), true);
+
+  const early = createHeld();
+  early.settings.count = 10;
+  early.off('four');
+  early.on('four');
+  early.playback.hold(false);
+  assert.equal(early.stream().includes('four'), false);
+  early.advance(10000);
+  assert.equal(early.stream().includes('four'), true);
 });

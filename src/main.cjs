@@ -14,7 +14,7 @@ const { watchRelayInterruptions } = require('./relay-interruptions.cjs');
 const { relayUrlOptions, parseRelayUrl } = require('./relay-url.cjs');
 const WebSocket = require('ws');
 const { validLayout } = require('./comment-layout.cjs');
-const { selectStreamComments } = require('./chat-stream.cjs');
+const { createStream } = require('./chat-stream.cjs');
 
 const hiddenTest = process.argv.includes('--smoke-test');
 if (hiddenTest) {
@@ -47,8 +47,7 @@ function displays() {
 
 function streamState() {
   const settings = { ...streamSettings, enabled: streamSettings.enabled && !streamSuppressed };
-  // 削除と追放がそろうのを待つ間は、待ち始めた後に確認時間が過ぎた分を足さない
-  return { ...settings, comments: selectStreamComments(commentList.comments, settings, playback.delayMs, playback.heldAt ?? Date.now()) };
+  return { ...settings, comments: selectStream(commentList.comments, settings) };
 }
 
 // チャットストリームが右側にあるときは、リアクションを左端に出す
@@ -98,6 +97,7 @@ function relayChatActive() {
 
 const playback = new CommentPlayback({ onChange: publish, delaySeconds: loadDelay(preferencesFile) });
 const commentList = new CommentList({ playback });
+const selectStream = createStream(playback);
 const youtube = new YouTubeChat({ onComment: addComment, onRemove: removeComments, onStatus: publish });
 const directChat = new DirectChat({ youtube, relayActive: relayChatActive });
 const relay = new RelayClient({

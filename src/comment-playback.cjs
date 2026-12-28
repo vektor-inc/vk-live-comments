@@ -18,8 +18,8 @@ class CommentPlayback {
     this.selected = null;
     this.recent = [];
     this.expiresAt = null;
-    // 次のコメントの自動表示を待ち始めた時刻。待っていなければ null
-    this.heldAt = null;
+    // 削除と追放の続きを待っていて、新しいコメントを自動で出さない状態。1件の表示とチャットストリームで使う
+    this.held = false;
     this.delayMs = (validDelay(delaySeconds) ? delaySeconds : 10) * 1000;
     this.holdMs = 10000;
   }
@@ -126,7 +126,7 @@ class CommentPlayback {
     const now = this.now();
     if (this.expiresAt !== null && now >= this.expiresAt) this.finishCurrent();
     const pending = [...this.comments.values()].filter(c => !c.blocked && c.displayStatus === 'pending');
-    const free = !this.selected && this.heldAt === null;
+    const free = !this.selected && !this.held;
     if (this.enabled && free) {
       const next = pending.find(c => c.readyAt <= now);
       if (next) {
@@ -137,17 +137,18 @@ class CommentPlayback {
     }
     if (this.enabled) {
       const deadline = this.expiresAt
-        ?? (!this.selected && this.heldAt === null && pending.length ? Math.min(...pending.map(c => c.readyAt)) : null);
+        ?? (!this.selected && !this.held && pending.length ? Math.min(...pending.map(c => c.readyAt)) : null);
       if (deadline !== null) this.timer = this.schedule(() => this.tick(), Math.max(1, deadline - now));
     }
     this.onChange();
   }
 
-  // 削除と追放がそろうまで、次のコメントの自動表示を待つ。表示中のコメントと、手動の操作はそのまま
+  // 新しいコメントを自動で出さない状態を切り替える。表示中のコメントと、手動の操作はそのまま
   hold(held) {
-    if (held === (this.heldAt !== null)) return;
-    this.heldAt = held ? this.now() : null;
-    this.tick();
+    if (held === this.held) return;
+    this.held = held;
+    // 待ち始めは画面に知らせない。続けて反映する削除と追放が知らせる（反映前の一覧を配信へ出し直さない）
+    if (!held) this.tick();
   }
 
   setEnabled(enabled) {

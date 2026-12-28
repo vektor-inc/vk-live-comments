@@ -26,6 +26,8 @@ const CASES = [
   unchanged('authors が配列でない', video({ ids: ['a'], authors: {} })),
   unchanged('authors が無い', video({ authors: undefined, all: true })),
   unchanged('all が真偽値でない', video({ ids: ['a'], all: 'true' })),
+  unchanged('all と ids の両方', video({ ids: ['a'], all: true })),
+  unchanged('all と authors の両方', video({ authors: ban, all: true })),
 ];
 
 module.exports = { AT, CASES, CURRENT, OTHER };
