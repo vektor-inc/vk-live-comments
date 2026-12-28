@@ -113,6 +113,30 @@ const SPEED = 20;
     await count(1);
     await text('#viewer-video-message', '視聴者ページに反映しました。');
 
+    // 切り替え先の手元のコメントを外した結果の文。直接取得の分は用意できないため、指定の返事を差し替える
+    const replacedNote = '受け取り済みのコメントは、中継サーバーから届く直近のコメントに入れ替えます。固定表示は戻りません。';
+    for (const [name, removed] of [['replaced', false], ['removed-replaced', true]]) {
+      await app.evaluate(({ ipcMain }, removed) => {
+        globalThis.videoHandler ??= ipcMain._invokeHandlers.get('viewer-video');
+        ipcMain.removeHandler('viewer-video');
+        ipcMain.handle('viewer-video', () => ({ ok: true, videoId: 'dQw4w9WgXcQ', removed, replaced: true }));
+      }, removed);
+      await page.locator('#apply-video').click();
+      await text('#viewer-video-message', `視聴者ページに反映しました。${removed ? removedNote : ''}${replacedNote}`);
+      for (const theme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: theme });
+        await page.locator('.viewer-section').screenshot({ path: path.join(output, `manager-video-${name}-${theme}.png`) });
+      }
+      await page.setViewportSize({ width: 400, height: 800 });
+      await page.locator('.viewer-section').screenshot({ path: path.join(output, `manager-video-${name}-narrow.png`) });
+      await page.setViewportSize(fullSize);
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('viewer-video');
+      ipcMain.handle('viewer-video', globalThis.videoHandler);
+    });
+
     // 切断で起きることは、接続している間だけボタンの下に出す
     await text('#relay-disconnect-help', '切断すると、中継サーバー経由のコメントは一覧と配信画面から外れます。');
     assert.equal(await page.locator('#relay-disconnect-help').isVisible(), true);
