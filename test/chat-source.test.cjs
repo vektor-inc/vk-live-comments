@@ -680,3 +680,62 @@ test('外したコメントは、フェード中でもすぐに消し、届き�
   transition.update(one);
   assert.equal(shown, 'youtube:one');
 });
+
+// 直接取得の1回の応答を、待ち時間 0 秒の一覧に反映する。shown は表示に出たもの、streamed はストリームに出たもの
+async function directResponses(pages) {
+  const shown = new Set();
+  const streamed = new Set();
+  let list;
+  const playback = new CommentPlayback({
+    onChange() {
+      if (playback.selected) shown.add(playback.selected.id.slice('youtube:'.length));
+      for (const c of selectStreamComments(list?.comments ?? [], { enabled: true, count: 10 }, 0, Infinity)) streamed.add(c.id.slice('youtube:'.length));
+    },
+    schedule: () => 1, cancel() {}, delaySeconds: 0,
+  });
+  list = new CommentList({ playback });
+  let next;
+  const chat = new YouTubeChat({
+    onComment: c => list.add(c), onRemove: change => { list.apply(change); playback.tick(); }, onStatus() {},
+    schedule: fn => { next = fn; return 1; }, cancel() {},
+    fetchImpl: async url => ({ ok: true, json: async () => (url.pathname.endsWith('/videos')
+      ? { items: [{ liveStreamingDetails: { activeLiveChatId: 'chat' } }] }
+      : { items: pages.shift() ?? [] }) }),
+  });
+  await chat.connect({ url: VIDEO, key: 'test-key' });
+  while (pages.length) await next();
+  chat.disconnect();
+  return { list, playback, shown, streamed };
+}
+
+const posted = (id, channel = 'UC-bad', second = 1) => ({ id, snippet: { type: 'textMessageEvent', hasDisplayContent: true, displayMessage: id, publishedAt: new Date(AT + second * 1000).toISOString(), authorChannelId: channel } });
+const MODERATION = {
+  削除: id => ({ id: `event-${id}`, snippet: { type: 'messageDeletedEvent', messageDeletedDetails: { deletedMessageId: id } } }),
+  墓標: id => ({ id, snippet: { type: 'tombstone' } }),
+  追放: () => ({ id: 'ban', snippet: { type: 'userBannedEvent', publishedAt: new Date(AT + 10000).toISOString(), userBannedDetails: { bannedUserDetails: { channelId: 'UC-bad' } } } }),
+};
+
+for (const [kind, moderation] of Object.entries(MODERATION)) {
+  test(`直接取得の同じ応答にある${kind}は、本文の前後どちらでも、表示へ渡す前に反映する`, async () => {
+    for (const items of [[posted('bad'), moderation('bad')], [moderation('bad'), posted('bad')]]) {
+      // 墓標は元の ID に残るため、本文と同じ応答には入らないが、順番によらず反映する
+      const { list, shown, streamed } = await directResponses([[...items, posted('ok', 'UC-ok', 2)]]);
+      assert.deepEqual(ids(list), ['ok']);
+      assert.deepEqual([[...shown], [...streamed]], [['ok'], ['ok']]);
+    }
+  });
+}
+
+test('追放より後の投稿は、同じ応答でも出す', async () => {
+  const { list } = await directResponses([[posted('before'), MODERATION.追放(), posted('after', 'UC-bad', 11)]]);
+  assert.deepEqual(ids(list), ['after']);
+});
+
+test('前の応答のコメントを同じ応答で2件消す場合、次の表示に対象を選ばない', async () => {
+  const { list, shown } = await directResponses([
+    [posted('a', 'UC-a', 1), posted('b', 'UC-b', 2), posted('c', 'UC-c', 3)],
+    [MODERATION.削除('a'), MODERATION.削除('b')],
+  ]);
+  assert.deepEqual(ids(list), ['c']);
+  assert.deepEqual([...shown], ['a', 'c']);
+});
