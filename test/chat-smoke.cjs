@@ -229,7 +229,9 @@ async function checkLink(view, place, label) {
         deliver({ type: 'chatStatus', status });
         deliver({ type: 'chat', videoId: VIDEO, reset: true, items: [] });
         // 空の状態の文が欄からあふれた後で、直近の一覧が届く
-        await until(async () => await view.locator('#chat-empty').textContent() !== '', label);
+        // 接続前にも文が出ているため、指定した状態の文になるまで待つ
+        const lead = { quota: '本日の', unavailable: 'この配信の', error: 'チャットを取得できません。' }[status];
+        await until(async () => (await view.locator('#chat-empty').textContent()).startsWith(lead), label);
         deliver({ type: 'chat', videoId: VIDEO, items: history });
         const list = view.locator('#chat-scroll');
         await until(async () => await view.locator('.chat-item').count() === 50, label);
@@ -330,6 +332,8 @@ async function checkLink(view, place, label) {
       };
       const chat = items => deliver({ type: 'chat', videoId: VIDEO, reset: true, items });
       deliver({ type: 'reactionsEnabled', enabled: true });
+      // 接続前の表示も off のため、有効化の反映を待ってから続きを送る
+      await until(async () => await view.locator('#buttons').getAttribute('data-state') === 'ready', `${name} 接続`);
       deliver({ type: 'video', videoId: VIDEO });
       deliver({ type: 'chatStatus', status: 'quota' });
       chat([]);

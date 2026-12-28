@@ -58,6 +58,7 @@ const SPEED = 20;
     await count(2);
     await text('#connection-status', '中継で受信中');
     await overlay.waitForFunction(() => document.getElementById('message').textContent === 'ひとつ目', null, { timeout: 15000 });
+    await text('#preview-text', 'ひとつ目');
     await page.locator('#connection-status').scrollIntoViewIfNeeded();
     for (const theme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme: theme });
@@ -68,7 +69,7 @@ const SPEED = 20;
     pages.push([{ id: 'd', snippet: { type: 'messageDeletedEvent', messageDeletedDetails: { deletedMessageId: 'a' } } }]);
     await count(1);
     await overlay.waitForFunction(() => document.getElementById('message').textContent !== 'ひとつ目', null, { timeout: 3000 });
-    await page.waitForFunction(() => document.getElementById('preview-message')?.textContent !== 'ひとつ目', null, { timeout: 3000 });
+    await page.waitForFunction(() => document.getElementById('preview-text').textContent !== 'ひとつ目', null, { timeout: 3000 });
 
     // 「視聴者ページの設定へ」は、受信中は「切断」、映像が未指定なら映像の欄へ移る
     const focusedFromSource = async () => {
@@ -80,6 +81,8 @@ const SPEED = 20;
 
     // 映像を指定している間は、ボタンの直下で、変える前に予告する
     const videoHelp = async () => [await page.locator('#apply-video-help').isVisible(), await page.locator('#apply-video').getAttribute('aria-describedby')];
+    // 案内の文は非表示の間も入っているため、表示されるまで待つ
+    await page.locator('#apply-video-help').waitFor();
     await text('#apply-video-help', '映像を変えるか消すと、前の映像のコメントは一覧と配信画面から外れます。');
     assert.deepEqual(await videoHelp(), [true, 'apply-video-help']);
     for (const theme of ['light', 'dark']) {
@@ -138,6 +141,7 @@ const SPEED = 20;
     });
 
     // 切断で起きることは、接続している間だけボタンの下に出す
+    await page.locator('#relay-disconnect-help').waitFor();
     await text('#relay-disconnect-help', '切断すると、中継サーバー経由のコメントは一覧と配信画面から外れます。');
     assert.equal(await page.locator('#relay-disconnect-help').isVisible(), true);
     const viewerSection = async name => {
