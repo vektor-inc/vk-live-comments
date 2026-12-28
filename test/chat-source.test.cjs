@@ -1151,6 +1151,35 @@ test('動画の全部を消す通知は、コメントを実際に外した場�
   }
 });
 
+test('映像を変えると、前の映像についての状態の文を取り除く', () => {
+  const change = (t, videoId) => {
+    t.client.setVideo(videoId);
+    t.socket.deliver({ type: 'video', videoId });
+  };
+  // 動画の全部を消す通知で外した場合
+  const replaced = createMacLike();
+  replaced.socket.deliver(chatOf('one'));
+  replaced.socket.deliver(removal([], { all: true }));
+  const shown = replaced.client.status.message;
+  change(replaced, VIDEO);
+  assert.equal(replaced.client.status.message, shown);
+  change(replaced, OTHER_VIDEO);
+  assert.equal(replaced.client.status.message, '中継サーバー 接続中');
+
+  // ルームへ戻った時点で、前の映像と切り替え先の手元のコメントを外した場合
+  const t = createMacLike();
+  t.socket.deliver(chatOf('one'));
+  t.list.add(comment('destination', { videoId: OTHER_VIDEO }));
+  closeWith(t.socket, 1006);
+  t.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+  t.socket = t.sockets.at(-1);
+  t.socket.deliver({ type: 'authenticated', chat: true });
+  t.socket.deliver({ type: 'room', roomId: ROOM, viewerUrl: `https://relay.example.test/r/${ROOM}`, reactionsEnabled: true, videoId: OTHER_VIDEO });
+  assert.match(t.client.status.message, /前の映像.*受け取り済み/);
+  change(t, '');
+  assert.equal(t.client.status.message, '中継サーバー 接続中');
+});
+
 // 待つ間の操作。表示中の one と、チャットストリームの two・three がある状態で、新しいコメントを待たせて始める
 function createHeld({ streamEnabled = true } = {}) {
   let now = AT;

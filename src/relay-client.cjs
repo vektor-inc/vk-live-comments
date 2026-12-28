@@ -174,6 +174,12 @@ class RelayClient {
     if (change.all && removed) this.update('connected', `中継サーバー 接続中。${REPLACED_ALL_NOTE}`);
   }
 
+  // 前の映像についての文が状態の文に残っていれば、取り除く
+  dropVideoNotes() {
+    const rest = [PREVIOUS_VIDEO_NOTE, REPLACED_NOTE, REPLACED_ALL_NOTE].reduce((message, note) => message.replace(note, ''), this.message);
+    this.message = rest === '中継サーバー 接続中。' ? '中継サーバー 接続中' : rest;
+  }
+
   // その接続先の試行で戻る部屋
   returningRoom(endpoint) {
     return this.returnsTo(endpoint) ? this.roomId : null;
@@ -632,6 +638,7 @@ class RelayClient {
     this.videoRequests.shift();
     this.clearTimer('video');
     if (this.videoRequests.length > 0) this.expectVideo();
+    if (videoId !== this.videoId) this.dropVideoNotes();
     this.videoId = videoId;
     // ルームへ戻った時点で外した分は、この指定の結果でも伝える
     const switched = this.switchedVideo?.roomId === this.enteredRoomId && this.switchedVideo.videoId === videoId
