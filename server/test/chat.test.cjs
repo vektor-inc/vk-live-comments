@@ -585,16 +585,53 @@ test('映像を A から B、また A に戻すと、直近の一覧が届き直
   assert.equal(mac.blocked(VIDEO, 'keep'), false);
 });
 
+test('映像を切り替えると、切り替え先の手元のコメントは、直近の一覧にある分だけに戻る', async (t) => {
+  const context = await setup(t);
+  const mac = createMac();
+  mac.receive([{ type: 'room', roomId: context.roomId, viewerUrl: `${ORIGIN}/r/${context.roomId}`, videoId: VIDEO }]);
+  // 切り替え先の映像を直接取得した分。中継サーバーの直近の一覧には無い
+  mac.add({ id: 'youtube:stale', videoId: OTHER, authorKey: 'x', timestamp: at(1), text: 'stale' });
+  context.youtube.pages.push({ items: [text('keep')] });
+  take(context.broadcaster);
+  mac.setVideo(OTHER);
+  context.broadcaster.send({ type: 'setVideo', videoId: OTHER });
+  await context.broadcaster.sync();
+  const received = take(context.broadcaster);
+  const reply = received.findIndex((m) => m.type === 'video') + 1;
+  mac.receive(received.slice(0, reply));
+  assert.deepEqual(mac.ids(), []);
+  await context.advance(SECOND);
+  mac.receive([...received.slice(reply), ...take(context.broadcaster)]);
+  assert.deepEqual(mac.ids(), ['keep']);
+});
+
+test('追放と削除の記録は、通知が重なった記録を後まで残す', async (t) => {
+  const context = await setup(t);
+  const push = async (items) => {
+    context.youtube.pages.push({ items });
+    await context.advance(10 * SECOND);
+  };
+  const bans = (from, count) => Array.from({ length: count }, (_, i) => banned(`UC-${from + i}`));
+  await push([banned('UC-old'), deleted('old')]);
+  await push(bans(0, 199));
+  // 1回の応答で扱うのは500件まで
+  for (let page = 0; page < 4; page += 1) await push(Array.from({ length: page ? 500 : 499 }, (_, i) => deleted(`d${page}-${i}`)));
+  await push([banned('UC-old'), deleted('old')]);
+  await push([banned('UC-new'), deleted('new')]);
+  take(context.broadcaster);
+  await push([text('old'), text('other', 'o', { channel: 'UC-old' }), text('shown')]);
+  assert.deepEqual(chatItems(take(context.broadcaster)).map((item) => item.id), ['shown']);
+});
+
 test('復帰と再切断を繰り返しても、引き継ぐ削除と追放は増えない', async (t) => {
   const context = await moderated(t);
   let client = context.broadcaster;
-  const counts = [];
   for (let i = 0; i < 4; i += 1) {
     client = await rejoin(context, client);
     await context.advance(3 * SECOND);
-    counts.push(removedIds(take(client), VIDEO).length);
+    // 301件の削除は1通に収まらないため、戻るたびに全部を消す指示の1通になる
+    assert.deepEqual(take(client).filter((m) => m.type === 'chatRemove'), [{ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true }]);
   }
-  assert.deepEqual(counts, [301, 301, 301, 301]);
 });
 
 test('ルームを終えてすぐ次のルームを作っても、前のルームの通知は届かない', async (t) => {

@@ -61,6 +61,8 @@ function createOutbox(socket, clock) {
   let held = false;
   // 送っている途中の、直近の一覧の残り
   let history = null;
+  // 配信者に動画の全部を消してもらった後、送り直す途中の直近の一覧
+  let restoring = null;
   let timer = null;
   // 今の期間に送った大きさ
   let spent = 0;
@@ -73,7 +75,9 @@ function createOutbox(socket, clock) {
     if (!frame) {
       frame = { type: 'chat', videoId, ...(reset ? { reset: true } : {}), items: [] };
       reset = false;
-      if (!held) fill(frame, items);
+      // 削除と追放が残る間は追加分を入れない。先に入れると、後に送る通知で消える
+      if (!held && removals.empty) fill(frame, items);
+      if (!items.length && removals.empty) restoring = null;
     }
     return send(socket, frame) ? bytes(frame) : null;
   }
@@ -115,6 +119,7 @@ function createOutbox(socket, clock) {
       reset = false;
       held = false;
       history = null;
+      restoring = null;
       removals.clear();
       items = [];
     },
@@ -127,6 +132,7 @@ function createOutbox(socket, clock) {
      * @param {string[]} [change.ids]     削除されたコメントの ID。
      * @param {Object[]} [change.authors] 追放された投稿者の { by, before }。
      * @param {Object[]} [change.items]   追加するコメント。
+     * @param {Object[]} [change.recent]  削除と追放を除いた直近の一覧。配信者に全部を消してもらう場合に送り直す。
      */
     push(change) {
       if (change.reset) {
@@ -134,6 +140,7 @@ function createOutbox(socket, clock) {
         videoId = change.videoId;
         held = false;
         history = null;
+        restoring = null;
         reset = true;
         // 視聴者も配信者も前の動画のコメントを外すため、その削除と追放は送らない
         removals.clear();
@@ -144,9 +151,17 @@ function createOutbox(socket, clock) {
         items = items.filter((item) => !isRemoved(item, change));
         keepHistory((rest) => rest.filter((item) => !isRemoved(item, change)));
       }
-      if (change.items?.length) {
+      // 配信者には、削除と追放を分けて送らない。1通に収まらない場合は、動画の全部を消してもらう
+      const all = socket.isBroadcaster && removals.collapse(MAX_FRAME_BYTES);
+      if (all) restoring = change.recent ?? [];
+      if (change.items?.length || (all && restoring.length)) {
         videoId = change.videoId;
-        items = [...items, ...change.items];
+        items = [...items, ...change.items ?? []];
+        // 全部を消してもらった後は、直近の一覧を、未送信の追加分に重ねて送り直す
+        if (all) {
+          const ids = new Set(restoring.map((item) => item.id));
+          items = [...items.filter((item) => !ids.has(item.id)), ...restoring];
+        }
         // 上限を超える分は、直近の一覧の残り、追加分の順に古いものから外す
         const waitingHistory = history?.reduce((sum, frame) => sum + frame.items.length, 0) ?? 0;
         let excess = waitingHistory + items.length - MAX_QUEUED_ITEMS;
@@ -214,6 +229,15 @@ function createOutbox(socket, clock) {
         return;
       }
       for (const frame of frames) send(socket, frame);
+      // 配信者に全部を消してもらった場合は、直近の一覧を、新しいものから上限まで送り直す
+      let size = 0;
+      const rest = [];
+      for (const item of [...restoring ?? []].reverse()) {
+        size += bytes(item);
+        if (size > MAX_CLOSING_BYTES) break;
+        rest.unshift(item);
+      }
+      for (const frame of historyFrames(videoId, rest)) sendData(socket, frame.data);
     },
   };
 }

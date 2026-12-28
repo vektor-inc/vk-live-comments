@@ -140,6 +140,58 @@ test('ルームを終える時の通知を送りきれない場合は接続を�
   assert.equal(send(t.socket, { type: 'roomClosed', reason: 'ended' }), false);
 });
 
+const manyIds = (count) => Array.from({ length: count }, (_, i) => `gone-${i}-${'x'.repeat(40)}`);
+const ALL = { type: 'chatRemove', videoId: VIDEO, ids: [], authors: [], all: true };
+
+test('配信者には、削除と追放が1通に収まらない場合は全部を消す1通にして、直近の一覧を送り直す', () => {
+  for (const isBroadcaster of [true, false]) {
+    const t = setup({ isBroadcaster });
+    t.box.push({ videoId: VIDEO, ids: manyIds(100), authors: [], items: [], recent: items(0, 3) });
+    t.drain();
+    const removals = t.sent.filter((frame) => frame.type === 'chatRemove');
+    if (isBroadcaster) {
+      assert.deepEqual(removals, [ALL]);
+      assert.deepEqual(t.ids(), ['m0', 'm1', 'm2']);
+      assert.ok(t.sent.findIndex((frame) => frame.all) < t.sent.findIndex((frame) => frame.items?.length));
+    } else {
+      assert.ok(removals.length > 1);
+      assert.equal(removals.some((frame) => frame.all), false);
+    }
+  }
+});
+
+test('送信待ちの削除が合わせて1通に収まらなくなった場合も、全部を消す1通にする', () => {
+  const t = setup({ isBroadcaster: true });
+  // 1回の期間に送る量を使い切り、削除が送信待ちになる状況
+  t.box.push({ videoId: VIDEO, items: items(0, 100) });
+  for (const ids of [manyIds(50), manyIds(100).slice(50)]) t.box.push({ videoId: VIDEO, ids, authors: [], recent: items(100, 2) });
+  t.drain();
+  assert.deepEqual(t.sent.filter((frame) => frame.type === 'chatRemove'), [ALL]);
+  assert.deepEqual(t.ids().slice(-2), ['m100', 'm101']);
+});
+
+test('動画の切り替えを送る前でも、削除と追放より先に直近の一覧を送らない', () => {
+  const t = setup({ isBroadcaster: true });
+  t.box.push({ videoId: OTHER, items: items(0, 100) });
+  const before = t.sent.length;
+  t.box.push({ videoId: VIDEO, reset: true });
+  t.box.push({ videoId: VIDEO, ids: manyIds(100), authors: [], items: items(200, 2), recent: items(200, 2) });
+  t.drain();
+  const sent = t.sent.slice(before);
+  assert.deepEqual(sent.filter((frame) => frame.all || frame.items?.length).map((frame) => frame.all ?? frame.items.map((item) => item.id)), [true, ['m200', 'm201']]);
+});
+
+test('ルームを終える時も、1通に収まらない削除は全部を消す1通にして、直近の一覧を続けて送る', () => {
+  const t = setup({ isBroadcaster: true });
+  t.box.push({ videoId: VIDEO, items: items(0, 100) });
+  const before = t.sent.length;
+  t.box.push({ videoId: VIDEO, ids: manyIds(100), authors: [], recent: items(100, 2) });
+  t.box.close();
+  const sent = t.sent.slice(before);
+  assert.deepEqual(sent[0], ALL);
+  assert.deepEqual(sent.slice(1).flatMap((frame) => frame.items.map((item) => item.id)), ['m100', 'm101']);
+});
+
 test('動画を切り替えると、配信者にも、前の動画の削除と追放は送らない', () => {
   const t = setup({ isBroadcaster: true });
   // 1回の期間に送る量を使い切り、削除が送信待ちになる状況
