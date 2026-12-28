@@ -134,43 +134,66 @@ async function createBroadcaster(port) {
     assert.equal(await page.evaluate(() => window.scrollY), 0);
     assert.equal((await inside('390x844')).height, 320);
     // 見えている端どうしの間隔は「分類の中 < 分類どうし <= パネルの内側の余白」（issue #7）。
-    // 字面の上下端は、行の中心から文字サイズの半分として求める
+    // 字面の端は、文字の箱の中心から文字サイズの半分として求める（文字列の左右は文字の箱の端）
     const gaps = await page.evaluate(() => {
       const panel = document.getElementById('picker');
       const list = document.getElementById('picker-scroll');
-      const ink = element => {
+      const measure = element => {
         const range = document.createRange();
         range.selectNodeContents(element);
         const rect = range.getBoundingClientRect();
         const half = parseFloat(getComputedStyle(element).fontSize) / 2;
-        const center = (rect.top + rect.bottom) / 2;
-        return { left: rect.left, top: center - half, bottom: center + half };
+        const x = (rect.left + rect.right) / 2;
+        const y = (rect.top + rect.bottom) / 2;
+        return { text: { left: rect.left, right: rect.right, top: y - half, bottom: y + half }, glyph: { left: x - half, right: x + half, top: y - half, bottom: y + half } };
       };
-      const [first, second] = list.querySelectorAll('.picker-group');
-      const glyphs = [...first.querySelectorAll('.emoji > span')].map(ink);
-      const rowTops = [...new Set(glyphs.map(glyph => glyph.top))];
-      const inner = panel.getBoundingClientRect();
-      const title = ink(document.getElementById('picker-title'));
-      // 閉じる印の線の右端は、20pxの絵の右端から3px内側
-      const closeRight = document.querySelector('#picker-close svg').getBoundingClientRect().right - 3;
-      list.scrollTop = list.scrollHeight;
-      const last = [...list.querySelectorAll('.emoji > span')].at(-1);
+      const text = element => measure(element).text;
+      const groups = [...list.querySelectorAll('.picker-group')].map(group => {
+        // 段はボタンの位置で分ける。字形の端はフォントによって同じ段でもずれる
+        const rows = new Map();
+        for (const button of group.querySelectorAll('.emoji')) {
+          const key = Math.round(button.getBoundingClientRect().top);
+          rows.set(key, [...rows.get(key) || [], measure(button.firstElementChild).glyph]);
+        }
+        const lines = [...rows.keys()].sort((a, b) => a - b).map(key => ({
+          glyphs: rows.get(key),
+          top: Math.min(...rows.get(key).map(glyph => glyph.top)),
+          bottom: Math.max(...rows.get(key).map(glyph => glyph.bottom)),
+        }));
+        return { heading: text(group.querySelector('h3')), lines, glyphs: lines.flatMap(line => line.glyphs) };
+      });
+      const rect = panel.getBoundingClientRect();
+      const style = getComputedStyle(panel);
+      const inner = {
+        top: rect.top + parseFloat(style.borderTopWidth),
+        left: rect.left + parseFloat(style.borderLeftWidth),
+        right: rect.right - parseFloat(style.borderRightWidth),
+        bottom: rect.bottom - parseFloat(style.borderBottomWidth),
+      };
+      const title = text(document.getElementById('picker-title'));
+      // 閉じる印の線の端は、20pxの絵の端から3px内側
+      const svg = document.querySelector('#picker-close svg').getBoundingClientRect();
+      const close = { left: svg.left + 3, right: svg.right - 3, top: svg.top + 3 };
+      const boxes = [title, close, ...groups.flatMap(group => [group.heading, ...group.glyphs])];
       const margins = {
-        top: title.top - inner.top - panel.clientTop,
-        left: title.left - inner.left - panel.clientLeft,
-        right: inner.right - closeRight,
-        bottom: inner.bottom - ink(last).bottom,
+        top: Math.min(title.top, close.top) - inner.top,
+        left: Math.min(...boxes.map(box => box.left)) - inner.left,
+        right: inner.right - Math.max(...boxes.map(box => box.right)),
       };
+      // 下側は、一覧を最後まで送った状態で、最も下の字形まで
+      list.scrollTop = list.scrollHeight;
+      margins.bottom = inner.bottom - Math.max(...[...list.querySelectorAll('.emoji > span')].map(span => measure(span).glyph.bottom));
       list.scrollTop = 0;
       return {
         margins,
-        group: ink(second.querySelector('h3')).top - Math.max(...glyphs.map(glyph => glyph.bottom)),
-        name: glyphs[0].top - ink(first.querySelector('h3')).bottom,
-        row: rowTops[1] - glyphs[0].bottom,
+        groups: groups.slice(1).map((group, index) => group.heading.top - Math.max(...groups[index].glyphs.map(glyph => glyph.bottom))),
+        names: groups.map(group => group.lines[0].top - group.heading.bottom),
+        rows: groups.flatMap(group => group.lines.slice(1).map((line, index) => line.top - group.lines[index].bottom)),
       };
     });
-    assert.ok(gaps.name < gaps.group && gaps.row < gaps.group, JSON.stringify(gaps));
-    assert.ok(Object.values(gaps.margins).every(margin => margin >= gaps.group), JSON.stringify(gaps));
+    assert.equal(gaps.groups.length, 6, JSON.stringify(gaps));
+    assert.ok(gaps.rows.length > 0 && Math.max(...gaps.names, ...gaps.rows) < Math.min(...gaps.groups), JSON.stringify(gaps));
+    assert.ok(Math.max(...gaps.groups) <= Math.min(...Object.values(gaps.margins)), JSON.stringify(gaps));
     const cell = await box(page, '.emoji[tabindex="0"]');
     assert.ok(cell.height >= 44 && cell.width >= 43.99, `${cell.width}x${cell.height}`);
     await shot(page, 'picker-phone');
