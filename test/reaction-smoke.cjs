@@ -119,26 +119,69 @@ async function assertStillLifetime(overlay, count) {
   assert.equal(await shownCount(overlay), 0);
 }
 
-// オフの通知を送る直前に、同じ出力ウィンドウへ目印を送り、オフから消えるまでを測る起点にする。届く順は送った順なので、
-// アプリがオフを処理する時間はすべて差に入る。起点も画面側で取るため、配送が遅れても差は広がらない。戻す関数は unmarkOff
+// オフから消えるまでの時間は、管理画面・メインプロセス・出力ウィンドウの3区間を、それぞれの時計で測って足す。
+// プロセスの間の配送待ちは入らないので、負荷で配送が遅れても差は広がらない
+
+// メインプロセスの処理の入口を順に記録する。アプリがハンドラーを登録する前に -r で読み込み、登録を見届けたら元に戻す
+function recordIpcEntries() {
+  const { ipcMain } = require('electron');
+  const handle = ipcMain.handle;
+  const waiting = new Set(['get-state', 'reactions-enabled']);
+  globalThis.ipcEntries = [];
+  ipcMain.handle = (channel, listener) => {
+    const record = waiting.delete(channel);
+    if (!waiting.size) ipcMain.handle = handle;
+    handle.call(ipcMain, channel, record ? (...args) => {
+      globalThis.ipcEntries.push({ channel, at: performance.now() });
+      return listener(...args);
+    } : listener);
+  };
+}
+
+// 管理画面の区間は、変更イベントの発生から、アプリの処理が終わるまで。終わりに get-state を呼び、
+// メインプロセスに reactions-enabled が先に届くことで、アプリの呼び出しまでを測れていることを確かめる
+const timeOffChange = page => page.evaluate(() => {
+  let start;
+  globalThis.offChange = null;
+  window.addEventListener('change', event => { start = event.timeStamp; }, { capture: true, once: true });
+  window.addEventListener('change', () => {
+    globalThis.offChange = { ms: performance.now() - start, sentinel: window.liveComments.getState() };
+  }, { once: true });
+});
+const offChangeMs = page => page.evaluate(async () => {
+  await globalThis.offChange.sentinel;
+  return globalThis.offChange.ms;
+});
+
+// メインプロセスの区間は、reactions-enabled の処理の入口から、オフの通知を送る直前まで。そこで同じ出力ウィンドウへ
+// 目印を送り、出力ウィンドウの区間の起点にする。届く順は送った順なので、アプリがオフを処理する時間はすべて入る
 const markOff = app => app.evaluate(({ BrowserWindow }) => {
   const { webContents } = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html'));
   const send = webContents.send;
+  globalThis.ipcEntries.length = 0;
+  globalThis.offMainMs = null;
   webContents.send = (channel, ...args) => {
-    if (channel === 'overlay' && !args[0].reactions.enabled) send.call(webContents, 'state', null);
+    if (channel === 'overlay' && !args[0].reactions.enabled) {
+      const [entry] = globalThis.ipcEntries;
+      if (entry) globalThis.offMainMs ??= performance.now() - entry.at;
+      send.call(webContents, 'state', null);
+    }
     send.call(webContents, channel, ...args);
   };
   globalThis.unmarkOff = () => { webContents.send = send; };
 });
 
 // オフが届いた後に、表示中の count 個がすべて消える。消し方（まとめてか1つずつか）は問わない
-function assertCleared(log, count) {
+function assertCleared(log, count, { manager, main }) {
   assert.equal(log.added.length, count);
   assert.notEqual(log.offAt, null);
-  for (const { removedAt } of log.added) {
-    assert.notEqual(removedAt, null);
-    assert.ok(removedAt - log.offAt >= 0 && removedAt - log.offAt < 500, `オフから消えるまで: ${removedAt - log.offAt}`);
-  }
+  assert.ok(Number.isFinite(manager) && Number.isFinite(main), `測れていない区間があります: 管理画面 ${manager}, メイン ${main}`);
+  for (const { removedAt } of log.added) assert.notEqual(removedAt, null);
+  const overlay = log.added.map(({ removedAt }) => removedAt - log.offAt);
+  const [first, last] = [Math.min(...overlay), Math.max(...overlay)];
+  const detail = `オフから消えるまで(ms) ${count}個: 合計 ${(manager + main + last).toFixed(1)} = 管理画面 ${manager.toFixed(1)} + メイン ${main.toFixed(1)} + 出力画面 ${last.toFixed(1)}`;
+  console.log(detail);
+  assert.ok(first >= 0 && manager + main + last < 500, detail);
 }
 
 // アプリと中継サーバーの間に挟み、通信を切れるようにする
@@ -208,8 +251,10 @@ async function openViewerPage(browser, port, roomId) {
   const proxyUrl = `ws://127.0.0.1:${await proxy.listen()}`;
   let logs = '';
   let app;
+  const recorder = path.join(profile, 'record-ipc-entries.cjs');
+  await fs.writeFile(recorder, `(${recordIpcEntries})();`);
   const launch = async () => {
-    app = await electron.launch({ args: [root, '--smoke-test'], env: { ...process.env, VK_LIVE_COMMENTS_TEST_DATA: profile } });
+    app = await electron.launch({ args: ['-r', recorder, root, '--smoke-test'], env: { ...process.env, VK_LIVE_COMMENTS_TEST_DATA: profile } });
     for (const stream of [app.process().stdout, app.process().stderr]) stream.on('data', data => { logs += data; });
     const page = await app.waitForEvent('window', { predicate: p => p.url().endsWith('index.html') });
     await page.waitForSelector('#relay-form');
@@ -459,9 +504,13 @@ async function openViewerPage(browser, port, roomId) {
     const turnOff = async count => {
       assert.equal(await shownCount(overlay), count);
       await markOff(app);
+      await timeOffChange(page);
       await page.locator('#reaction-enabled').uncheck();
       await gone();
-      assertCleared(await readLog(overlay), count);
+      const manager = await offChangeMs(page);
+      const { main, entries } = await app.evaluate(() => ({ main: globalThis.offMainMs, entries: globalThis.ipcEntries.map(entry => entry.channel) }));
+      assert.deepEqual(entries.slice(0, 2), ['reactions-enabled', 'get-state']);
+      assertCleared(await readLog(overlay), count, { manager, main });
       await app.evaluate(() => globalThis.unmarkOff());
       await releaseTimers(overlay);
     };
