@@ -103,10 +103,11 @@
     // 下書きを書き換えるごと、送信を始めるごとに進める。成功した投稿が、今の下書きのものかを見分ける
     let draft = 0;
     let submission = 0;
-    // 文字数の超過で送らなかった回数。同じ文のままでも、押した結果を画面側が伝えられるようにする
+    // 送信を押したのに投稿せずに止まり、エラー文の変化だけでは伝わらない回数。画面側は、増えるたびに今の理由を伝え直す
     let refused = 0;
-    // 投稿できたことの表示。{ videoId }
+    // 投稿できたことの表示。{ videoId, id }
     let sent = null;
+    let sentCount = 0;
     let sentTimer = null;
     // 入力中の文字数
     let length = 0;
@@ -143,6 +144,8 @@
 
     // 期限切れでは session を進めない
     function expire() {
+      // 送信の途中で切れた場合も、押した結果として伝える
+      if (sending) refused++;
       forget();
       auth = 'expired';
       notice = '';
@@ -238,6 +241,8 @@
 
     function fail(result, videoId) {
       sending = false;
+      // 理由はエラー文ではなく連携の状態として出るため、数えて伝える
+      if (affectsAuth(result)) refused++;
       if (failAuth(result)) return;
       // 別のチャットへ切り替わっている可能性があるため、調べ直す
       if (['liveChatEnded', 'liveChatNotFound', 'liveChatDisabled'].includes(result.reason)) chat = { videoId: '', id: '' };
@@ -256,11 +261,34 @@
 
     function showSent(videoId) {
       hideSent();
-      sent = { videoId };
+      sent = { videoId, id: ++sentCount };
       sentTimer = clock.setTimeout(() => {
         hideSent();
         onChange();
       }, SENT_MS);
+    }
+
+    // 接続の状態で送れなかった場合。前の理由を消し、今の状態を映して理由を出し直す
+    function block(current) {
+      sending = false;
+      postError = null;
+      hideSent();
+      refused++;
+      setStream(current);
+      onChange();
+    }
+
+    /** @param {{target: string, videoId: string, chat: boolean}} next 今の配信の状態（window.streamTarget の戻り値）。 */
+    function setStream(next) {
+      if (next.target === stream.target && next.videoId === stream.videoId && next.chat === stream.chat) return;
+      if (next.videoId !== stream.videoId) {
+        revision++;
+        // 離れる映像についての表示は、残さない
+        if (postError?.videoId === stream.videoId) postError = null;
+        if (sent?.videoId === stream.videoId) hideSent();
+      }
+      stream = { target: next.target, videoId: next.videoId, chat: next.chat };
+      onChange();
     }
 
     async function send(input) {
@@ -273,12 +301,19 @@
         return;
       }
       if (expired()) {
+        refused++;
+        // 前の成功の表示は、今回の結果と取り違えないように消す
+        hideSent();
         expire();
         return;
       }
-      const { target, videoId } = verify();
-      // 確かめる間に状態が変わった場合は、次の表示で理由が出る
-      if (target !== 'ready' || auth !== 'linked' || sending) return;
+      const current = verify();
+      if (auth !== 'linked' || sending) return;
+      if (current.target !== 'ready') {
+        block(current);
+        return;
+      }
+      const { videoId } = current;
       const mine = session;
       const startedAt = revision;
       const mySubmission = ++submission;
@@ -312,10 +347,14 @@
       const now = verify();
       if (stale()) return;
       const changed = revision !== startedAt || now.videoId !== videoId;
-      if (changed || now.target !== 'ready') {
+      if (changed) {
         sending = false;
-        postError = changed ? { kind: 'videoChanged', videoId: now.videoId } : null;
+        postError = { kind: 'videoChanged', videoId: now.videoId };
         onChange();
+        return;
+      }
+      if (now.target !== 'ready') {
+        block(now);
         return;
       }
       if (expired()) {
@@ -328,18 +367,18 @@
         onChange();
       }
       const result = await youtube.insert(token, chat.id, text);
-      const current = mine === session;
+      const sameSession = mine === session;
       // 送れた場合と結果が分からない場合は、連携の状態が変わった後でも伝える（二重の投稿を防ぐ）
       if (result.ok) {
-        if (current) sending = false;
+        if (sameSession) sending = false;
         showSent(videoId);
         onSent(input, sentMessage(videoId), mySubmission === submission && myDraft === draft);
         onChange();
       } else if (result.status === 0 || result.status >= 500) {
-        if (current) sending = false;
+        if (sameSession) sending = false;
         unconfirmed.set(videoId, ++unconfirmedCount);
         onChange();
-      } else if (current && auth === 'linked') fail(result, videoId);
+      } else if (sameSession && auth === 'linked') fail(result, videoId);
     }
 
     return {
@@ -406,18 +445,7 @@
 
       send,
 
-      /** @param {{target: string, videoId: string, chat: boolean}} next 今の配信の状態（window.streamTarget の戻り値）。 */
-      setStream(next) {
-        if (next.target === stream.target && next.videoId === stream.videoId && next.chat === stream.chat) return;
-        if (next.videoId !== stream.videoId) {
-          revision++;
-          // 離れる映像についての表示は、残さない
-          if (postError?.videoId === stream.videoId) postError = null;
-          if (sent?.videoId === stream.videoId) hideSent();
-        }
-        stream = { target: next.target, videoId: next.videoId, chat: next.chat };
-        onChange();
-      },
+      setStream,
 
       view() {
         const { target, videoId } = stream;
@@ -474,7 +502,9 @@
           canSend: linked && target === 'ready' && !sending && length <= MAX_LENGTH,
           sending,
           hint,
-          sent: showsSent,
+          // 投稿できたことの表示と、結果が分からない投稿の記録の番号。出していなければ null
+          sentId: showsSent ? sent.id : null,
+          unconfirmedId: doubtful ? unconfirmed.get(videoId) : null,
           error,
           overLimit,
           refused,

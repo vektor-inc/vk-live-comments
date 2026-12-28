@@ -89,7 +89,7 @@
     const section = $('comment');
     const input = $('comment-input');
     const dialog = $('consent');
-    let shown = { mode: 'none', message: '', notice: '', error: '', unconfirmed: '', refused: 0, revoke: '', sent: false };
+    let shown = { mode: 'none', message: '', notice: '', error: '', unconfirmedId: null, refused: 0, revoke: '', sentId: null };
     let announceTimer;
     let avatarKey = '';
 
@@ -148,6 +148,7 @@
       target.focus({ preventScroll: true });
     }
 
+    // 何が起きたら読み上げて、見える位置へ動かすかは、ここで決める
     function announceChange(view) {
       const next = {
         mode: view.mode,
@@ -155,17 +156,25 @@
         notice: view.notice.join(''),
         // 文字数の超過は、入力するたびに読み上げない
         error: view.overLimit ? 'overLimit' : view.error.join(''),
-        unconfirmed: view.unconfirmedWarning.join(''),
+        hint: view.hint.join(''),
+        unconfirmedId: view.unconfirmedId,
         refused: view.refused,
         revoke: view.revokeWarning.join(''),
-        sent: view.sent,
+        sentId: view.sentId,
       };
-      // 文が変わらなくても、送信を押して送らなかった場合は、もう一度伝える
-      const again = next.refused !== shown.refused;
-      // 前の投稿の案内は、今回の理由の有無で言い回しが変わるため、現れた時だけ扱う
-      const warned = Boolean(next.unconfirmed) && !shown.unconfirmed;
-      if (next.error && (next.error !== shown.error || again)) announce(`${view.error.join('')}${view.overLimit ? '' : next.unconfirmed}`);
-      else if (warned) announce(next.unconfirmed);
+      const unconfirmed = view.unconfirmedWarning.join('');
+      // 文字数の超過は、前の投稿の案内を続けて読み上げない
+      const following = view.overLimit ? '' : unconfirmed;
+      // 送信を押して止まった場合は、文が同じでも今の理由をもう一度伝える
+      const stopped = next.refused !== shown.refused;
+      const reason = stopped ? ['error', 'notice', 'message', 'hint'].find((key) => next[key]) : undefined;
+      // 前の投稿の案内は今回の状態で言い回しが変わるため、記録が変わった時だけ伝える
+      const warned = next.unconfirmedId !== null && next.unconfirmedId !== shown.unconfirmedId;
+      if (reason) {
+        // フォーカスを移した文は、そこで読まれるため重ねない
+        if (reason !== 'message' || document.activeElement !== $('comment-message')) announce(`${view[reason].join('')}${following}`);
+      } else if (next.error && next.error !== shown.error) announce(`${view.error.join('')}${following}`);
+      else if (warned) announce(unconfirmed);
       else if (next.revoke && next.revoke !== shown.revoke) announce(next.revoke);
       else if (next.notice && next.notice !== shown.notice) announce(next.notice);
       else if (next.mode === 'linked' && shown.mode !== 'linked') announce(`投稿先は ${view.channel.title} です。`);
@@ -174,11 +183,11 @@
       // 操作の結果と連携の失敗の理由は、固定したリアクションの欄の裏に出ても読めるように、見える位置へ動かす
       let appeared = ['error', 'notice', 'revoke'].find((key) => next[key] && next[key] !== shown[key]);
       if (warned && appeared !== 'error') appeared = 'unconfirmed';
-      if (again && next.error) appeared = 'error';
-      if (next.sent && !shown.sent) appeared = 'hint';
+      if (reason) appeared = reason;
+      if (next.sentId !== null && next.sentId !== shown.sentId) appeared = 'hint';
       shown = next;
       // 前の投稿の案内が下にある場合は先にそこまで動かし、今回の理由が隠れない位置で止める
-      if (appeared === 'error' && next.unconfirmed) $('comment-unconfirmed').scrollIntoView({ block: 'nearest' });
+      if ((appeared === 'error' || reason) && unconfirmed) $('comment-unconfirmed').scrollIntoView({ block: 'nearest' });
       if (appeared) $(`comment-${appeared}`).scrollIntoView({ block: 'nearest' });
     }
 
@@ -211,8 +220,8 @@
       const empty = [...section.children].every((child) => child.hidden || child.id === 'comment-announce');
       section.classList.toggle('is-empty', empty);
       if (view.mode !== 'unlinked' && dialog.open) dialog.close();
-      announceChange(view);
       if (hadFocus) restoreFocus(view);
+      announceChange(view);
     }
 
     $('comment-connect').addEventListener('click', () => {
