@@ -680,6 +680,74 @@ test('外したコメントは、フェード中でもすぐに消し、届き�
   assert.equal(shown, 'youtube:one');
 });
 
+// コメントが一覧から無くなる経路ごとの、配信者の指定の扱い。
+// inherit は届き直して指定を引き継ぐ、drop は届き直しても戻さない、stay は一覧に残る
+const fillList = (list, videoId = OTHER_VIDEO, prefix = 'new') => {
+  for (let i = 0; i < 500; i += 1) list.add(comment(`${prefix}${i}`, { videoId, seconds: 60 + i }));
+};
+const PATHS = {
+  一覧の上限: ['inherit', ({ list }) => { fillList(list); list.apply({ videoIds: [OTHER_VIDEO] }); }],
+  上限で外れた後の一括消去: ['inherit', ({ list }) => { fillList(list); list.apply({ videoId: VIDEO, all: true }); list.apply({ videoIds: [OTHER_VIDEO] }); }],
+  '切断・打ち切り・映像の切り替え': ['inherit', ({ list }) => list.apply({ videoIds: [VIDEO] })],
+  動画の全部: ['inherit', ({ list }) => list.apply({ videoId: VIDEO, all: true })],
+  個別の削除: ['drop', ({ list }) => list.apply({ videoId: VIDEO, ids: ['off', 'done', 'wait'].map(id => `${id}`) })],
+  追放: ['drop', ({ list }) => list.apply({ videoId: VIDEO, authors: [{ by: 'author', before: AT + 1000 }] })],
+  上限で外れた後の個別の削除: ['drop', ({ list }) => { fillList(list); list.apply({ videoId: VIDEO, ids: ['off', 'done', 'wait'] }); list.apply({ videoIds: [OTHER_VIDEO] }); }],
+  上限で外れた後の追放: ['drop', ({ list }) => { fillList(list); list.apply({ videoId: VIDEO, authors: [{ by: 'author', before: AT + 1000 }] }); list.apply({ videoIds: [OTHER_VIDEO] }); }],
+  画面から消す: ['stay', ({ playback }) => playback.hide()],
+};
+
+for (const [path_, [result, run]] of Object.entries(PATHS)) {
+  test(`一覧から無くなる経路ごとの指定: ${path_}`, () => {
+    const t = createList();
+    const { list, playback } = t;
+    playback.setEnabled(false);
+    // off は配信に出さない、done は表示済み、wait は手動で表示
+    for (const id of ['off', 'done', 'wait']) list.add(comment(id));
+    playback.setBlocked(key('off'), true);
+    playback.select(key('done'));
+    playback.hide();
+
+    run(t);
+    if (result !== 'stay') {
+      assert.equal(list.comments.some(c => c.videoId === VIDEO), false);
+      // 同じコメントが届き直す。待ち時間は 0 秒で、自動表示はオン
+      playback.setEnabled(true);
+      for (const id of ['off', 'done', 'wait']) list.add(comment(id));
+    }
+    const states = list.comments.filter(c => c.videoId === VIDEO)
+      .map(c => [c.id.slice('youtube:'.length), c.blocked, c.hasBeenDisplayed, c.displayStatus]);
+    assert.deepEqual(states.sort(), result === 'drop' ? [] : [
+      ['done', false, true, 'displayed'], ['off', true, false, 'blocked'], ['wait', false, false, 'manual'],
+    ]);
+  });
+}
+
+test('一覧の上限で外れる指定も2000件までにし、届き直した分の指定は先に取り出す', () => {
+  const { list, playback } = createList();
+  playback.setEnabled(false);
+  list.add(comment('off'));
+  playback.setBlocked(key('off'), true);
+  // 手動で表示の指定だけのコメントが、1件ずつ押し出される
+  for (let i = 0; i < 3000; i += 1) list.add(comment(`m${i}`, { seconds: 1 + i }));
+  assert.equal(list.comments.length, 500);
+  assert.equal(list.kept.size, 2000);
+  assert.equal(list.kept.get(key('off')).blocked, true);
+  // 一覧にあるコメントの控えは持たない
+  assert.equal(list.comments.some(c => list.kept.has(c.key)), false);
+  // 上限より古いコメントが届き直しても一覧に入らない場合は、指定を残す
+  list.add(comment('off'));
+  assert.equal(list.comments.some(c => c.key === key('off')), false);
+  assert.equal(list.kept.get(key('off')).blocked, true);
+  // 控えが上限の状態で、最も古い控えのコメントが届き直すと、押し出される分を覚えても指定が残る
+  list.kept.clear();
+  list.kept.set(key('back'), { blocked: false, shown: true, manual: false });
+  for (let i = 0; i < 1999; i += 1) list.kept.set(key(`x${i}`), { blocked: false, shown: true, manual: false });
+  list.add(comment('back', { seconds: 100000 }));
+  assert.equal(list.comments.at(-1).displayStatus, 'displayed');
+  assert.equal(list.kept.size, 2000);
+});
+
 // 直接取得の1回の応答を、待ち時間 0 秒の一覧に反映する。shown は表示に出たもの、streamed はストリームに出たもの
 async function directResponses(pages) {
   const shown = new Set();

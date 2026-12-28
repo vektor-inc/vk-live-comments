@@ -24,7 +24,7 @@ class CommentList {
     // 削除と追放の記録。取得元を切り替えても、後から出さない。removed は動画とコメント ID の組
     this.removed = new Set();
     this.banned = new Map();
-    // 削除と追放を確かめられずに外したコメントの、配信者の指定。届き直した時に引き継ぐ
+    // 削除と追放のほかの理由で一覧から外れたコメントの、配信者の指定。届き直した時に引き継ぐ
     this.kept = new Map();
     // 前に画面へ知らせた後に外した、コメントの組
     this.cleared = [];
@@ -47,12 +47,30 @@ class CommentList {
     comment.receivedOrder = ++this.order;
     this.comments.push(comment);
     this.comments.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-    if (this.comments.length > MAX_COMMENTS) this.comments.shift();
+    const dropped = this.comments.length > MAX_COMMENTS ? this.comments.shift() : null;
     this.playback.retain(new Set(this.comments.map(c => c.key)));
-    if (!this.comments.includes(comment)) return;
+    // 届いた時点で上限の外になるコメントは、覚えてある指定を残す
+    if (dropped === comment) return;
+    // 上限で外れたコメントを覚える時に忘れないように、届いた分の指定を先に取り出す
     const kept = this.kept.get(key);
     this.kept.delete(key);
+    if (dropped) this.keep([dropped]);
     this.playback.add(comment, kept);
+  }
+
+  // 一覧から外れるコメントに、配信者がしていた指定を覚える
+  keep(comments) {
+    for (const { key, blocked, hasBeenDisplayed, displayStatus } of comments) {
+      const state = { blocked, shown: hasBeenDisplayed, manual: displayStatus === 'manual' };
+      if (state.blocked || state.shown || state.manual) this.kept.set(key, state);
+    }
+    // 上限を超える分は、配信に出さないと指定していないものから忘れる
+    while (this.kept.size > MAX_KEPT) this.kept.delete(this.forgettable());
+  }
+
+  forgettable() {
+    for (const [key, { blocked }] of this.kept) if (!blocked) return key;
+    return this.kept.keys().next().value;
   }
 
   /**
@@ -101,15 +119,7 @@ class CommentList {
    */
   discard(matches) {
     const gone = this.matching(matches);
-    for (const { key, blocked, hasBeenDisplayed, displayStatus } of gone) {
-      const state = { blocked, shown: hasBeenDisplayed, manual: displayStatus === 'manual' };
-      if (state.blocked || state.shown || state.manual) this.kept.set(key, state);
-    }
-    // 上限を超える分は、配信に出さないと指定していないものから忘れる
-    while (this.kept.size > MAX_KEPT) {
-      const forgotten = [...this.kept].find(([, state]) => !state.blocked)?.[0] ?? this.kept.keys().next().value;
-      this.kept.delete(forgotten);
-    }
+    this.keep(gone);
     return this.drop(gone);
   }
 
