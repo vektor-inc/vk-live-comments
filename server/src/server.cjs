@@ -145,12 +145,14 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
       sendError(socket, 'already_in_room');
       return;
     }
-    chat.finishClosing(socket);
     const room = joining ? rooms.get(message.roomId) : rooms.create();
     if (!room) {
       sendError(socket, 'room_not_found');
       return;
     }
+    // 終えたルームの残りを送る途中なら、次のルームを知らせる前に終える。
+    // 生存確認の joinRoom（無いルームへの要求）は、ここまで来ない
+    chat.finishClosing(socket);
     // 同じルームの以前の接続は、後から来た接続に置き換える
     const previous = rooms.attach(room, socket, message.reactionsEnabled);
     if (previous) {
