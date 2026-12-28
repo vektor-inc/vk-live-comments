@@ -33,7 +33,8 @@ const recordReactions = overlay => overlay.evaluate(() => {
   if (!globalThis.subscribed) {
     globalThis.subscribed = true;
     window.liveComments.onReactions(counts => { globalThis.reactionLog.deliveries.push(counts); });
-    window.liveComments.onOverlay(({ reactions }) => { if (!reactions.enabled) globalThis.reactionLog.offAt ??= performance.now(); });
+    // 出力ウィンドウのアプリは state を受け取らないので、届くのは markOff の目印だけ
+    window.liveComments.onState(() => { globalThis.reactionLog.offAt ??= performance.now(); });
   }
   globalThis.observer = new MutationObserver(records => {
     const at = performance.now();
@@ -117,6 +118,18 @@ async function assertStillLifetime(overlay, count) {
   await advance(overlay, 1);
   assert.equal(await shownCount(overlay), 0);
 }
+
+// オフの通知を送る直前に、同じ出力ウィンドウへ目印を送り、オフから消えるまでを測る起点にする。届く順は送った順なので、
+// アプリがオフを処理する時間はすべて差に入る。起点も画面側で取るため、配送が遅れても差は広がらない。戻す関数は unmarkOff
+const markOff = app => app.evaluate(({ BrowserWindow }) => {
+  const { webContents } = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html'));
+  const send = webContents.send;
+  webContents.send = (channel, ...args) => {
+    if (channel === 'overlay' && !args[0].reactions.enabled) send.call(webContents, 'state', null);
+    send.call(webContents, channel, ...args);
+  };
+  globalThis.unmarkOff = () => { webContents.send = send; };
+});
 
 // オフが届いた後に、表示中の count 個がすべて消える。消し方（まとめてか1つずつか）は問わない
 function assertCleared(log, count) {
@@ -362,7 +375,9 @@ async function openViewerPage(browser, port, roomId) {
     await recordReactions(overlay);
     await holdTimers(overlay);
     for (const [index, type] of ['heart', 'clap', 'surprised', 'cracker'].entries()) crowd[index].react({ [type]: 10 });
-    await overlay.waitForFunction(() => document.getElementById('reactions').childElementCount >= 24, null, { timeout: 8000 });
+    // 24個は3接続分で埋まる。残りが後から届くと、消えた後の表示や次の確認に混ざるので、4接続分が届ききるまで待つ
+    await overlay.waitForFunction(() => ['heart', 'clap', 'surprised', 'cracker'].every(type =>
+      globalThis.reactionLog.deliveries.reduce((sum, counts) => sum + (counts[type] ?? 0), 0) >= 10), null, { timeout: 8000 });
     assert.equal(await shownCount(overlay), 24);
     for (const member of crowd) member.socket.close();
     // 視聴者の分で満杯の間は、試し表示を押しても増えない。100点は試し表示だけに含まれるので、到着を見分けられる
@@ -443,9 +458,11 @@ async function openViewerPage(browser, port, roomId) {
     // 時計を止めて、自然には消えない状態でオフにする
     const turnOff = async count => {
       assert.equal(await shownCount(overlay), count);
+      await markOff(app);
       await page.locator('#reaction-enabled').uncheck();
       await gone();
       assertCleared(await readLog(overlay), count);
+      await app.evaluate(() => globalThis.unmarkOff());
       await releaseTimers(overlay);
     };
     await gone();
