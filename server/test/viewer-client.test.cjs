@@ -546,6 +546,12 @@ function createPage({ hidden = false, online = true } = {}) {
     selectEmoji = (emoji) => onSelect({ dataset: { type: emoji }, getAttribute: () => String(shown.buttons !== 'ready') });
     return { render() {} };
   };
+  // コメント欄は test/viewer-composer.test.cjs とブラウザの操作テストで確かめる。送り先の映像だけを記録する
+  const comment = {};
+  window.createCommentPanel = ({ verify }) => {
+    comment.verify = verify;
+    return { setStream: (stream) => { comment.stream = stream; }, checkExpiry() {} };
+  };
   run('main.js');
   const last = () => sockets.at(-1);
   const enable = (enabled = true) => last().deliver({ type: 'reactionsEnabled', enabled });
@@ -1157,4 +1163,16 @@ test('指定済みの映像は、切断や配信終了で差し替えず、案�
   p.last().deliver({ type: 'roomClosed' });
   assert.equal(p.frames.length, 1);
   assert.equal(p.element('video-note').hidden, true);
+});
+
+test('映像の指定は、接続し直すたびに受け取り直すまで確かめられていない扱いにする', () => {
+  const t = setup();
+  t.succeed();
+  assert.equal(t.connection.videoConfirmed, false);
+  t.last().deliver({ type: 'video', videoId: 'dQw4w9WgXcQ' });
+  assert.equal(t.connection.videoConfirmed, true);
+  t.last().drop();
+  t.nextAttempt();
+  t.succeed();
+  assert.deepEqual([t.connection.phase, t.connection.videoId, t.connection.videoConfirmed], ['connected', 'dQw4w9WgXcQ', false]);
 });

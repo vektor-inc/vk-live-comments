@@ -7,6 +7,7 @@ const net = require('node:net');
 const path = require('node:path');
 const AppWebSocket = require('ws');
 const { createRelayServer } = require('../server/src/server.cjs');
+const checkComments = require('./viewer-comment-smoke.cjs');
 
 const KEY = 'dummy-broadcaster-key-for-viewer-test-0001';
 const MISSING_ROOM = 'abcdefghijklmnopqrstuv';
@@ -435,15 +436,15 @@ async function createBroadcaster(port) {
     assert.deepEqual(await disabled(page), all('false'));
     assert.equal(await bandText(page), '');
     assert.equal(await page.locator('#video-note').textContent(), '配信の映像は、まだ指定されていません。指定されると、ここに表示されます。');
-    assert.equal(await page.locator('.comment').textContent().then(text => text.trim()), 'このページでは、まだコメントを投稿できません。');
-    assert.equal(await page.locator('.comment a').count(), 0);
+    // 連携の設定が無く映像も未指定の間は、コメント欄に出すものが無い
+    assert.equal(await page.locator('.comment').isHidden(), true);
     await shot(page, 'phone-no-video-light');
 
     // 読み上げの対象は、状態の文とお知らせで分け、ほかの対象やボタンを含めない
     const regions = await page.locator('[role="status"], [role="alert"], [aria-live]').evaluateAll(list => list.map(el => ({
       id: el.id, mixed: el.querySelectorAll('button, [role="status"], [role="alert"], [aria-live]').length,
     })));
-    assert.deepEqual(regions, ['load-error', 'band-text', 'band-announce', 'chat-empty', 'chat-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
+    assert.deepEqual(regions, ['load-error', 'band-text', 'band-announce', 'chat-empty', 'chat-announce', 'comment-announce', 'line-text', 'line-announce', 'page-announce'].map(id => ({ id, mixed: 0 })));
     assert.equal(await page.locator('#retry').evaluate(el => el.closest('[role="status"], [role="alert"], [aria-live]')), null);
 
     // SNS で共有するとクエリが付くことがある。ルーム ID はパスだけから取り、クエリは接続先に含めない
@@ -914,6 +915,7 @@ async function createBroadcaster(port) {
     }
 
     await checkPicker();
+    await checkComments({ browser, output, freePort, createBroadcaster, key: KEY, until, wait });
 
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);

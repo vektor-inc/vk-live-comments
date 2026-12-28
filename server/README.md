@@ -31,6 +31,7 @@ npm start
 | `ALLOWED_ORIGIN` | 任意 | `https://live.vektor-inc.co.jp` | 視聴者の接続を許可するオリジン（完全一致）。視聴者向け URL の先頭と、視聴者ページが接続を許可する WebSocket の接続先にも使います。末尾の `/` は付けません。手元で視聴者ページを開く場合は `http://localhost:8080` のように、開くアドレスと同じにします |
 | `TRUST_FLY_CLIENT_IP` | 任意 | `false` | `true` にすると、Fly.io が付ける `Fly-Client-IP` ヘッダーを接続元として使います。Fly.io の外では `true` にしないでください |
 | `YOUTUBE_API_KEY` | 任意 | なし | YouTube Data API v3 の API キー。設定するとライブチャットを取得して配ります。作り方と利用枠の目安は [../README.md](../README.md) の「中継サーバーでチャットを取得する」。空白や引用符を含むなど形式が違うと、起動に失敗します |
+| `GOOGLE_OAUTH_CLIENT_ID` | 任意 | なし | 視聴者ページの Google 連携で使う OAuth クライアント ID（`…apps.googleusercontent.com`）。設定するとページに埋め込み、CSP で Google と YouTube への接続を許可します。公開される値で、秘密ではありません。作り方は [../README.md](../README.md) の「視聴者ページからコメントを投稿する」。空白や引用符を含むなど形式が違うと、起動に失敗します |
 
 ### `TRUST_FLY_CLIENT_IP` が `false` のときの影響
 
@@ -77,7 +78,13 @@ Fly.io のアカウント作成と `flyctl`（Fly.io のコマンド）の導入
    unset YT_KEY
    ```
 
-4. 下の「配置のたびに行う手順」で配置します。
+4. 視聴者のコメント投稿を使う場合は、OAuth クライアント ID を登録します。公開される値のため、`fly.toml` の `[env]` に書いてもかまいません。
+
+   ```sh
+   fly secrets set --stage GOOGLE_OAUTH_CLIENT_ID=<クライアント ID>
+   ```
+
+5. 下の「配置のたびに行う手順」で配置します。
 
 ### 公開する入口（運用の条件）
 

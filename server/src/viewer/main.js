@@ -54,6 +54,14 @@
     onChange: () => render(),
   });
 
+  const comments = window.createCommentPanel({
+    // 投稿の直前にも、スリープや回線の切断を確かめる
+    verify: () => {
+      connection.checkConnection();
+      return window.streamTarget(connection.state, connection.videoConfirmed);
+    },
+  });
+
   // 5種類のボタンと絵文字のボタンで共通の送信
   function press(button) {
     if (button.getAttribute('aria-disabled') === 'true') return;
@@ -77,6 +85,7 @@
     sender.noticeShown(screen.noticeShown && !document.hidden);
     view.renderVideo(state.videoId, state.phase);
     view.showUnavailable(state.phase === 'unavailable');
+    comments.setStream(window.streamTarget(state, connection.videoConfirmed));
     // お知らせの内容と違う状態になったら消す
     if (screen.buttons !== 'ready') view.retract('line-announce', SENDABLE);
     if (state.phase !== 'connected') view.retract('band-announce', RECONNECTED);
@@ -102,7 +111,10 @@
   window.addEventListener('offline', () => connection.setOffline());
   window.addEventListener('online', () => connection.setOnline());
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) connection.tick();
+    if (!document.hidden) {
+      connection.tick();
+      comments.checkExpiry();
+    }
     render();
   });
 

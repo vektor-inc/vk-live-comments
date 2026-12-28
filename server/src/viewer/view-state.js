@@ -91,6 +91,24 @@
   const GONE = ['failed', 'incompatible', 'closed', 'unavailable'];
 
   /**
+   * コメントの投稿先になる配信の状態。古い映像へ投稿しないよう、接続中の映像だけを送り先にする。
+   *
+   * @param {{phase: string, chatStatus: ?string, closeReason: string, videoId: ?string}} connection 接続の状態。
+   * @param {boolean} [confirmed] 今の接続で映像の指定を受け取ったか。
+   * @return {{target: string, videoId: string}} target は ready / none（映像の指定が無い）/ waiting（確認中）/
+   *   offline（接続が切れている）/ closed（配信や受け付けが終了）。videoId は分かっている場合だけ。
+   */
+  window.streamTarget = (connection, confirmed = true) => {
+    const { phase } = connection;
+    const videoId = VIDEO_ID.test(connection.videoId ?? '') ? connection.videoId : '';
+    let target = videoId ? 'ready' : 'none';
+    if (streamEnded(connection) || ['closed', 'unavailable'].includes(phase)) target = 'closed';
+    else if (phase === 'connecting' || phase === 'connected' && (!confirmed || connection.videoId === null)) target = 'waiting';
+    else if (phase !== 'connected') target = 'offline';
+    return { target, videoId };
+  };
+
+  /**
    * @param {{phase: string, everConnected: boolean, enabled: boolean, chatStatus: ?string, closeReason: string, videoId: ?string}} connection 接続の状態。
    * @param {{limited: boolean, notice: boolean}} sender 送信の状態。
    * @param {boolean} [hasMessages] 一覧にコメントがあるか。

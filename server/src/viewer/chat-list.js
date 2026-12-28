@@ -7,6 +7,26 @@
   const TONES = 6;
   const ANNOUNCEMENT = '新しいコメントがあります。';
 
+  // 画像が読めない場合は、下の頭文字が残る
+  window.createChatAvatar = ({ name, avatar: url, by }) => {
+    const element = document.createElement('span');
+    element.className = 'chat-avatar';
+    element.setAttribute('aria-hidden', 'true');
+    element.dataset.tone = String([...by].reduce((sum, c) => sum + c.charCodeAt(0), 0) % TONES);
+    element.textContent = (Array.from(name.trim())[0] || '？').toLocaleUpperCase('ja-JP');
+    if (url.startsWith('https://')) {
+      const image = document.createElement('img');
+      image.alt = '';
+      // 部屋の URL を、画像の取得先へ渡さない
+      image.referrerPolicy = 'no-referrer';
+      image.decoding = 'async';
+      image.addEventListener('error', () => image.remove(), { once: true });
+      image.src = url;
+      element.append(image);
+    }
+    return element;
+  };
+
   window.createChatList = ({ scroller, list, button, announcer }) => {
     const items = new Map();
     // 削除と追放の記録。後から届いても出さない
@@ -43,26 +63,6 @@
       updateButton();
     }
 
-    // 画像が読めない場合は、下の頭文字が残る
-    function avatar({ name, avatar: url, by }) {
-      const element = document.createElement('span');
-      element.className = 'chat-avatar';
-      element.setAttribute('aria-hidden', 'true');
-      element.dataset.tone = String([...by].reduce((sum, c) => sum + c.charCodeAt(0), 0) % TONES);
-      element.textContent = (Array.from(name.trim())[0] || '？').toLocaleUpperCase('ja-JP');
-      if (url.startsWith('https://')) {
-        const image = document.createElement('img');
-        image.alt = '';
-        // 部屋の URL を、画像の取得先へ渡さない
-        image.referrerPolicy = 'no-referrer';
-        image.decoding = 'async';
-        image.addEventListener('error', () => image.remove(), { once: true });
-        image.src = url;
-        element.append(image);
-      }
-      return element;
-    }
-
     function row(item) {
       const element = document.createElement('li');
       element.className = 'chat-item';
@@ -75,7 +75,7 @@
       text.className = 'chat-text';
       text.textContent = item.text;
       body.append(name, text);
-      element.append(avatar(item), body);
+      element.append(window.createChatAvatar(item), body);
       return element;
     }
 

@@ -32,6 +32,14 @@ test('設定の誤りで起動に失敗しても、接続キーを出力しな�
 
 test('設定の既定値は、自サイトだけを許可してヘッダーを信用しない', () => {
   const config = loadConfig({ BROADCASTER_KEY: KEY });
+  assert.equal(config.googleClientId, '');
+  const clientId = '1234567890-abc123def456.apps.googleusercontent.com';
+  assert.equal(loadConfig({ BROADCASTER_KEY: KEY, GOOGLE_OAUTH_CLIENT_ID: clientId }).googleClientId, clientId);
+  for (const value of [`"${clientId}"`, ` ${clientId}`, `${clientId}"><script>`, 'GOCSPX-dummy-client-secret', 'https://example.test']) {
+    assert.throws(() => loadConfig({ BROADCASTER_KEY: KEY, GOOGLE_OAUTH_CLIENT_ID: value }), (error) => (
+      error.message.includes('GOOGLE_OAUTH_CLIENT_ID') && !error.message.includes(value)
+    ), value);
+  }
   assert.equal(config.allowedOrigin, ORIGIN);
   assert.equal(config.trustFlyClientIp, false);
   assert.equal(config.port, 8080);

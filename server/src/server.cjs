@@ -66,7 +66,7 @@ function createRelayServer(config, { clock = systemClock, logger = console, limi
   const limiter = createRateLimiter(clock);
   const failures = createFailureLog({ clock, logger, windowMs: limits.authFailureLogWindowMs });
   const closing = createClosingLimit(limits.maxClosing);
-  const viewerPage = createViewerPage(config.allowedOrigin);
+  const viewerPage = createViewerPage(config.allowedOrigin, config.googleClientId);
   // pong は送信待ちの上限を確かめてから送るため、ws の自動応答は使わない
   const webSockets = new WebSocketServer({
     noServer: true,
