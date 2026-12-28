@@ -24,6 +24,9 @@ const ASSETS = [
   'chat-list.js',
   'emoji.js',
   'picker.js',
+  'youtube-post.js',
+  'composer.js',
+  'composer-view.js',
   'main.js',
   ...REACTIONS.map((name) => `reactions/${name}.svg`),
 ];
@@ -32,19 +35,22 @@ const ASSETS = [
  * 視聴者ページと資産を、起動時に読み込んだ固定の一覧から返す。リクエストのパスからファイルは探さない。
  *
  * @param {string} allowedOrigin 視聴者ページのオリジン。
+ * @param {string} [googleClientId] Google 連携の OAuth クライアント ID（公開される値）。起動時に形式を検証済みのもの。
  * @return {{handle: Function}} handle は、視聴者ページの要求に応えた場合だけ true を返す。
  */
-function createViewerPage(allowedOrigin) {
+function createViewerPage(allowedOrigin, googleClientId = '') {
   // 'self' で WebSocket を許可しないブラウザがあるため、同じオリジンの ws / wss も書く
   const socketOrigin = allowedOrigin.replace(/^http/, 'ws');
+  // Google 連携を使う場合だけ、Google のライブラリと API への接続を許可する
+  const google = (...sources) => (googleClientId ? ` ${sources.join(' ')}` : '');
   const headers = {
     'Content-Security-Policy': [
       "default-src 'none'",
-      "script-src 'self'",
+      `script-src 'self'${google('https://accounts.google.com/gsi/client')}`,
       "style-src 'self'",
       "img-src 'self' https://ggpht.com https://*.ggpht.com https://googleusercontent.com https://*.googleusercontent.com",
-      `connect-src 'self' ${socketOrigin}`,
-      'frame-src https://www.youtube-nocookie.com',
+      `connect-src 'self' ${socketOrigin}${google('https://accounts.google.com/gsi/', 'https://oauth2.googleapis.com/revoke', 'https://www.googleapis.com/youtube/v3/')}`,
+      `frame-src https://www.youtube-nocookie.com${google('https://accounts.google.com/gsi/')}`,
       "base-uri 'none'",
       "form-action 'none'",
       "frame-ancestors 'none'",
@@ -69,7 +75,8 @@ function createViewerPage(allowedOrigin) {
 
   // 版の合わない資産を読もうとしたページを扱うスクリプトだけは、版の無い固定の URL にする
   const guard = '/assets/guard.js';
-  const html = read('index.html').toString('utf8').replaceAll('"/assets/', `"${prefix}`).replace(`"${prefix}guard.js"`, `"${guard}"`);
+  const html = read('index.html').toString('utf8').replaceAll('"/assets/', `"${prefix}`).replace(`"${prefix}guard.js"`, `"${guard}"`)
+    .replace('name="google-client-id" content=""', `name="google-client-id" content="${googleClientId}"`);
   const page = load(Buffer.from(html), 'index.html', 'no-store');
   const assets = new Map(files.map(([file, body]) => [`${prefix}${file}`, load(body, file, 'public, max-age=300')]));
   assets.set(guard, load(read('guard.js'), 'guard.js', 'no-store'));

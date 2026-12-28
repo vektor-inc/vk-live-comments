@@ -546,6 +546,12 @@ function createPage({ hidden = false, online = true } = {}) {
     selectEmoji = (emoji) => onSelect({ dataset: { type: emoji }, getAttribute: () => String(shown.buttons !== 'ready') });
     return { render() {} };
   };
+  // コメント欄は test/viewer-composer.test.cjs とブラウザの操作テストで確かめる。送り先の映像だけを記録する
+  const comment = {};
+  window.createCommentPanel = ({ verify }) => {
+    comment.verify = verify;
+    return { setStream: (stream) => { comment.stream = stream; }, checkExpiry() {} };
+  };
   run('main.js');
   const last = () => sockets.at(-1);
   const enable = (enabled = true) => last().deliver({ type: 'reactionsEnabled', enabled });
@@ -560,10 +566,38 @@ function createPage({ hidden = false, online = true } = {}) {
     document.dispatchEvent(new Event('visibilitychange'));
   };
   const retry = () => element('retry').dispatchEvent(new Event('click'));
-  return { clock, wall, sockets, last, enable, press, selectEmoji: (emoji) => selectEmoji(emoji), retry,setHidden, shown, announced, element, frames, navigator, window };
+  return { clock, wall, sockets, last, enable, press, selectEmoji: (emoji) => selectEmoji(emoji), retry,setHidden, shown, announced, element, frames, navigator, window, comment };
 }
 
 const NOTICE = '送信しました。映像には少し遅れて表示されます。';
+
+test('閉じかけの接続は、切断の通知が届く前でもコメントの投稿先にしない', () => {
+  for (const readyState of [2, 3]) {
+    const p = createPage();
+    p.enable();
+    p.last().deliver({ type: 'video', videoId: 'dQw4w9WgXcQ' });
+    assert.equal(p.comment.verify().target, 'ready');
+    p.last().readyState = readyState;
+    assert.equal(p.comment.verify().target, 'offline', String(readyState));
+  }
+});
+
+test('描き直しで作るコメントの投稿先は、接続前・確認中・再接続中・配信終了で変わらない', () => {
+  const p = createPage();
+  const target = () => p.comment.stream.target;
+  assert.equal(target(), 'waiting');
+  p.enable();
+  assert.equal(target(), 'waiting');
+  p.last().deliver({ type: 'video', videoId: 'dQw4w9WgXcQ' });
+  assert.equal(target(), 'ready');
+  p.last().drop();
+  assert.equal(target(), 'offline');
+  p.clock.advance(2 * SECOND);
+  p.enable();
+  assert.equal(target(), 'waiting');
+  p.last().drop(4000);
+  assert.equal(target(), 'closed');
+});
 
 // 出来事 → 案内が出るか、表示時間を数えるか
 test('送信の案内は、画面に出ていてタブが表示されている間だけ時間を数える', () => {
@@ -1157,4 +1191,16 @@ test('指定済みの映像は、切断や配信終了で差し替えず、案�
   p.last().deliver({ type: 'roomClosed' });
   assert.equal(p.frames.length, 1);
   assert.equal(p.element('video-note').hidden, true);
+});
+
+test('映像の指定は、接続し直すたびに受け取り直すまで確かめられていない扱いにする', () => {
+  const t = setup();
+  t.succeed();
+  assert.equal(t.connection.videoConfirmed, false);
+  t.last().deliver({ type: 'video', videoId: 'dQw4w9WgXcQ' });
+  assert.equal(t.connection.videoConfirmed, true);
+  t.last().drop();
+  t.nextAttempt();
+  t.succeed();
+  assert.deepEqual([t.connection.phase, t.connection.videoId, t.connection.videoConfirmed], ['connected', 'dQw4w9WgXcQ', false]);
 });

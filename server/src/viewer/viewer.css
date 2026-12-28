@@ -59,12 +59,19 @@ p {
 .picker-status span,
 .unavailable p span,
 .video-note span,
-.boot-note span {
+.boot-note span,
+.comment p span,
+.comment button span,
+.comment a span,
+.consent h2 span {
   display: inline-block;
 }
 
 a:focus-visible,
 button:focus-visible,
+input:focus-visible,
+.comment:focus-visible,
+.comment-message:focus-visible,
 .band:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
@@ -133,6 +140,11 @@ h1 {
 
 /* チャットとコメント欄
    ========================================================================== */
+/* 2列で右の列にまとめるための箱。縦1列では箱を作らず、チャットとコメント欄を映像の下に直接並べる */
+.side {
+  display: contents;
+}
+
 .chat {
   display: flex;
   flex: 1;
@@ -251,7 +263,7 @@ h2 {
 }
 
 /* 低い画面では、リアクションボタンが最初の画面に収まる高さにとどめる */
-@media (min-height: 40em) {
+@media (min-height: 48em) {
   .chat-body {
     min-height: 10rem;
   }
@@ -390,9 +402,220 @@ h2 {
   cursor: pointer;
 }
 
+/* コメント欄
+   ========================================================================== */
 .comment {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   padding: 16px;
   border-top: 1px solid var(--line);
+}
+
+.comment.is-empty {
+  display: none;
+}
+
+/* 下へ広げた、リンクを押せる範囲（44px - 8px - 1行の高さ 1.4rem）を収める */
+.comment:where(:has(> .youtube-link:not([hidden]))) {
+  padding-bottom: max(16px, calc(36px - 1.4rem), calc(4px + .5rem));
+}
+
+/* 2つ並ぶ場合は、欄の内側の余白（16px）以内で間隔を広げ、広げた押せる範囲の重なりを減らす */
+.comment .youtube-link:not([hidden]) ~ .youtube-link:not([hidden]) {
+  margin-top: 4px;
+}
+
+/* 中の区切り（span）ごとに折り返す */
+.comment .youtube-link {
+  flex-wrap: wrap;
+  align-self: flex-start;
+}
+
+.comment-message,
+.comment-notice,
+.comment-hint,
+.comment-error {
+  font-size: .875rem;
+  line-height: 1.5;
+}
+
+.comment-message,
+.comment-hint {
+  color: var(--muted);
+}
+
+.comment-notice,
+.comment-error {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+/* 理由と入力の欄は、近づけて 1 組にする */
+.comment-form + .comment-error,
+.comment-form + .comment-error[hidden] + .comment-error,
+.comment-form + .comment-error[hidden] + .comment-error[hidden] + .comment-hint {
+  margin-top: -4px;
+}
+
+.comment-destination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.comment-label {
+  color: var(--muted);
+  font-size: .875rem;
+}
+
+#comment-avatar {
+  display: flex;
+}
+
+.comment .chat-avatar {
+  width: 1.5rem;
+  height: 1.5rem;
+  font-size: .75rem;
+}
+
+/* 長いチャンネル名は、次の行へ折り返す */
+.comment-channel {
+  flex: 1 1 6rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: .875rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.comment-unlink {
+  position: relative;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* 見た目の高さを増やさず、押せる範囲を上下に広げる */
+.comment-unlink::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: max(100%, 44px);
+  transform: translateY(-50%);
+}
+
+/* 文字を大きくした場合は、ボタンを次の行へ送る */
+.comment-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 16px 未満にすると、iOS はフォーカスした時にページを拡大する */
+.comment-input {
+  flex: 1 1 8rem;
+  min-width: 0;
+  min-height: 3rem;
+  padding: 8px 12px;
+  border: 1px solid var(--button-line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+}
+
+.comment-input::placeholder {
+  color: var(--muted);
+}
+
+.primary,
+.secondary {
+  min-height: 3rem;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.primary {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.secondary {
+  border: 1px solid var(--button-line);
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* 押せない間もフォーカスを保つため、disabled ではなく aria-disabled にする */
+.primary[aria-disabled='true'] {
+  opacity: .55;
+  cursor: default;
+}
+
+/* 連携前の確認
+   ========================================================================== */
+/* 狭い画面では下から出し、広い画面では中央に置く */
+.consent {
+  width: 100%;
+  max-width: 100%;
+  max-height: 90vh;
+  max-height: 90dvh;
+  margin: auto 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 20px 20px 0 0;
+  background: var(--bg);
+  color: var(--text);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.consent::backdrop {
+  background: rgb(0 0 0 / .55);
+}
+
+.consent-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 24px;
+}
+
+.consent ul {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 8px 0 16px;
+  padding-left: 1.25rem;
+  font-size: .9375rem;
+}
+
+@media (min-width: 600px) and (min-height: 30em) {
+  .consent {
+    width: 28rem;
+    margin: auto;
+    border-radius: 16px;
+  }
 }
 
 /* リアクション
@@ -773,8 +996,7 @@ h2 {
 }
 
 .app.is-unavailable > .video,
-.app.is-unavailable > .chat,
-.app.is-unavailable > .comment,
+.app.is-unavailable > .side,
 .app.is-unavailable > .reactions {
   display: none;
 }
@@ -786,8 +1008,8 @@ h2 {
     display: grid;
     grid-template-areas:
       'head head'
-      'video chat'
-      'reactions comment';
+      'video side'
+      'reactions side';
     grid-template-columns: minmax(0, 1fr) clamp(240px, 30vw, 380px);
     grid-template-rows: auto minmax(200px, 1fr) auto;
   }
@@ -802,14 +1024,22 @@ h2 {
     max-height: none;
   }
 
-  .chat {
-    grid-area: chat;
+  /* 右の列の中身の量で、映像の行の高さを変えない。長いコメント欄はチャットを縮め、収まらない分は列の中でスクロールする */
+  .side {
+    display: flex;
+    grid-area: side;
+    flex-direction: column;
+    contain: size;
+    /* 読み上げ用の非表示の要素（絶対配置）が、列の外へ出てページを伸ばさないようにする */
+    position: relative;
+    overflow-y: auto;
     border-left: 1px solid var(--line);
   }
 
-  .comment {
-    grid-area: comment;
-    border-left: 1px solid var(--line);
+  /* 列の端で、フォーカスの枠が切れないように内側へ描く */
+  .band:focus-visible,
+  .comment:focus-visible {
+    outline-offset: -3px;
   }
 
   .reactions {
@@ -842,12 +1072,6 @@ h2 {
 }
 
 @media (min-width: 900px) and (max-height: 500px), (orientation: landscape) and (min-width: 560px) and (max-height: 500px) {
-  /* 帯が出ても行の高さを増やさず、収まらない分はチャット列の中でスクロールする */
-  .chat {
-    contain: size;
-    overflow-y: auto;
-  }
-
   /* 見出し行は、読み上げには残す */
   .head {
     position: absolute;

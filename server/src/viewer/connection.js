@@ -61,6 +61,8 @@
       this.enabled = false;
       // null は、まだ通知が届いていない
       this.videoId = null;
+      // 今の接続で映像の指定を受け取ったか。再接続の直後は、videoId が切断前の値のことがある
+      this.videoConfirmed = false;
       // 一覧に出している動画
       this.chatVideoId = '';
       this.retries = 0;
@@ -93,6 +95,11 @@
     update(phase = this.phase) {
       this.phase = phase;
       this.onChange(this.state);
+    }
+
+    // 今の接続が開いているか。読むだけで、再接続などは起こさない
+    get socketOpen() {
+      return this.socket?.readyState === 1;
     }
 
     // 時刻の飛びでスリープを見つける
@@ -210,6 +217,7 @@
       }
       this.socket = socket;
       this.live = false;
+      this.videoConfirmed = false;
       this.attemptDeadline = this.clock.now() + CONNECT_TIMEOUT_MS;
       this.setTimer('attempt', CONNECT_TIMEOUT_MS, () => this.lost());
       socket.addEventListener('message', (event) => {
@@ -278,6 +286,7 @@
         else this.succeed();
       } else if (message?.type === 'video' && /^(?:[A-Za-z0-9_-]{11})?$/.test(message.videoId)) {
         this.videoId = message.videoId;
+        this.videoConfirmed = true;
         this.update();
       } else if (message?.type === 'chatStatus' && CHAT_STATUSES.includes(message.status)) {
         this.chatStatus = message.status;
@@ -318,7 +327,7 @@
       const { generation } = this;
       this.tick();
       return generation === this.generation && this.checkLine()
-        && this.phase === 'connected' && this.socket?.readyState === 1;
+        && this.phase === 'connected' && this.socketOpen;
     }
 
     /**

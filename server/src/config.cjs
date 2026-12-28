@@ -16,7 +16,7 @@ class ConfigError extends Error {
  *
  * @param {Object} env 環境変数。
  * @return {{broadcasterKey: string, port: number, host: string, allowedOrigin: string, trustFlyClientIp: boolean,
- *   youtubeApiKey: string}} 設定。
+ *   youtubeApiKey: string, googleClientId: string}} 設定。
  */
 function loadConfig(env) {
   // 配信者の接続キー
@@ -54,8 +54,15 @@ function loadConfig(env) {
     throw new ConfigError('YOUTUBE_API_KEY の形式が違います。空白や引用符を含めずに指定してください。');
   }
 
+  // 視聴者ページの Google 連携で使う OAuth クライアント ID（省略可）。公開される値で、ページに埋め込む
+  const googleClientId = env.GOOGLE_OAUTH_CLIENT_ID || '';
+  if (googleClientId && !/^[0-9]{1,30}(-[a-z0-9]{1,100})?\.apps\.googleusercontent\.com$/.test(googleClientId)) {
+    throw new ConfigError('GOOGLE_OAUTH_CLIENT_ID の形式が違います。.apps.googleusercontent.com で終わるクライアント ID を、空白や引用符を含めずに指定してください。');
+  }
+
   return {
     broadcasterKey,
+    googleClientId,
     youtubeApiKey,
     port: Number(portText),
     host: env.HOST || '0.0.0.0',

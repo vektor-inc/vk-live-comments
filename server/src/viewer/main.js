@@ -54,6 +54,17 @@
     onChange: () => render(),
   });
 
+  // コメントの投稿先。閉じかけの接続は、切断の通知が届く前でも使わない（送信時と描き直しで判定をそろえる）
+  function commentStream(connected = connection.socketOpen) {
+    const stream = window.streamTarget(connection.state, connection.videoConfirmed);
+    return !connected && stream.target === 'ready' ? { ...stream, target: 'offline' } : stream;
+  }
+
+  const comments = window.createCommentPanel({
+    // 投稿の直前にも、スリープや回線の切断を確かめる
+    verify: () => commentStream(connection.checkConnection()),
+  });
+
   // 5種類のボタンと絵文字のボタンで共通の送信
   function press(button) {
     if (button.getAttribute('aria-disabled') === 'true') return;
@@ -77,6 +88,7 @@
     sender.noticeShown(screen.noticeShown && !document.hidden);
     view.renderVideo(state.videoId, state.phase);
     view.showUnavailable(state.phase === 'unavailable');
+    comments.setStream(commentStream());
     // お知らせの内容と違う状態になったら消す
     if (screen.buttons !== 'ready') view.retract('line-announce', SENDABLE);
     if (state.phase !== 'connected') view.retract('band-announce', RECONNECTED);
@@ -102,7 +114,10 @@
   window.addEventListener('offline', () => connection.setOffline());
   window.addEventListener('online', () => connection.setOnline());
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) connection.tick();
+    if (!document.hidden) {
+      connection.tick();
+      comments.checkExpiry();
+    }
     render();
   });
 

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="light dark">
+  <meta name="google-client-id" content="">
   <title>ライブ配信</title>
   <script src="/assets/guard.js"></script>
   <link rel="stylesheet" href="/assets/viewer.css">
@@ -15,6 +16,9 @@
   <script src="/assets/chat-list.js" defer></script>
   <script src="/assets/emoji.js" defer></script>
   <script src="/assets/picker.js" defer></script>
+  <script src="/assets/youtube-post.js" defer></script>
+  <script src="/assets/composer.js" defer></script>
+  <script src="/assets/composer-view.js" defer></script>
   <script src="/assets/main.js" defer></script>
 </head>
 <body>
@@ -26,32 +30,56 @@
   <main class="app" id="app">
     <header class="head"><h1>ライブ配信</h1></header>
     <div class="video" id="video"><p class="video-note" id="video-note"></p></div>
-    <section class="chat" aria-labelledby="chat-title">
-      <div class="chat-head">
-        <h2 id="chat-title">チャット</h2>
-        <span class="pill" id="pill"><span class="pill-dot" aria-hidden="true"></span><span id="pill-text">接続しています…</span></span>
-      </div>
-      <div class="band" id="band" tabindex="-1">
-        <p id="band-text" role="status"></p>
-        <button type="button" class="retry" id="retry" hidden>再接続する</button>
-        <a class="youtube-link" id="band-link" target="_blank" rel="noopener noreferrer" hidden>YouTube でコメントを開く</a>
-        <span class="visually-hidden" id="band-announce" role="status"></span>
-      </div>
-      <div class="chat-body">
-        <div class="chat-scroll" id="chat-scroll" tabindex="0" role="region" aria-label="コメント一覧">
-          <div class="chat-state" id="chat-state">
-            <p class="empty chat-empty" id="chat-empty" role="status"></p>
-            <a class="youtube-link" id="empty-link" target="_blank" rel="noopener noreferrer" hidden>YouTube でコメントを開く</a>
-          </div>
-          <ul class="chat-list" id="chat-list"></ul>
+    <div class="side">
+      <section class="chat" aria-labelledby="chat-title">
+        <div class="chat-head">
+          <h2 id="chat-title">チャット</h2>
+          <span class="pill" id="pill"><span class="pill-dot" aria-hidden="true"></span><span id="pill-text">接続しています…</span></span>
         </div>
-        <button type="button" class="chat-new" id="chat-new" hidden></button>
-        <span class="visually-hidden" id="chat-announce" role="status"></span>
-      </div>
-    </section>
-    <section class="comment" aria-label="コメント">
-      <p class="empty"><span>このページでは、</span><span>まだコメントを</span><span>投稿できません。</span></p>
-    </section>
+        <div class="band" id="band" tabindex="-1">
+          <p id="band-text" role="status"></p>
+          <button type="button" class="retry" id="retry" hidden>再接続する</button>
+          <a class="youtube-link" id="band-link" target="_blank" rel="noopener noreferrer" hidden>YouTube でコメントを開く</a>
+          <span class="visually-hidden" id="band-announce" role="status"></span>
+        </div>
+        <div class="chat-body">
+          <div class="chat-scroll" id="chat-scroll" tabindex="0" role="region" aria-label="コメント一覧">
+            <div class="chat-state" id="chat-state">
+              <p class="empty chat-empty" id="chat-empty" role="status"></p>
+              <a class="youtube-link" id="empty-link" target="_blank" rel="noopener noreferrer" hidden>YouTube でコメントを開く</a>
+            </div>
+            <ul class="chat-list" id="chat-list"></ul>
+          </div>
+          <button type="button" class="chat-new" id="chat-new" hidden></button>
+          <span class="visually-hidden" id="chat-announce" role="status"></span>
+        </div>
+      </section>
+      <section class="comment is-empty" id="comment" aria-label="コメント" tabindex="-1">
+        <p class="comment-message" id="comment-message" tabindex="-1" hidden></p>
+        <div class="comment-destination" id="comment-destination" hidden>
+          <span class="comment-label">投稿先</span>
+          <span id="comment-avatar"></span>
+          <span class="comment-channel" id="comment-channel"></span>
+          <button type="button" class="comment-unlink" id="comment-unlink">連携を解除</button>
+        </div>
+        <form class="comment-form" id="comment-form" novalidate hidden>
+          <input type="text" class="comment-input" id="comment-input" placeholder="コメントを入力" aria-label="コメントを入力" aria-describedby="comment-error comment-unconfirmed comment-hint" autocomplete="off" enterkeyhint="send">
+          <button type="submit" class="primary" id="comment-send">送信</button>
+        </form>
+        <p class="comment-error" id="comment-error" hidden></p>
+        <p class="comment-error" id="comment-unconfirmed" hidden></p>
+        <p class="comment-hint" id="comment-hint" hidden></p>
+        <button type="button" class="primary comment-connect" id="comment-connect" aria-disabled="true" hidden></button>
+        <button type="button" class="secondary comment-cancel" id="comment-cancel" hidden>連携をやめる</button>
+        <p class="comment-notice" id="comment-notice" hidden></p>
+        <button type="button" class="secondary comment-retry" id="comment-retry" hidden>もう一度読み込む</button>
+        <p class="comment-notice" id="comment-revoke" hidden></p>
+        <a class="youtube-link" id="comment-security" href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener noreferrer" hidden><span>Google アカウントの</span><span>設定を開く</span></a>
+        <a class="youtube-link" id="comment-create" href="https://www.youtube.com/" target="_blank" rel="noopener noreferrer" hidden><span>YouTube を開いて</span><span>チャンネルを作成する</span></a>
+        <a class="youtube-link" id="comment-link" target="_blank" rel="noopener noreferrer" hidden><span>YouTube で開いて</span><span>コメントする</span></a>
+        <span class="visually-hidden" id="comment-announce" role="status"></span>
+      </section>
+    </div>
     <div class="reactions">
       <div class="buttons" id="buttons" role="group" aria-label="リアクション">
         <button type="button" class="reaction" data-type="heart" aria-label="ハートを送る" title="ハートを送る" aria-disabled="true"><img src="/assets/reactions/heart.svg" alt=""></button>
@@ -77,5 +105,17 @@
     </section>
     <span class="visually-hidden" id="page-announce" role="status"></span>
   </main>
+  <dialog class="consent" id="consent" aria-labelledby="consent-title" aria-describedby="consent-list">
+    <div class="consent-body">
+      <h2 id="consent-title"><span>Google アカウントと</span><span>連携してコメントする</span></h2>
+      <ul id="consent-list">
+        <li>コメントは、あなたの YouTube チャンネルの名前とアイコンで、YouTube のライブチャットに公開されます。</li>
+        <li>視聴・チャットの閲覧・リアクションは、連携しなくても使えます。</li>
+        <li>連携はいつでも解除できます。このページはコメントを保存しません。</li>
+      </ul>
+      <button type="button" class="primary" id="consent-accept">Google で連携する</button>
+      <button type="button" class="secondary" id="consent-cancel">キャンセル</button>
+    </div>
+  </dialog>
 </body>
 </html>

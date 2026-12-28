@@ -68,14 +68,37 @@ test('視聴者ページの応答ヘッダーは、必要な資産と接続だ�
   ]);
 });
 
+const CLIENT_ID = '1234567890-abc123def456.apps.googleusercontent.com';
+
+test('OAuth クライアント ID を設定した場合だけ、ページへ埋め込み、Google への接続を許可する', async (t) => {
+  const plain = await startServer(t);
+  const without = await get(plain.base, `/r/${ROOM}`);
+  assert.match(without.body, /<meta name="google-client-id" content="">/);
+  assert.doesNotMatch(without.headers['content-security-policy'], /accounts\.google|googleapis\.com/);
+
+  const context = await startServer(t, { googleClientId: CLIENT_ID });
+  const { body, headers } = await get(context.base, `/r/${ROOM}`);
+  assert.ok(body.includes(`<meta name="google-client-id" content="${CLIENT_ID}">`));
+  assert.deepEqual(headers['content-security-policy'].split('; '), [
+    "default-src 'none'", "script-src 'self' https://accounts.google.com/gsi/client", "style-src 'self'",
+    "img-src 'self' https://ggpht.com https://*.ggpht.com https://googleusercontent.com https://*.googleusercontent.com",
+    `connect-src 'self' ${ORIGIN.replace('https:', 'wss:')} https://accounts.google.com/gsi/ https://oauth2.googleapis.com/revoke https://www.googleapis.com/youtube/v3/`,
+    'frame-src https://www.youtube-nocookie.com https://accounts.google.com/gsi/',
+    "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'",
+  ]);
+  assert.doesNotMatch(headers['content-security-policy'], /unsafe-/);
+});
+
 const GUARD = '/assets/guard.js';
 
 test('ページが参照する資産をすべて返し、インラインのスクリプトとスタイルは使わない', async (t) => {
   const context = await startServer(t);
   const { body } = await get(context.base, `/r/${ROOM}`);
   assert.doesNotMatch(body, /<script(?![^>]*\ssrc=)|<style|\sstyle=|\son[a-z]+=/);
-  const urls = [...body.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]);
+  // 資産はこのサーバーのパスだけ。外部の URL は、利用者が押すリンクにだけ使う
+  const urls = [...body.matchAll(/(?:src|href)="(\/[^"]+)"/g)].map((match) => match[1]);
   assert.ok(urls.length >= 10);
+  assert.doesNotMatch(body, /(?:\ssrc|<link[^>]*\shref)="(?!\/)/);
   for (const url of urls) {
     const asset = await get(context.base, url);
     assert.equal(asset.status, 200, url);
@@ -101,7 +124,7 @@ test('資産の URL には内容から作る版が入り、版の無い URL は�
 
   // 版は、配信する資産の名前・長さ・内容から決まる（内容が変われば URL が変わる）
   const names = [
-    'viewer.css', 'connection.js', 'sender.js', 'view-state.js', 'view.js', 'chat-list.js', 'emoji.js', 'picker.js', 'main.js',
+    'viewer.css', 'connection.js', 'sender.js', 'view-state.js', 'view.js', 'chat-list.js', 'emoji.js', 'picker.js', 'youtube-post.js', 'composer.js', 'composer-view.js', 'main.js',
     ...REACTIONS.map((name) => `reactions/${name}.svg`),
   ];
   const digest = crypto.createHash('sha256');
