@@ -174,8 +174,7 @@ test('送信は配信のチャットへ1回だけ行い、二重に送らない'
 
 test('投稿に失敗した理由を出し、入力した文は消さない', async () => {
   const cases = [
-    [{ status: 0, reason: 'network' }, /YouTube のチャットに出ていないか確認してください/],
-    [{ status: 403, reason: 'liveChatEnded' }, /終了した/],
+        [{ status: 403, reason: 'liveChatEnded' }, /終了した/],
     [{ status: 403, reason: 'liveChatDisabled' }, /無効/],
     [{ status: 404, reason: 'liveChatNotFound' }, /利用できない/],
     [{ status: 403, reason: 'rateLimitExceeded' }, /回数の上限/],
@@ -440,7 +439,7 @@ test('投稿の 5xx は結果が分からない扱いにし、取得の 5xx は�
     const t = setup({ youtube: { insert: async () => failure } });
     await t.link();
     await t.composer.send('こんにちは');
-    assert.match(text(t.view().error), /送り直す前に、YouTube のチャットに出ていないか確認してください。/, String(status));
+    assert.match(text(t.view().unconfirmedWarning), /送り直す前に、YouTube のチャットに出ていないか確認してください。/, String(status));
     assert.equal(t.calls.sent.length, 0);
 
     const u = setup({ youtube: { liveChatId: async () => failure } });
@@ -462,7 +461,7 @@ test('結果が分からない投稿は、その映像へ戻ると案内する',
   await done;
   assert.equal(t.view().error.length, 0);
   t.setStream(A);
-  assert.match(text(t.view().error), /送り直す前に、YouTube のチャットに出ていないか確認してください。/);
+  assert.match(text(t.view().unconfirmedWarning), /送り直す前に、YouTube のチャットに出ていないか確認してください。/);
 });
 
 test('連携の状態が変わった後に届いた投稿の結果も、成功と結果不明は伝える', async () => {
@@ -477,7 +476,7 @@ test('連携の状態が変わった後に届いた投稿の結果も、成功�
       posted.resolve(result);
       await done;
       if (result.ok) assert.deepEqual(t.calls.sent, ['こんにちは']);
-      else assert.match(text(t.view().error), /YouTube のチャットに出ていないか確認してください/);
+      else assert.match(text(t.view().unconfirmedWarning), /YouTube のチャットに出ていないか確認してください/);
     }
   }
 });
@@ -687,13 +686,13 @@ test('送信の結果と、届くまでの出来事の組み合わせで、案�
       const cleared = t.calls.cleared.slice(before);
       assert.deepEqual(cleared, resultName === '成功' ? [!event.newer && !event.edited] : [], name);
       if (event.back) {
-        assert.equal(t.view().error.length, 0, name);
+        assert.equal(t.view().error.length + t.view().unconfirmedWarning.length, 0, name);
         t.setStream(A);
       }
       const error = text(t.view().error);
-      if (resultName === '結果不明') assert.equal(error, UNKNOWN, name);
+      assert.equal(text(t.view().unconfirmedWarning), resultName === '結果不明' ? UNKNOWN : '', name);
       // 切り替えている間に届いた拒否は、戻ると出る。前の連携の拒否は出さない
-      else if (resultName === '拒否' && !event.stale) assert.match(error, REJECTED, name);
+      if (resultName === '拒否' && !event.stale) assert.match(error, REJECTED, name);
       else assert.equal(error, '', name);
       if (resultName === '期限切れ' && !event.stale) assert.equal(t.view().mode, 'expired', name);
       else if (eventName !== '連携の解除') assert.equal(t.view().mode, 'linked', name);
@@ -708,10 +707,10 @@ test('結果が分からない案内は、同じ映像へ送り直すまで残�
   await t.composer.send('別の映像へ');
   assert.equal(t.view().error.length, 0);
   t.setStream(A);
-  assert.equal(text(t.view().error), UNKNOWN);
+  assert.equal(text(t.view().unconfirmedWarning), UNKNOWN);
   await relink(t);
   t.composer.edit('書き直し');
-  assert.equal(text(t.view().error), UNKNOWN);
+  assert.equal(text(t.view().unconfirmedWarning), UNKNOWN);
   await t.composer.send('こんにちは');
   assert.equal(t.view().error.length, 0);
   t.setStream(B);
@@ -731,13 +730,14 @@ test('投稿の要求を出せなかった送り直しでは、結果が分か�
   t.setStream({ target: 'offline', videoId: VIDEO });
   await t.composer.send('こんにちは');
   t.setStream(A);
-  assert.equal(text(t.view().error), UNKNOWN);
+  assert.equal(text(t.view().unconfirmedWarning), UNKNOWN);
   // 再連携の後、チャットの確認に失敗する
   lookupFails = true;
   await relink(t);
   await t.composer.send('こんにちは');
   assert.equal(t.calls.insert.length, 1);
-  assert.equal(text(t.view().error), UNKNOWN);
+  assert.match(text(t.view().error), /通信状況を確認して/);
+  assert.equal(text(t.view().unconfirmedWarning), '前のコメントは、送り直す前に YouTube のチャットで確認してください。');
 });
 
 test('後から届いた別の映像の結果不明は、今の映像の失敗の理由を上書きしない', async () => {
@@ -748,7 +748,7 @@ test('後から届いた別の映像の結果不明は、今の映像の失敗�
   await t.resolve(RESULTS.結果不明);
   assert.match(text(t.view().error), REJECTED);
   t.setStream(A);
-  assert.equal(text(t.view().error), UNKNOWN);
+  assert.equal(text(t.view().unconfirmedWarning), UNKNOWN);
 });
 
 test('送り直しの途中で届いた、前の投稿の結果不明は消さない', async () => {
@@ -765,7 +765,7 @@ test('送り直しの途中で届いた、前の投稿の結果不明は消さ�
   await first;
   posts[1].resolve({ ok: true });
   await second;
-  assert.equal(text(t.view().error), UNKNOWN);
+  assert.equal(text(t.view().unconfirmedWarning), UNKNOWN);
   assert.equal(text(t.view().hint), 'コメントを送信しました。');
 });
 
@@ -802,6 +802,102 @@ test('連携を待つのをやめた後は、次に連携を始めるまで案�
   assert.equal(u.view().security, true);
   u.composer.connect();
   assert.deepEqual([u.view().notice.length, u.view().security], [0, true]);
+});
+
+const PREVIOUS = '前のコメントは、送り直す前に YouTube のチャットで確認してください。';
+const NETWORK = 'コメントを送信できませんでした。通信状況を確認して、もう一度「送信」を押してください。';
+const FORBIDDEN = 'このチャンネルでは、この配信のチャットに投稿できません。';
+const TOO_LONG = '200文字以内にしてください（現在 201 文字）';
+const OFFLINE = '接続が切れている間は、コメントを送信できません。';
+const SENT_TEXT = 'コメントを送信しました。';
+
+/**
+ * 連携済みで映像 A を映した状態を作る。warned は、前の投稿の結果が分からない案内がある状態。
+ * late は、次の投稿の応答を待つ間に、前の投稿の結果不明が届く状態にする（投稿の要求を出すと案内が消えるため）。
+ */
+async function composed({ warned, late = false }) {
+  const posts = [];
+  const lookup = { fails: false };
+  const t = setup({ youtube: {
+    insert: () => { const post = deferred(); posts.push(post); return post.promise; },
+    liveChatId: async () => (lookup.fails ? { ok: false, status: 500, reason: '' } : { ok: true, liveChatId: 'chat' }),
+  } });
+  await t.link();
+  let previous;
+  if (warned) {
+    previous = t.composer.send('前の文');
+    await settle();
+    if (late) await relink(t);
+    else {
+      posts[0].resolve(RESULTS.結果不明);
+      await previous;
+    }
+  }
+  const arrive = async () => { posts[0].resolve(RESULTS.結果不明); await previous; };
+  const post = async (result, order = () => {}) => {
+    const done = t.composer.send('こんにちは');
+    await settle();
+    await order(() => posts.at(-1).resolve(result));
+    await done;
+  };
+  return { ...t, lookup, arrive, post };
+}
+
+const shownLines = (t) => [text(t.view().error), text(t.view().unconfirmedWarning), text(t.view().hint)];
+
+// 今回の状態ごとの、[今回の理由, 前の投稿の案内, その下の1行]
+const ROWS = {
+  なし: { act: async () => {}, without: ['', '', ''], with: ['', UNKNOWN, ''] },
+  投稿の前の失敗: {
+    act: async (t) => { await relink(t); t.lookup.fails = true; await t.composer.send('こんにちは'); },
+    without: [NETWORK, '', ''], with: [NETWORK, PREVIOUS, ''],
+  },
+  文字数超過: { act: async (t) => t.composer.edit('あ'.repeat(201)), without: [TOO_LONG, '', ''], with: [TOO_LONG, UNKNOWN, ''] },
+  切断: { act: async (t) => t.setStream({ target: 'offline', videoId: VIDEO }), without: ['', '', OFFLINE], with: ['', UNKNOWN, OFFLINE] },
+  配信終了: { act: async (t) => t.setStream({ target: 'closed', videoId: VIDEO }), without: ['', '', ''], with: ['', '', ''] },
+  未連携: { act: async (t) => t.composer.unlink(), without: ['', '', ''], with: ['', UNKNOWN, ''] },
+};
+
+test('前の投稿の案内の有無と今回の状態ごとに、出す行を決める', async () => {
+  for (const [name, row] of Object.entries(ROWS)) {
+    for (const warned of [false, true]) {
+      const t = await composed({ warned });
+      await row.act(t);
+      assert.deepEqual(shownLines(t), warned ? row.with : row.without, `${name} ${warned}`);
+    }
+  }
+});
+
+test('投稿の拒否と成功は、前の投稿の結果不明と届く順によらず両方を出す', async () => {
+  for (const [result, error, warning, hint] of [[RESULTS.拒否, FORBIDDEN, PREVIOUS, ''], [{ ok: true }, '', UNKNOWN, SENT_TEXT]]) {
+    const alone = await composed({ warned: false });
+    await alone.post(result, (answer) => answer());
+    assert.deepEqual(shownLines(alone), [error, '', hint]);
+    // 前の案内を出した状態で送り直すと、投稿の要求を出す時点で案内が消える
+    const resent = await composed({ warned: true });
+    await resent.post(result, (answer) => answer());
+    assert.deepEqual(shownLines(resent), [error, '', hint]);
+    for (const previousFirst of [true, false]) {
+      const t = await composed({ warned: true, late: true });
+      await t.post(result, async (answer) => {
+        if (previousFirst) await t.arrive();
+        answer();
+        await settle();
+        if (!previousFirst) await t.arrive();
+      });
+      assert.deepEqual(shownLines(t), [error, warning, hint], `${previousFirst}`);
+    }
+  }
+});
+
+test('文字数を超えたまま送信を押すたびに、押した結果を数える', async () => {
+  const t = await composed({ warned: false });
+  const long = 'あ'.repeat(201);
+  t.composer.edit(long);
+  assert.equal(t.view().refused, 0);
+  await t.composer.send(long);
+  await t.composer.send(long);
+  assert.equal(t.view().refused, 2);
 });
 
 test('コメント投稿のスクリプトは、ブラウザの保存領域とログを使わない', () => {

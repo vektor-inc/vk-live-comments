@@ -39,7 +39,7 @@ module.exports = async function checkComments({ browser, output, freePort, creat
 
   // YouTube の偽物。応答は fake の値で切り替える
   async function open(roomId, { options = {}, library = true } = {}) {
-    const fake = { channel: { items: [{ id: 'UC-smoke', snippet: { title: NAME, thumbnails: { default: { url: 'https://yt3.ggpht.com/sample' } } } }] }, insert: null, posted: [], requests: [], hold: null };
+    const fake = { channel: { items: [{ id: 'UC-smoke', snippet: { title: NAME, thumbnails: { default: { url: 'https://yt3.ggpht.com/sample' } } } }] }, insert: null, posted: [], requests: [], hold: null, lookup: null };
     const context = await browser.newContext({ viewport: PHONE, ...options });
     contexts.push(context);
     await context.route(target => new URL(target).origin !== origin, async route => {
@@ -54,6 +54,7 @@ module.exports = async function checkComments({ browser, output, freePort, creat
       if (target.href.startsWith('https://www.googleapis.com/youtube/v3/')) {
         fake.requests.push({ url: target.href, authorization: (await request.allHeaders()).authorization });
         if (target.pathname.endsWith('/channels')) return json(200, fake.channel);
+        if (target.pathname.endsWith('/videos') && fake.lookup) return json(fake.lookup.status, { error: { errors: [{ reason: fake.lookup.reason }] } });
         if (target.pathname.endsWith('/videos')) return json(200, { items: [{ liveStreamingDetails: { activeLiveChatId: `chat-${target.searchParams.get('id')}` } }] });
         fake.posted.push(request.postDataJSON().snippet);
         await fake.hold;
@@ -340,6 +341,39 @@ module.exports = async function checkComments({ browser, output, freePort, creat
       await view.page.locator('#comment-error').waitFor();
       await until(() => inFirstView(view.page, '#comment-error'));
       await shot(view.page, `error-${name}`);
+
+      // 結果が分からない投稿の後、送り直しがチャットの確認で失敗すると、今回の理由と前の投稿の案内を別の行に出す
+      view.fake.insert = { status: 503, reason: 'backendError' };
+      await view.page.locator('#comment-send').click();
+      await view.page.locator('#comment-unconfirmed').waitFor();
+      await view.page.locator('#comment-unlink').click();
+      await link(view.page);
+      view.fake.insert = null;
+      view.fake.lookup = { status: 500, reason: 'backendError' };
+      await view.page.locator('#comment-input').fill('こんにちは');
+      await view.page.evaluate(() => {
+        window.announced = [];
+        const target = document.getElementById('comment-announce');
+        new MutationObserver(() => window.announced.push(target.textContent)).observe(target, { childList: true });
+      });
+      for (const count of [1, 2]) {
+        await view.page.locator('#comment-send').click();
+        await until(async () => (await view.page.evaluate(() => window.announced.filter(text => text.includes('送信できませんでした')).length)) === count);
+        await until(() => inFirstView(view.page, '#comment-error'));
+        await until(() => inFirstView(view.page, '#comment-unconfirmed'));
+      }
+      assert.match(await view.page.locator('#comment-error').textContent(), /通信状況を確認して/);
+      assert.equal(await view.page.locator('#comment-unconfirmed').textContent(), '前のコメントは、送り直す前に YouTube のチャットで確認してください。');
+      assert.equal(await unbroken(view.page, '#comment-unconfirmed'), true, name);
+      const [reason, warning] = [await box(view.page, '#comment-error'), await box(view.page, '#comment-unconfirmed')];
+      assert.ok(warning.top >= reason.bottom, name);
+      await shot(view.page, `resend-failed-${name}`);
+      // 文字数を超えたまま送信を押すたびに、理由を読み上げ直す
+      await view.page.locator('#comment-input').fill('あ'.repeat(201));
+      for (const count of [2, 3]) {
+        if (count === 3) await view.page.locator('#comment-input').press('Enter');
+        await until(async () => (await view.page.evaluate(() => window.announced.filter(text => text.startsWith('200文字以内')).length)) === count - 1);
+      }
     }
 
     // チャンネルが無いアカウント

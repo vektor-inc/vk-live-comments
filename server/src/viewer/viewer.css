@@ -450,7 +450,8 @@ h2 {
 
 /* 理由と入力の欄は、近づけて 1 組にする */
 .comment-form + .comment-error,
-.comment-form + .comment-error[hidden] + .comment-hint {
+.comment-form + .comment-error[hidden] + .comment-error,
+.comment-form + .comment-error[hidden] + .comment-error[hidden] + .comment-hint {
   margin-top: -4px;
 }
 

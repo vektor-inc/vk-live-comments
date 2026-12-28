@@ -62,10 +62,11 @@
         <button type="button" class="comment-unlink" id="comment-unlink">連携を解除</button>
       </div>
       <form class="comment-form" id="comment-form" novalidate hidden>
-        <input type="text" class="comment-input" id="comment-input" placeholder="コメントを入力" aria-label="コメントを入力" aria-describedby="comment-error comment-hint" autocomplete="off" enterkeyhint="send">
+        <input type="text" class="comment-input" id="comment-input" placeholder="コメントを入力" aria-label="コメントを入力" aria-describedby="comment-error comment-unconfirmed comment-hint" autocomplete="off" enterkeyhint="send">
         <button type="submit" class="primary" id="comment-send">送信</button>
       </form>
       <p class="comment-error" id="comment-error" hidden></p>
+      <p class="comment-error" id="comment-unconfirmed" hidden></p>
       <p class="comment-hint" id="comment-hint" hidden></p>
       <button type="button" class="primary comment-connect" id="comment-connect" aria-disabled="true" hidden></button>
       <button type="button" class="secondary comment-cancel" id="comment-cancel" hidden>連携をやめる</button>

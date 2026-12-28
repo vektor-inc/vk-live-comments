@@ -36,6 +36,8 @@
     expired: ['Google 連携の', '有効期限が切れました。', '入力中のコメントは', '残っています。'],
     nochannel: ['この Google アカウントには', 'YouTube チャンネルが', 'ありません。', 'YouTube で', 'チャンネルを作成してから、', 'もう一度連携してください。'],
   };
+  // 今回の送信の理由と並べて出す、前の投稿の案内
+  const PREVIOUS_UNCONFIRMED = ['前のコメントは、', '送り直す前に YouTube の', 'チャットで', '確認してください。'];
   const POST_ERRORS = {
     unknown: ['コメントを送信できたか、', '確認できませんでした。', '送り直す前に、', 'YouTube のチャットに', '出ていないか', '確認してください。'],
     network: ['コメントを', '送信できませんでした。', '通信状況を確認して、', 'もう一度「送信」を', '押してください。'],
@@ -101,6 +103,8 @@
     // 下書きを書き換えるごと、送信を始めるごとに進める。成功した投稿が、今の下書きのものかを見分ける
     let draft = 0;
     let submission = 0;
+    // 文字数の超過で送らなかった回数。同じ文のままでも、押した結果を画面側が伝えられるようにする
+    let refused = 0;
     // 投稿できたことの表示。{ videoId }
     let sent = null;
     let sentTimer = null;
@@ -264,6 +268,7 @@
       length = countCharacters(text);
       if (auth !== 'linked' || sending || !text) return;
       if (length > MAX_LENGTH) {
+        refused++;
         onChange();
         return;
       }
@@ -438,12 +443,12 @@
         const failed = doubtful || rejected;
         let error = [];
         if (overLimit) error = [`${MAX_LENGTH}文字以内にしてください`, `（現在 ${length} 文字）`];
-        // 二重の投稿を防ぐ案内を、後から送れなかった理由より優先する
-        else if (doubtful) error = POST_ERRORS.unknown;
         else if (rejected) error = POST_ERRORS[postError.kind];
+        // 前の投稿の結果が分からない案内は、今回の理由と別の行に出し、どちらも隠さない
+        let unconfirmedWarning = [];
+        if (doubtful) unconfirmedWarning = rejected && !overLimit ? PREVIOUS_UNCONFIRMED : POST_ERRORS.unknown;
         const unsendable = linked && HINTS[target];
-        // 別の投稿の結果が分からない場合も、送れたことは伝える
-        const showsSent = !closed && !overLimit && !rejected && !unsendable && Boolean(sent);
+        const showsSent = !closed && !error.length && !unsendable && Boolean(sent);
         let hint = [];
         if (showsSent) hint = sentMessage(sent.videoId);
         else if (!closed && !error.length && unsendable) hint = unsendable;
@@ -472,6 +477,8 @@
           sent: showsSent,
           error,
           overLimit,
+          refused,
+          unconfirmedWarning,
           link: needsLink ? `https://www.youtube.com/watch?v=${videoId}` : '',
           closed,
         };

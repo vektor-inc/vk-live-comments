@@ -89,7 +89,7 @@
     const section = $('comment');
     const input = $('comment-input');
     const dialog = $('consent');
-    let shown = { mode: 'none', message: '', notice: '', error: '', revoke: '', sent: false };
+    let shown = { mode: 'none', message: '', notice: '', error: '', unconfirmed: '', refused: 0, revoke: '', sent: false };
     let announceTimer;
     let avatarKey = '';
 
@@ -155,10 +155,17 @@
         notice: view.notice.join(''),
         // 文字数の超過は、入力するたびに読み上げない
         error: view.overLimit ? 'overLimit' : view.error.join(''),
+        unconfirmed: view.unconfirmedWarning.join(''),
+        refused: view.refused,
         revoke: view.revokeWarning.join(''),
         sent: view.sent,
       };
-      if (next.error && next.error !== shown.error) announce(view.error.join(''));
+      // 文が変わらなくても、送信を押して送らなかった場合は、もう一度伝える
+      const again = next.refused !== shown.refused;
+      // 前の投稿の案内は、今回の理由の有無で言い回しが変わるため、現れた時だけ扱う
+      const warned = Boolean(next.unconfirmed) && !shown.unconfirmed;
+      if (next.error && (next.error !== shown.error || again)) announce(`${view.error.join('')}${view.overLimit ? '' : next.unconfirmed}`);
+      else if (warned) announce(next.unconfirmed);
       else if (next.revoke && next.revoke !== shown.revoke) announce(next.revoke);
       else if (next.notice && next.notice !== shown.notice) announce(next.notice);
       else if (next.mode === 'linked' && shown.mode !== 'linked') announce(`投稿先は ${view.channel.title} です。`);
@@ -166,8 +173,12 @@
       else if (next.message !== shown.message && shown.message) announce(next.message);
       // 操作の結果と連携の失敗の理由は、固定したリアクションの欄の裏に出ても読めるように、見える位置へ動かす
       let appeared = ['error', 'notice', 'revoke'].find((key) => next[key] && next[key] !== shown[key]);
+      if (warned && appeared !== 'error') appeared = 'unconfirmed';
+      if (again && next.error) appeared = 'error';
       if (next.sent && !shown.sent) appeared = 'hint';
       shown = next;
+      // 前の投稿の案内が下にある場合は先にそこまで動かし、今回の理由が隠れない位置で止める
+      if (appeared === 'error' && next.unconfirmed) $('comment-unconfirmed').scrollIntoView({ block: 'nearest' });
       if (appeared) $(`comment-${appeared}`).scrollIntoView({ block: 'nearest' });
     }
 
@@ -181,6 +192,7 @@
       $('comment-send').setAttribute('aria-disabled', String(!view.canSend));
       $('comment-form').setAttribute('aria-busy', String(view.sending));
       write($('comment-error'), view.error);
+      write($('comment-unconfirmed'), view.unconfirmedWarning);
       write($('comment-hint'), view.hint);
       const connect = $('comment-connect');
       write(connect, view.connect);
