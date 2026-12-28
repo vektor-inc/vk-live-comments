@@ -314,7 +314,7 @@
         showSent(videoId);
         onSent(input, sentMessage(videoId));
         onChange();
-      } else if (result.status === 0) {
+      } else if (result.status === 0 || result.status >= 500) {
         if (current) sending = false;
         postError = { kind: 'unknown', videoId };
         onChange();

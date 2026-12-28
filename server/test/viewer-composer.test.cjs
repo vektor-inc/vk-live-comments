@@ -179,7 +179,7 @@ test('投稿に失敗した理由を出し、入力した文は消さない', as
     [{ status: 403, reason: 'quotaExceeded' }, /本日の投稿の上限/],
     [{ status: 400, reason: 'messageTextInvalid' }, /この内容は送信できません/],
     [{ status: 403, reason: 'forbidden' }, /このチャンネルでは/],
-    [{ status: 500, reason: 'constructor' }, /通信状況を確認して/],
+    [{ status: 400, reason: 'constructor' }, /通信状況を確認して/],
   ];
   for (const [failure, expected] of cases) {
     const t = setup({ youtube: { insert: async () => ({ ok: false, ...failure }) } });
@@ -429,6 +429,23 @@ test('切り替え前の映像の失敗は、切り替え後の映像に出さ�
   await done;
   assert.equal(t.view().error.length, 0);
   assert.equal(t.view().canSend, true);
+});
+
+test('投稿の 5xx は結果が分からない扱いにし、取得の 5xx は通信の案内のままにする', async () => {
+  for (const status of [500, 502, 503]) {
+    const failure = { ok: false, status, reason: 'backendError' };
+    const t = setup({ youtube: { insert: async () => failure } });
+    await t.link();
+    await t.composer.send('こんにちは');
+    assert.match(text(t.view().error), /送り直す前に、一覧に出ていないか確認してください。/, String(status));
+    assert.equal(t.calls.sent.length, 0);
+
+    const u = setup({ youtube: { liveChatId: async () => failure } });
+    await u.link();
+    await u.composer.send('こんにちは');
+    assert.match(text(u.view().error), /通信状況を確認して/, String(status));
+    assert.equal(u.calls.insert.length, 0);
+  }
 });
 
 test('結果が分からない投稿は、その映像へ戻ると案内する', async () => {

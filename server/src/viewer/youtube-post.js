@@ -77,7 +77,7 @@
       },
 
       async insert(token, liveChatId, text) {
-        // status が 0 の失敗は、投稿できたかどうかが分からない
+        // status が 0（HTTP の応答が無い）と 5xx の失敗は、投稿できたかどうかが分からない
         return request(token, 'liveChat/messages', { part: 'snippet' }, {
           snippet: { liveChatId, type: 'textMessageEvent', textMessageDetails: { messageText: text } },
         });
