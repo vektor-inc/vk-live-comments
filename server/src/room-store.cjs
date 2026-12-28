@@ -5,7 +5,7 @@ const { send } = require('./send.cjs');
 const BROADCASTER_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_LIFETIME_MS = 12 * 60 * 60 * 1000;
 const FLUSH_INTERVAL_MS = 250;
-// 1回にまとめる絵文字の種類の上限。配信者の受信サイズの上限（4096バイト）を超えないようにする
+// 1回にまとめる絵文字の種類の上限。配信画面に同時に表示できるのは24個までで、超える種類は表示しきれない
 const MAX_PENDING_EMOJI_KINDS = 24;
 
 const CLOSE_ROOM_CLOSED = 4000;
