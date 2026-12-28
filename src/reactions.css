@@ -5,3 +5,5 @@
 .reactions { position: fixed; top: 0; bottom: 0; right: 0; width: 10vw; z-index: 0; pointer-events: none; }
 .reactions[data-side='left'] { right: auto; left: 0; }
 .reaction { position: absolute; bottom: 4vh; aspect-ratio: 1; filter: drop-shadow(0 2px 6px rgb(0 0 0 / 35%)); }
+/* 絵文字の文字は、画像と同じ大きさの箱の中央に置く */
+span.reaction { display: flex; align-items: center; justify-content: center; font-family: 'Apple Color Emoji', sans-serif; line-height: 1; white-space: nowrap; }

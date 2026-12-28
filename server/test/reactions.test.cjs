@@ -3,6 +3,7 @@ const test = require('node:test');
 const { WebSocket } = require('ws');
 const { createFakeClock, flushed, startServer } = require('./helpers.cjs');
 const { createRateLimiter } = require('../src/rate-limiter.cjs');
+const { EMOJIS } = require('../src/protocol.cjs');
 
 test('0.25秒ごとに種類別の回数へまとめ、0件なら送らない', async (t) => {
   const context = await startServer(t, { trustFlyClientIp: true });
@@ -220,8 +221,8 @@ test('不正なメッセージを送った視聴者は切断し、配信者へ�
     reaction('{}'), reaction('[]'), reaction('[1]'), reaction('null'), reaction('1'),
     reaction('{"heart":0}'), reaction('{"heart":-1}'), reaction('{"heart":1.5}'), reaction('{"heart":"1"}'),
     reaction('{"heart":101}'), reaction('{"heart":1e308}'), reaction('{"heart":1e999}'),
-    reaction('{"like":1}'), reaction('{"heart":1,"like":1}'),
-    reaction('{"__proto__":1}'), reaction('{"constructor":1}'), reaction('{"toString":1}'),
+    // 受け付けない名前は項目だけを捨てるが、回数の誤りは名前にかかわらず不正
+    reaction('{"like":0}'), reaction('{"heart":1,"🔥":101}'),
     Buffer.from(reaction('{"heart":1}')),
   ];
   for (const data of invalid) {
@@ -232,6 +233,63 @@ test('不正なメッセージを送った視聴者は切断し、配信者へ�
     assert.equal((await viewer.closed).code, 4400, String(data));
   }
   assert.equal(await flushed(context, client), null);
+});
+
+test('一覧の絵文字は回数のまま届き、それ以外の名前は項目だけを捨てて切断しない', async (t) => {
+  const context = await startServer(t);
+  const { client, roomId } = await context.createRoom();
+  const viewer = await context.viewer(roomId);
+  // __proto__ も名前として送るため、JSON の文字列を直接送る
+  const send = (counts) => {
+    viewer.socket.send(`{"type":"reaction","counts":${counts}}`);
+    return viewer.sync();
+  };
+
+  // 文字、一覧に無い絵文字、肌の色違い、2文字、異体字セレクタ付き、オブジェクトの持つ名前
+  await send('{"like":1,"💩":1,"👍🏽":1,"🔥🔥":1,"⭐️":1,"__proto__":1,"constructor":1,"toString":1,"hasOwnProperty":1,"🔥":2,"heart":1,"☕":1}');
+  assert.deepEqual(await flushed(context, client), { type: 'reactions', counts: { heart: 1, '🔥': 2, '☕': 1 } });
+  // 残りが無ければ何も届けず、連打制限にも数えない
+  await send('{"like":100,"__proto__":100,"💩":100}');
+  assert.equal(await flushed(context, client), null);
+  await send('{"clap":6}');
+  assert.deepEqual((await flushed(context, client)).counts, { clap: 6 });
+  assert.equal(viewer.socket.readyState, WebSocket.OPEN);
+});
+
+test('1回にまとめる絵文字は24種類までで、5種類は必ず届き、捨てた分は連打制限に数えない', async (t) => {
+  const context = await startServer(t, { trustFlyClientIp: true });
+  const { client, roomId } = await context.createRoom();
+  const emojis = [...EMOJIS];
+  assert.equal(emojis.length, 64);
+  let address = 0;
+  const viewer = () => context.viewer(roomId, { 'Fly-Client-IP': `192.0.2.${++address}` });
+  // 3人が10種類ずつ送る
+  for (let i = 0; i < 2; i++) await (await viewer()).react(Object.fromEntries(emojis.slice(i * 10, i * 10 + 10).map((emoji) => [emoji, 1])));
+  const last = await viewer();
+  // 25種類目以降は捨てる。届いている種類への追加と5種類は受け付ける
+  await last.react(Object.fromEntries(emojis.slice(20, 30).map((emoji) => [emoji, 1])));
+  const late = await viewer();
+  await late.react({ [emojis[30]]: 4, [emojis[0]]: 2, heart: 8 });
+  const { counts } = await flushed(context, client);
+  assert.deepEqual(Object.keys(counts).filter((name) => EMOJIS.has(name)), emojis.slice(0, 24));
+  assert.equal(counts.heart, 8);
+  assert.equal(counts[emojis[0]], 3);
+  // 24種類を超えて捨てた分は、次の回の上限に数えない（last は4種類、late は 8+2 回だけを数える）
+  await last.react({ clap: 10 });
+  assert.deepEqual((await flushed(context, client)).counts, { clap: 6 });
+});
+
+test('多くの視聴者が別々の絵文字を送っても、配信者への1通は受信サイズの上限に収まる', async (t) => {
+  const context = await startServer(t, { trustFlyClientIp: true });
+  const { client, roomId } = await context.createRoom();
+  const emojis = [...EMOJIS];
+  for (let i = 0; i < 30; i++) {
+    const viewer = await context.viewer(roomId, { 'Fly-Client-IP': `192.0.2.${i + 1}` });
+    await viewer.react(Object.fromEntries(Array.from({ length: 10 }, (_, n) => [emojis[(i * 10 + n) % emojis.length], 1])));
+  }
+  const message = await flushed(context, client);
+  assert.equal(Object.keys(message.counts).length, 24);
+  assert.ok(Buffer.byteLength(JSON.stringify(message)) < 4096);
 });
 
 test('大きすぎるメッセージは切断し、サーバーは動き続ける', async (t) => {

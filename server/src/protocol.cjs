@@ -1,4 +1,6 @@
 const REACTIONS = ['heart', 'clap', 'surprised', 'cracker', 'hundred'];
+// 受け付ける絵文字は、視聴者ページのパネルに並べるものだけ
+const EMOJIS = new Set(require('./viewer/emoji.js').flatMap(([, items]) => items.map(([emoji]) => emoji)));
 // 1通の受信サイズの上限
 const MAX_PAYLOAD_BYTES = 1024;
 // 1通の中の、1種類あたりの回数の上限
@@ -77,7 +79,7 @@ function parseBroadcasterMessage(data) {
  * 視聴者のリアクションを検証する。
  *
  * @param {Buffer} data 受信したテキストメッセージ。
- * @return {Object|null} 種類ごとの回数。不正な場合は null。
+ * @return {Object|null} 受け付ける種類ごとの回数（無ければ空）。形か回数が不正な場合は null。
  */
 function parseReactionMessage(data) {
   const message = parseObject(data);
@@ -89,10 +91,14 @@ function parseReactionMessage(data) {
     return null;
   }
   const entries = Object.entries(counts);
-  const valid = entries.length > 0 && entries.every(([name, count]) => (
-    REACTIONS.includes(name) && Number.isInteger(count) && count >= 1 && count <= MAX_COUNT_PER_MESSAGE
+  const valid = entries.length > 0 && entries.every(([, count]) => (
+    Number.isInteger(count) && count >= 1 && count <= MAX_COUNT_PER_MESSAGE
   ));
-  return valid ? counts : null;
+  if (!valid) {
+    return null;
+  }
+  // 知らない名前はその項目だけを捨てる。一覧を変えた後に開いたままのページで、ほかの分まで失わないため
+  return Object.fromEntries(entries.filter(([name]) => REACTIONS.includes(name) || EMOJIS.has(name)));
 }
 
-module.exports = { MAX_PAYLOAD_BYTES, REACTIONS, parseBroadcasterMessage, parseReactionMessage };
+module.exports = { EMOJIS, MAX_PAYLOAD_BYTES, REACTIONS, parseBroadcasterMessage, parseReactionMessage };

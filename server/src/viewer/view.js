@@ -21,6 +21,22 @@
     let noteKey = '';
     let emptyKey;
     const announceTimers = {};
+    // 帯に今出ている文と、絵文字のパネル内の文の出し方
+    let bandParts = [];
+    let pickerState = { status: [], fromBand: false };
+    let pickerKey = '';
+
+    // 絵文字のパネル内の文。帯の文を出す場合は、帯が遅れて出るのに合わせる
+    function renderPickerStatus() {
+      const parts = pickerState.fromBand ? bandParts : pickerState.status;
+      const key = parts.join('');
+      // 帯ではない文は、下の1行と同じため、1列では重ねて出さない
+      $('picker-status').toggleAttribute('data-near-line', !pickerState.fromBand);
+      if (key === pickerKey) return;
+      pickerKey = key;
+      $('picker-status').replaceChildren(...phrases(parts));
+      $('picker-status').hidden = !key;
+    }
 
     // 画面に出さない読み上げ文
     function announce(id, text) {
@@ -35,6 +51,8 @@
       // 取り決めが合わない場合は、接続し直すだけでは直らないためページを読み込み直す
       $('retry').textContent = reload ? 'ページを再読み込み' : '再接続する';
       $('band').classList.toggle('filled', text.length > 0);
+      bandParts = text;
+      renderPickerStatus();
     }
 
     // リンクは、指定した場所の1つだけを出す
@@ -77,7 +95,7 @@
       announce,
       retract,
 
-      render({ pill, band, buttons, line, empty, link }) {
+      render({ pill, band, buttons, line, empty, link, picker }) {
         const emptyText = empty.join('');
         if (emptyText !== emptyKey) {
           emptyKey = emptyText;
@@ -89,8 +107,11 @@
         $('pill-text').textContent = pill.text;
         $('pill').dataset.tone = pill.tone;
         renderBand(band);
+        pickerState = picker;
+        renderPickerStatus();
         $('buttons').dataset.state = buttons;
-        for (const button of $('buttons').children) button.setAttribute('aria-disabled', String(buttons !== 'ready'));
+        // 絵文字のパネルを開くボタンは、押せる条件が違うため picker.js が扱う
+        for (const button of $('buttons').querySelectorAll('[data-type]')) button.setAttribute('aria-disabled', String(buttons !== 'ready'));
         const key = line.join('');
         if (key !== lineKey) {
           lineKey = key;
@@ -133,12 +154,18 @@
       pressed(button) {
         button.classList.add('pressed');
         setTimeout(() => button.classList.remove('pressed'), reducedMotion.matches ? 300 : 150);
-        const area = $('buttons').parentElement;
+        // 絵文字はパネルの中に浮かべて切り取り、映像の上へ出さない
+        const emoji = button.classList.contains('emoji');
+        const area = emoji ? $('picker') : $('buttons').parentElement;
         if (reducedMotion.matches || area.querySelectorAll('.float').length >= MAX_FLOATS) return;
-        const float = button.querySelector('img').cloneNode();
+        const float = button.firstElementChild.cloneNode(true);
         float.className = 'float';
-        float.style.left = `${button.offsetLeft + button.offsetWidth / 2}px`;
-        float.style.top = `${button.offsetTop}px`;
+        float.setAttribute('aria-hidden', 'true');
+        // パネル内の一覧はスクロールするため、画面上の位置の差で置く
+        const from = button.getBoundingClientRect();
+        const base = area.getBoundingClientRect();
+        float.style.left = `${from.left - base.left + from.width / 2}px`;
+        float.style.top = `${from.top - base.top}px`;
         area.append(float);
         setTimeout(() => float.remove(), FLOAT_MS);
       },

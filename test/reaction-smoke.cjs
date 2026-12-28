@@ -1,6 +1,7 @@
 // 実際の中継サーバー（server/）とつないで、接続から配信画面の表示までを確かめる。
 // 事前に npm ci --prefix server が必要。
-const { _electron: electron } = require('playwright');
+const { _electron: electron, chromium } = require('playwright');
+const AppWebSocket = require('ws');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
@@ -66,6 +67,26 @@ async function createViewer(port, roomId) {
   return { socket, messages, react: counts => socket.send(JSON.stringify({ type: 'reaction', counts })) };
 }
 
+// 中継サーバーが配る視聴者ページを、公開用のオリジンのまま手元のサーバーで開く
+async function openViewerPage(browser, port, roomId) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await context.route(() => true, async route => {
+    const target = new URL(route.request().url());
+    if (target.origin !== ORIGIN) return route.abort();
+    const response = await fetch(`http://127.0.0.1:${port}${target.pathname}`);
+    return route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+  });
+  await context.routeWebSocket(/\/ws\/rooms\//, socket => {
+    const upstream = new AppWebSocket(`ws://127.0.0.1:${port}/ws/rooms/${roomId}`, { headers: { Origin: ORIGIN, 'Fly-Client-IP': '192.0.2.200' } });
+    upstream.on('message', data => socket.send(data.toString()));
+    socket.onMessage(message => upstream.send(message));
+    socket.onClose(() => upstream.close());
+  });
+  const page = await context.newPage();
+  await page.goto(`${ORIGIN}/r/${roomId}`);
+  return page;
+}
+
 (async () => {
   const root = path.join(__dirname, '..');
   const output = process.env.VK_LIVE_COMMENTS_SCREENSHOTS || path.join(root, 'artifacts');
@@ -87,6 +108,7 @@ async function createViewer(port, roomId) {
     return { page, overlay };
   };
   let viewer;
+  let browser;
   try {
     let { page, overlay } = await launch();
     await overlay.emulateMedia({ reducedMotion: 'no-preference' });
@@ -188,6 +210,47 @@ async function createViewer(port, roomId) {
     await until(() => videos().at(-1) === 'abcdefghijk');
     viewer.react({ heart: 2, clap: 1 });
     await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 3);
+    await gone();
+
+    // 実際の視聴者ページのパネルから送った絵文字が、配信画面に文字として出る
+    browser = await chromium.launch();
+    const viewerPage = await openViewerPage(browser, port, roomId);
+    await viewerPage.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+    await recordReactions(overlay);
+    await viewerPage.getByRole('button', { name: 'ほかの絵文字を選ぶ' }).click();
+    await viewerPage.getByRole('button', { name: '炎を送る' }).click();
+    await viewerPage.getByRole('button', { name: 'コーヒーを送る' }).click();
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 2);
+    assert.deepEqual(await items.evaluateAll(list => list.map(el => [el.tagName, el.dataset.type, el.textContent])), [['SPAN', '🔥', '🔥'], ['SPAN', '☕', '☕']]);
+    // 画像と同じ大きさの箱で、字の大きさも箱に合わせる
+    for (const [width, height, fontSize] of await items.evaluateAll(list => list.map(el => [el.offsetWidth, el.offsetHeight, parseFloat(getComputedStyle(el).fontSize)]))) {
+      assert.ok(Math.abs(width - height) <= 1 && Math.abs(width - fontSize) <= 1, `${width}x${height} ${fontSize}`);
+    }
+    await overlay.evaluate(() => {
+      document.body.style.background = '#6b7480';
+      for (const element of document.querySelectorAll('.reaction')) {
+        for (const animation of element.getAnimations()) { animation.pause(); animation.currentTime = 700; }
+      }
+    });
+    await overlay.screenshot({ path: path.join(output, 'reactions-emoji.png') });
+    await overlay.evaluate(() => {
+      document.body.style.background = '';
+      for (const element of document.querySelectorAll('.reaction')) for (const animation of element.getAnimations()) animation.play();
+    });
+    await browser.close();
+    await gone();
+
+    // 24個の上限は5種類と共通で、種類ごとに順番に出す。名前は HTML として挿入しない
+    const deliver = counts => app.evaluate(({ BrowserWindow }, counts) => {
+      BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', counts);
+    }, counts);
+    await deliver({ '🔥': 24, '☕': 24, heart: 24 });
+    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 24);
+    assert.deepEqual(await items.evaluateAll(list => ['heart', '🔥', '☕'].map(type => list.filter(el => el.dataset.type === type).length)), [8, 8, 8]);
+    await gone();
+    await deliver({ '<b>x</b>': 1 });
+    await overlay.waitForFunction(() => document.querySelector('.reaction'));
+    assert.deepEqual(await items.evaluateAll(list => list.map(el => [el.textContent, el.childElementCount])), [['<b>x</b>', 0]]);
     await gone();
 
     // 多くの視聴者が押しても、24個で頭打ちになる（中継サーバーは1接続あたり5秒で10回まで）
@@ -615,6 +678,7 @@ async function createViewer(port, roomId) {
     console.log(`スクリーンショット: ${output}`);
   } finally {
     viewer?.socket.close();
+    await browser?.close();
     await app?.close();
     proxy.close();
     await relay.close();

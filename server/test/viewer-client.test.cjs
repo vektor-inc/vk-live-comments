@@ -540,6 +540,12 @@ function createPage({ hidden = false, online = true } = {}) {
   };
   // 一覧の画面操作は、ブラウザの操作テスト（test/viewer-smoke.cjs）で確かめる
   window.createChatList = () => ({ size: 0, reset() {}, add() {}, remove() {} });
+  // 絵文字のパネルの画面操作も同じ。選んだ絵文字の送信だけをここから呼ぶ
+  let selectEmoji;
+  window.createEmojiPicker = ({ onSelect }) => {
+    selectEmoji = (emoji) => onSelect({ dataset: { type: emoji }, getAttribute: () => String(shown.buttons !== 'ready') });
+    return { render() {} };
+  };
   run('main.js');
   const last = () => sockets.at(-1);
   const enable = (enabled = true) => last().deliver({ type: 'reactionsEnabled', enabled });
@@ -554,7 +560,7 @@ function createPage({ hidden = false, online = true } = {}) {
     document.dispatchEvent(new Event('visibilitychange'));
   };
   const retry = () => element('retry').dispatchEvent(new Event('click'));
-  return { clock, wall, sockets, last, enable, press, retry, setHidden, shown, announced, element, frames, navigator, window };
+  return { clock, wall, sockets, last, enable, press, selectEmoji: (emoji) => selectEmoji(emoji), retry,setHidden, shown, announced, element, frames, navigator, window };
 }
 
 const NOTICE = '送信しました。映像には少し遅れて表示されます。';
@@ -584,6 +590,32 @@ test('送信の案内は、画面に出ていてタブが表示されている�
     p.clock.advance(3999);
     assert.equal(p.shown.line, NOTICE, name);
   }
+});
+
+test('絵文字は5種類と同じ通知と連打制限で送る', () => {
+  const p = createPage();
+  p.enable();
+  p.press();
+  for (let i = 0; i < 12; i++) p.selectEmoji('🔥');
+  p.clock.advance(500);
+  assert.deepEqual(p.last().sent, [{ type: 'reaction', counts: { heart: 1, '🔥': 9 } }]);
+});
+
+test('絵文字のパネルは、待っても戻らない状態で閉じ、送れない間は理由を出す', () => {
+  const sender = { limited: false, notice: false };
+  const picker = (connection, state = sender) => {
+    const { dismiss, status, fromBand } = viewerState({ enabled: true, everConnected: true, ...connection }, state).picker;
+    return { dismiss, status: status.join(''), fromBand };
+  };
+  const stay = { dismiss: false, status: '', fromBand: false };
+  assert.deepEqual(picker({ phase: 'connected' }), stay);
+  assert.deepEqual(picker({ phase: 'connected' }, { limited: false, notice: true }), stay);
+  assert.deepEqual(picker({ phase: 'connected' }, { limited: true, notice: false }), { ...stay, status: 'いまは送れません。数秒待つと、また送れます。' });
+  assert.deepEqual(picker({ phase: 'connected', enabled: false }), { ...stay, status: 'いまはリアクションを受け付けていません。' });
+  assert.deepEqual(picker({ phase: 'reconnecting' }), { ...stay, fromBand: true });
+  for (const phase of ['failed', 'incompatible', 'closed', 'unavailable']) assert.equal(picker({ phase }).dismiss, true, phase);
+  // 接続したまま配信が終了した場合
+  assert.equal(picker({ phase: 'connected', chatStatus: 'ended' }).dismiss, true);
 });
 
 test('送る前からタブが裏にある場合は、表示に戻ってから5秒数える', () => {

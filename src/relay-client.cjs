@@ -3,6 +3,8 @@ const { STATUSES: CHAT_STATUSES, relayComments, relayRemovals, validVideo } = re
 
 const REACTION_TYPES = ['heart', 'clap', 'surprised', 'cracker', 'hundred'];
 const MAX_REACTIONS = 24;
+// 絵文字1文字。文字として画面に出すため、それ以外の名前は通さない
+const EMOJI = /^\p{RGI_Emoji}$/v;
 const CONNECT_TIMEOUT_MS = 10000;
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000];
 const MAX_RETRY_DELAY_MS = 30000;
@@ -38,12 +40,13 @@ const FATAL_CLOSE = {
  * 届いた回数を、表示できる種類と数だけにする。
  *
  * @param {*} counts 中継サーバーから届いた値。
- * @return {Object|null} 種類ごとの回数（各 24 まで）。表示するものが無ければ null。
+ * @return {Object|null} 種類（5種類の名前か絵文字1文字）ごとの回数（各 24 まで）。表示するものが無ければ null。
  */
 function reactionCounts(counts) {
   if (!counts || typeof counts !== 'object') return null;
   const result = {};
-  for (const type of REACTION_TYPES) {
+  const emojis = Object.keys(counts).filter(name => EMOJI.test(name));
+  for (const type of [...REACTION_TYPES, ...emojis]) {
     const count = Object.hasOwn(counts, type) ? counts[type] : 0;
     if (Number.isInteger(count) && count > 0) result[type] = Math.min(count, MAX_REACTIONS);
   }

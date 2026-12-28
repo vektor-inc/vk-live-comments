@@ -54,6 +54,14 @@
     onChange: () => render(),
   });
 
+  // 5種類のボタンと絵文字のボタンで共通の送信
+  function press(button) {
+    if (button.getAttribute('aria-disabled') === 'true') return;
+    if (!connection.canSendReaction()) return;
+    if (sender.press(button.dataset.type)) view.pressed(button);
+  }
+  const picker = window.createEmojiPicker({ onSelect: press });
+
   function render() {
     // 下の確認で描き直しが入れ子になるため、読み上げが重ならないよう先に記録する
     const released = wasLimited && !sender.limited;
@@ -64,6 +72,7 @@
     const { state } = connection;
     const screen = window.viewerState(state, sender, chat.size > 0);
     view.render(screen);
+    picker.render(screen);
     // 裏のタブでは読めないため、表示時間を数えない
     sender.noticeShown(screen.noticeShown && !document.hidden);
     view.renderVideo(state.videoId, state.phase);
@@ -76,10 +85,9 @@
 
   // 押せないボタンはフォーカスを保つため disabled にせず、ここで無視する
   document.getElementById('buttons').addEventListener('click', (event) => {
-    const button = event.target.closest('button');
-    if (!button || button.getAttribute('aria-disabled') === 'true') return;
-    if (!connection.canSendReaction()) return;
-    if (sender.press(button.dataset.type)) view.pressed(button);
+    // 絵文字のパネルを開くボタンは、送信に含めない
+    const button = event.target.closest('button[data-type]');
+    if (button) press(button);
   });
   document.getElementById('retry').addEventListener('click', () => {
     if (connection.phase === 'incompatible') {

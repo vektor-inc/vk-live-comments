@@ -22,6 +22,8 @@ const ASSETS = [
   'view-state.js',
   'view.js',
   'chat-list.js',
+  'emoji.js',
+  'picker.js',
   'main.js',
   ...REACTIONS.map((name) => `reactions/${name}.svg`),
 ];

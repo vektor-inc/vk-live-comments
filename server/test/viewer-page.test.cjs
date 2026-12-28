@@ -101,7 +101,7 @@ test('資産の URL には内容から作る版が入り、版の無い URL は�
 
   // 版は、配信する資産の名前・長さ・内容から決まる（内容が変われば URL が変わる）
   const names = [
-    'viewer.css', 'connection.js', 'sender.js', 'view-state.js', 'view.js', 'chat-list.js', 'main.js',
+    'viewer.css', 'connection.js', 'sender.js', 'view-state.js', 'view.js', 'chat-list.js', 'emoji.js', 'picker.js', 'main.js',
     ...REACTIONS.map((name) => `reactions/${name}.svg`),
   ];
   const digest = crypto.createHash('sha256');
