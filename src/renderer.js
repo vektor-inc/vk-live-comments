@@ -519,7 +519,7 @@ $('reaction-enabled').addEventListener('change', () => perform(async () => {
 $('test-reactions').addEventListener('click', () => perform(() => api.testReactions()));
 function openViewerSettings() {
   $('viewer-title').scrollIntoView({ block: 'start' });
-  const target = $('relay-url').disabled ? $('relay-disconnect') : $('relay-url');
+  const target = $(relayForm.settingsField($('relay-url').disabled, current?.relay));
   target.focus({ preventScroll: true });
 }
 $('open-viewer-settings').addEventListener('click', openViewerSettings);

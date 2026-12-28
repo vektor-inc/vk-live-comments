@@ -45,6 +45,18 @@ window.relayForm = {
     const bind = url => { keyDestination = window.relayForm.destination(url) || keyDestination; };
 
     return {
+      /**
+       * 「視聴者ページの設定へ」で移る先の要素の ID。
+       *
+       * @param {boolean} urlDisabled URL の欄を編集できないか。
+       * @param {{phase: string, chatSupported: boolean, chatStatus: ?string}} [relay] 接続の状態。
+       */
+      settingsField(urlDisabled, relay) {
+        if (!urlDisabled) return 'relay-url';
+        // 配信が未指定か取得できない場合は、映像の指定を直せる欄へ移る
+        const video = relay?.phase === 'connected' && relay.chatSupported && ['none', 'unavailable'].includes(relay.chatStatus ?? 'none');
+        return video ? 'viewer-video' : 'relay-disconnect';
+      },
       // 接続の要求を出してから、結果が返るまで
       get operating() { return operating; },
       // 接続キーの入力欄が変わった時

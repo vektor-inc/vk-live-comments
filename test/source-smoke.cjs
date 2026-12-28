@@ -70,6 +70,34 @@ const SPEED = 20;
     await overlay.waitForFunction(() => document.getElementById('message').textContent !== 'ひとつ目', null, { timeout: 3000 });
     await page.waitForFunction(() => document.getElementById('preview-message')?.textContent !== 'ひとつ目', null, { timeout: 3000 });
 
+    // 「視聴者ページの設定へ」は、受信中は「切断」、映像が未指定なら映像の欄へ移る
+    const focusedFromSource = async () => {
+      await page.locator('#open-source-settings').click();
+      return page.evaluate(() => document.activeElement.id);
+    };
+    assert.equal(await focusedFromSource(), 'relay-disconnect');
+    assert.equal(await page.locator('#relay-disconnect').getAttribute('aria-describedby'), 'relay-disconnect-help');
+
+    // 映像を変えると前の映像のコメントを外し、戻すと直近の一覧が届き直す
+    const removedNote = '前の映像のコメントは、一覧と配信画面から外しました。';
+    await page.locator('#viewer-video').fill('https://youtu.be/abcdefghijk');
+    await page.locator('#apply-video').click();
+    await count(0);
+    await text('#viewer-video-message', `視聴者ページに反映しました。${removedNote}`);
+    for (const theme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.locator('.viewer-section').screenshot({ path: path.join(output, `manager-video-switched-${theme}.png`) });
+    }
+    await page.locator('#viewer-video').fill('');
+    await page.locator('#apply-video').click();
+    await text('#connection-status', '配信未指定');
+    await text('#viewer-video-message', '視聴者ページの映像を消しました。');
+    assert.equal(await focusedFromSource(), 'viewer-video');
+    await page.locator('#viewer-video').fill('https://youtu.be/dQw4w9WgXcQ');
+    await page.locator('#apply-video').click();
+    await count(1);
+    await text('#viewer-video-message', '視聴者ページに反映しました。');
+
     // 切断で起きることは、接続している間だけボタンの下に出す
     await text('#relay-disconnect-help', '切断すると、中継サーバー経由のコメントは一覧と配信画面から外れます。');
     assert.equal(await page.locator('#relay-disconnect-help').isVisible(), true);

@@ -345,3 +345,21 @@ test('切断した操作の結果は、次の操作の入力と状態を変え�
     assert.equal(form.operating, false);
   }
 });
+
+test('「視聴者ページの設定へ」の移り先を、状態ごとに決める', () => {
+  const window = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/relay-form.js'), 'utf8'), { window, URL });
+  const form = window.relayForm.create();
+  const connected = chatStatus => ({ phase: 'connected', chatSupported: true, chatStatus });
+  const table = {
+    配信未指定: [true, connected('none'), 'viewer-video'],
+    状態が届く前: [true, connected(null), 'viewer-video'],
+    取得不可: [true, connected('unavailable'), 'viewer-video'],
+    受信中: [true, connected('active'), 'relay-disconnect'],
+    再接続中: [true, { phase: 'reconnecting', chatSupported: false, chatStatus: null }, 'relay-disconnect'],
+    チャットを配らないサーバー: [true, { phase: 'connected', chatSupported: false, chatStatus: null }, 'relay-disconnect'],
+    接続の操作中: [true, { phase: 'idle', chatSupported: false, chatStatus: null }, 'relay-disconnect'],
+    未接続: [false, { phase: 'idle', chatSupported: false, chatStatus: null }, 'relay-url'],
+  };
+  for (const [name, [disabled, relay, expected]] of Object.entries(table)) assert.equal(form.settingsField(disabled, relay), expected, name);
+});
