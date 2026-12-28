@@ -112,8 +112,9 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       sendHistory(socket, room);
       return;
     }
-    for (const change of entry?.moderation.changes() ?? []) outbox(socket, room).push(change);
-    if (entry) outbox(socket, room).push({ videoId: entry.videoId, items: entry.buffer });
+    if (entry) {
+      outbox(socket, room).push({ videoId: entry.videoId, ...entry.moderation.changes()[0], items: entry.buffer, recent: entry.buffer });
+    }
   }
 
   function setStatus(entry, status, log = true) {
@@ -171,15 +172,18 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
         entry.seen.add(message.id);
         added.set(message.id, message);
       } else if (operation.kind === 'delete') {
-        if (entry.removed.has(operation.id)) continue;
+        // 通知が重なった記録は、上限で捨てる順の最後にする
+        const known = entry.removed.delete(operation.id);
         entry.removed.add(operation.id);
+        if (known) continue;
         added.delete(operation.id);
         ids.push(operation.id);
       } else if (operation.kind === 'ban') {
         const { by, before } = operation;
-        if (entry.banned.get(by) >= before) continue;
+        const known = entry.banned.get(by);
         entry.banned.delete(by);
-        entry.banned.set(by, before);
+        entry.banned.set(by, Math.max(before, known ?? 0));
+        if (known >= before) continue;
         for (const [id, message] of added) {
           if (message.by === by && message.at <= before) added.delete(id);
         }
@@ -198,7 +202,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     if (ids.length || authors.length || items.length) {
       entry.history = null;
       for (const room of entry.rooms) {
-        for (const socket of subscribers(room)) outbox(socket, room).push({ videoId: entry.videoId, ids, authors, items });
+        for (const socket of subscribers(room)) outbox(socket, room).push({ videoId: entry.videoId, ids, authors, items, recent: entry.buffer });
       }
     }
     return ended;

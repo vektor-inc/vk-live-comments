@@ -141,6 +141,8 @@
       remove({ ids, authors }) {
         keepPosition(() => {
           for (const id of ids) {
+            // 通知が重なった記録は、上限で捨てる順の最後にする
+            removed.delete(id);
             removed.add(id);
             drop(id);
           }

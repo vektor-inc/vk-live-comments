@@ -92,23 +92,27 @@ class YouTubeChat {
     }
   }
 
-  // 応答の中の削除と追放を、まとめて通知する。配信の終了が含まれていれば true
+  // 応答の中の削除と追放を、まとめて通知する。
+  // 返すのは、配信の終了が含まれるか（ended）と、本文がこの応答の削除と追放に当たるか（removes）
   moderate(items) {
-    const ids = [];
-    const authors = [];
+    const ids = new Set();
+    const banned = new Map();
+    const channelKey = item => authorKey(item.snippet.authorChannelId || item.authorDetails?.channelId);
     let ended = false;
     for (const item of items) {
       const snippet = item?.snippet;
-      if (snippet?.type === 'messageDeletedEvent') ids.push(snippet.messageDeletedDetails?.deletedMessageId);
-      else if (snippet?.type === 'tombstone') ids.push(item.id);
+      if (snippet?.type === 'messageDeletedEvent') ids.add(snippet.messageDeletedDetails?.deletedMessageId);
+      else if (snippet?.type === 'tombstone') ids.add(item.id);
       else if (snippet?.type === 'userBannedEvent') {
         const by = authorKey(snippet.userBannedDetails?.bannedUserDetails?.channelId);
-        if (by) authors.push({ by, before: Date.parse(snippet.publishedAt) || Date.now() });
+        if (by) banned.set(by, Math.max(Date.parse(snippet.publishedAt) || Date.now(), banned.get(by) ?? 0));
       } else if (snippet?.type === 'chatEndedEvent') ended = true;
     }
-    const valid = ids.filter(id => typeof id === 'string' && id);
+    const valid = [...ids].filter(id => typeof id === 'string' && id);
+    const authors = [...banned].map(([by, before]) => ({ by, before }));
     if (valid.length || authors.length) this.onRemove({ videoId: this.videoId, ids: valid, authors });
-    return ended;
+    const removes = item => ids.has(item.id) || Date.parse(item.snippet.publishedAt) <= banned.get(channelKey(item));
+    return { ended, removes };
   }
 
   async poll(generation, initial = false) {
@@ -118,11 +122,11 @@ class YouTubeChat {
       this.token = data.nextPageToken;
       const items = data.items || [];
       // 同じ応答の削除と追放を、本文より先に反映する
-      const ended = this.moderate(items);
+      const { ended, removes } = this.moderate(items);
       for (const item of items) {
         const snippet = item?.snippet;
         if (['messageDeletedEvent', 'tombstone', 'userBannedEvent', 'chatEndedEvent'].includes(snippet?.type)) continue;
-        if (snippet?.hasDisplayContent && snippet.displayMessage) {
+        if (snippet?.hasDisplayContent && snippet.displayMessage && !removes(item)) {
           this.onComment({ id: `youtube:${item.id}`, videoId: this.videoId, author: item.authorDetails?.displayName || '視聴者', avatarUrl: item.authorDetails?.profileImageUrl || '', text: snippet.displayMessage, timestamp: snippet.publishedAt, source: 'youtube', authorKey: authorKey(snippet.authorChannelId || item.authorDetails?.channelId) });
         }
       }
