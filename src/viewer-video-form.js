@@ -10,6 +10,7 @@ window.viewerVideoForm = {
     pending: 'まだ反映していません。「映像を反映」を押してください。',
     applied: '視聴者ページに反映しました。',
     cleared: '視聴者ページの映像を消しました。',
+    removed: '前の映像のコメントは、一覧と配信画面から外しました。',
     format: 'YouTube の配信 URL として読み取れません。https://www.youtube.com/watch?v=… か https://youtu.be/… の形の URL、または11文字の動画 ID を入力してください。YouTube Studio の URL は使えません。',
     unsupported: '中継サーバーが映像の指定に対応していません。中継サーバーを更新してください。',
   },
@@ -96,10 +97,10 @@ window.viewerVideoForm = {
         return latest;
       },
       // 中継サーバーが反映を返した時
-      applied(request, videoId) {
+      applied(request, videoId, removed = false) {
         if (waiting === request) waiting = null;
         if (request.roomUrl !== roomUrl) return;
-        applied = { value: request.value, videoId };
+        applied = { value: request.value, videoId, removed };
         if (request !== latest || !sameDraft(request)) return;
         changedOutside = false;
         resend = null;
@@ -136,7 +137,8 @@ window.viewerVideoForm = {
         if (waiting && sameDraft(waiting)) return { message: messages.sending, error: false };
         if (failed) return { message: messages.failed, error: true };
         if (reflected(input, videoId)) {
-          return { message: videoId ? messages.applied : messages.cleared, error: false };
+          const result = videoId ? messages.applied : messages.cleared;
+          return { message: applied.removed ? `${result}${messages.removed}` : result, error: false };
         }
         return { message: unspecified(input, videoId) ? messages.unspecified : messages.pending, error: false };
       },

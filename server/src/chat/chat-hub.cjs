@@ -57,8 +57,6 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
   const entries = new Map();
   const outboxes = new Map();
   const gate = createHistoryGate({ clock, totalBytes: historyBytesPerWindow, roomBytes: historyRoomBytesPerWindow });
-  // ルームで指定した動画の削除と追放。配信者が同じルームへ戻るたびに、全部を送り直す
-  const ledgers = new WeakMap();
   // ルームが指定している動画と、直近の取得による待ち時間
   const bindings = new Map();
   const roomNotBefore = new WeakMap();
@@ -86,18 +84,6 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     return box;
   }
 
-  function record(room, change) {
-    if (!ledgers.has(room)) ledgers.set(room, createModeration());
-    ledgers.get(room).add(change);
-  }
-
-  // 動画の、ここまでの削除と追放
-  const moderationOf = (entry) => ({
-    videoId: entry.videoId,
-    ids: [...entry.removed],
-    authors: [...entry.banned].map(([by, before]) => ({ by, before })),
-  });
-
   // held は、参加した時点の直近の一覧に、順番を待つ間の追加分を足して、削除されたものを除いた内容
   function historyFor(entry, held) {
     const same = held.length === entry.buffer.length && held.every((message, i) => message === entry.buffer[i]);
@@ -119,14 +105,14 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     });
   }
 
-  // 接続した時と動画が変わった時に送る、直近の一覧。配信者には、moderation で指定した削除と追放を先に伝える
-  function sendSnapshot(socket, room, moderation = []) {
+  // 接続した時と動画が変わった時に送る、直近の一覧。配信者には、今の動画の削除と追放を先に伝える
+  function sendSnapshot(socket, room) {
     const entry = bindings.get(room);
     if (!socket.isBroadcaster) {
       sendHistory(socket, room);
       return;
     }
-    for (const change of moderation) outbox(socket, room).push(change);
+    for (const change of entry?.moderation.changes() ?? []) outbox(socket, room).push(change);
     if (entry) outbox(socket, room).push({ videoId: entry.videoId, items: entry.buffer });
   }
 
@@ -205,7 +191,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     remember(entry.banned, BANNED_LIMIT);
 
     const items = [...added.values()];
-    for (const room of entry.rooms) record(room, { videoId: entry.videoId, ids, authors });
+    entry.moderation.add({ videoId: entry.videoId, ids, authors });
     entry.buffer = [...entry.buffer, ...items]
       .filter((message) => !entry.removed.has(message.id) && !(message.at <= entry.banned.get(message.by)))
       .slice(-BUFFER_ITEMS);
@@ -364,7 +350,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
     if (!entry) {
       entry = {
         videoId, rooms: new Set(), status: 'waiting', chatId: null, pageToken: null, obtained: false,
-        buffer: [], history: null, seen: new Set(), removed: new Set(), banned: new Map(),
+        buffer: [], history: null, seen: new Set(), removed: new Set(), banned: new Map(), moderation: createModeration(),
         chatNotBefore: 0, videoNotBefore: 0, failures: 0, timer: null, abort: null, outdated: null, expiry: null,
       };
       entries.set(videoId, entry);
@@ -393,7 +379,6 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       if (blocked.until > clock.now() && entry.status !== 'ended') setStatus(entry, blocked.status);
       bindings.set(room, entry);
       entry.rooms.add(room);
-      record(room, moderationOf(entry));
     }
     // 破棄したルームの追加分は捨て、削除と追放は、終了を知らせる前に配信者と視聴者へ送る
     if (closed) {
@@ -407,7 +392,7 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       gate.cancel(room, socket);
       outbox(socket, room).push({ videoId: videoId || '', reset: true });
       sendStatus(socket, room);
-      sendSnapshot(socket, room, entry ? [moderationOf(entry)] : []);
+      sendSnapshot(socket, room);
     }
     onEnded(room, entry?.status === 'ended');
   }
@@ -444,8 +429,8 @@ function createChatHub({ apiKey, clock, logger, fetchImpl, onEnded, historyBytes
       sendStatus(socket, room);
       if (!enabled) return;
       if (!socket.isBroadcaster) outbox(socket, room).push({ videoId: bindings.get(room)?.videoId ?? '', reset: true });
-      // 配信者には、このルームで指定した全部の動画の分を、戻るたびに送り直す
-      sendSnapshot(socket, room, ledgers.get(room)?.changes());
+      // 配信者には、今の動画の削除と追放を、戻るたびに送り直す
+      sendSnapshot(socket, room);
     },
 
     stop() {

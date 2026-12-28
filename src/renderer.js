@@ -272,7 +272,7 @@ async function applyVideo() {
   try {
     result = await api.setVideo(value);
   } finally {
-    if (result.ok) videoForm.applied(request, result.videoId);
+    if (result.ok) videoForm.applied(request, result.videoId, result.removed);
     else if (result.invalid) videoForm.invalid(request);
     else videoForm.failed(request);
     renderVideoForm(current.relay);

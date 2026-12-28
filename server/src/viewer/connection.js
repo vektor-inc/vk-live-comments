@@ -23,11 +23,7 @@
    * @param {string} videoId 一覧に出している動画。
    * @return {?Object} 一覧の変更。使わない通知は null。
    */
-  function removal({ scope, videoId: target, ids, authors, all }, videoId) {
-    if (scope !== undefined) {
-      const alone = [target, ids, authors, all].every((value) => value === undefined);
-      return scope === 'room' && alone ? CLEAR() : null;
-    }
+  function removal({ videoId: target, ids, authors, all }, videoId) {
     if (typeof target !== 'string' || !VIDEO_ID.test(target) || target !== videoId) return null;
     if (!Array.isArray(ids) || !Array.isArray(authors) || !['undefined', 'boolean'].includes(typeof all)) return null;
     // 個別に消せない場合は、一覧を捨てる

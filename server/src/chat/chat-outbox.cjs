@@ -123,7 +123,6 @@ function createOutbox(socket, clock) {
      * @param {Object} change
      * @param {string} [change.videoId]   どの動画の内容か。
      * @param {boolean} [change.reset]    表示中の一覧を捨ててもらう。
-     * @param {string} [change.scope]     'room' は、ルームで受け取った全部を消す指示。
      * @param {boolean} [change.all]      その動画の全部を消す指示。
      * @param {string[]} [change.ids]     削除されたコメントの ID。
      * @param {Object[]} [change.authors] 追放された投稿者の { by, before }。
@@ -136,8 +135,8 @@ function createOutbox(socket, clock) {
         held = false;
         history = null;
         reset = true;
-        // 視聴者は一覧ごと捨てる。配信者は前の動画のコメントを持ち続けるため、削除と追放は残す
-        if (!socket.isBroadcaster) removals.clear();
+        // 視聴者も配信者も前の動画のコメントを外すため、その削除と追放は送らない
+        removals.clear();
       }
       removals.add(change);
       // 消すコメントは、送る前の分からも外す
@@ -209,9 +208,8 @@ function createOutbox(socket, clock) {
       const frames = [];
       for (let frame = removals.next(MAX_FRAME_BYTES); frame; frame = removals.next(MAX_FRAME_BYTES)) frames.push(frame);
       if (frames.reduce((sum, frame) => sum + bytes(frame), 0) > MAX_CLOSING_BYTES) {
-        for (const change of changes) {
-          send(socket, change.scope ? { type: 'chatRemove', scope: change.scope }
-            : { type: 'chatRemove', videoId: change.videoId, ids: [], authors: [], all: true });
+        for (const { videoId: target } of changes) {
+          send(socket, { type: 'chatRemove', videoId: target, ids: [], authors: [], all: true });
         }
         return;
       }

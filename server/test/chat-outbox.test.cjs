@@ -139,3 +139,13 @@ test('ルームを終える時の通知を送りきれない場合は接続を�
   assert.equal(t.socket.readyState, 2);
   assert.equal(send(t.socket, { type: 'roomClosed', reason: 'ended' }), false);
 });
+
+test('動画を切り替えると、配信者にも、前の動画の削除と追放は送らない', () => {
+  const t = setup({ isBroadcaster: true });
+  // 1回の期間に送る量を使い切り、削除が送信待ちになる状況
+  t.box.push({ videoId: VIDEO, items: items(0, 100) });
+  t.box.push({ videoId: VIDEO, ids: ['gone'], authors: [] });
+  t.box.push({ videoId: OTHER, reset: true });
+  t.clock.advance(1000);
+  assert.equal(t.sent.some((frame) => frame.type === 'chatRemove'), false);
+});

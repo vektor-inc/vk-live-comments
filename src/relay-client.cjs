@@ -21,6 +21,7 @@ const CLOSE_TIMEOUT_MS = 3000;
 
 // コメントを外した場合に、状態の文へ足す
 const REMOVED_NOTE = '受け取ったコメントは、一覧と配信画面から外しました。';
+const PREVIOUS_VIDEO_NOTE = '前の映像のコメントは、一覧と配信画面から外しました。';
 const INCOMPATIBLE = '中継サーバーに接続できませんでした。アプリと中継サーバーのバージョンを確認してください。';
 // 再接続しない切断コードと、表示する理由
 const FATAL_CLOSE = {
@@ -60,7 +61,7 @@ class RelayClient {
    * @param {Function} [options.onReactions] 種類ごとの回数を受け取る。
    * @param {Function} [options.onChat] 追加するコメントを受け取る。
    * @param {Function} [options.onChatRemove] 消す対象を受け取る。{ videoId, ids, authors, all } か、
-   *   { scope: 'room', videoIds }（部屋で受け取った動画の全部。削除と追放を受け取れなくなった場合を含む）。
+   *   { videoIds }（削除と追放を受け取れなくなった動画の全部）。
    *   コメントを外した場合は true を返す。
    * @param {Function} [options.checkOnline] 回線の監視に今の状態を確かめさせ、つながっていれば true を返す。
    *   変化があれば、戻る前に suspend('offline') か resume('offline') が呼ばれる。
@@ -85,6 +86,8 @@ class RelayClient {
     this.switchNote = '';
     // 削除と追放をまだ受け取り終えていない部屋と、その部屋で受け取った動画
     this.roomVideos = new Map();
+    // 部屋へ戻った時に前の映像のコメントを外した場合の、部屋と映像。次の指定の結果で伝える
+    this.switchedVideo = null;
     this.sleeping = false;
     this.offline = false;
     this.sleeps = 0;
@@ -130,13 +133,21 @@ class RelayClient {
     this.roomVideos.get(this.enteredRoomId).add(videoId);
   }
 
+  // 部屋の映像が確定した。前の映像は削除と追放が届かなくなるため、そのコメントを外してもらう。外した場合は true
+  assignVideo(videoId) {
+    const videoIds = [...this.roomVideos.get(this.enteredRoomId) ?? []].filter(id => id !== videoId);
+    this.roomVideos.delete(this.enteredRoomId);
+    this.rememberVideo(videoId);
+    return videoIds.length > 0 && this.onChatRemove({ videoIds }) === true;
+  }
+
   // keep 以外の部屋は、残りの削除と追放を受け取れないため、その部屋の動画のコメントを外してもらう。外した場合は true
   forgetRooms(keep = null) {
     let removed = false;
     for (const [roomId, videoIds] of this.roomVideos) {
       if (roomId === keep) continue;
       this.roomVideos.delete(roomId);
-      if (this.onChatRemove({ scope: 'room', videoIds: [...videoIds] }) === true) removed = true;
+      if (this.onChatRemove({ videoIds: [...videoIds] }) === true) removed = true;
     }
     return removed;
   }
@@ -254,6 +265,7 @@ class RelayClient {
     let shown = this.switchNote ? `${message}${this.switchNote}` : message;
     if (this.forgetRooms()) shown = removedMessage;
     this.switchNote = '';
+    this.switchedVideo = null;
     this.update(phase, shown);
   }
 
@@ -431,8 +443,7 @@ class RelayClient {
       if (comments.length) this.onChat(comments);
     } else if (message.type === 'chatRemove') {
       const change = relayRemovals(message);
-      if (change?.scope) this.onChatRemove({ ...change, videoIds: [...this.roomVideos.get(this.enteredRoomId) ?? []] });
-      else if (change) {
+      if (change) {
         this.rememberVideo(change.videoId);
         this.onChatRemove(change);
       }
@@ -512,16 +523,21 @@ class RelayClient {
     this.inRoom = true;
     this.enteredRoomId = roomId;
     // 別の部屋に入った後は、前の部屋へ戻らない
-    const note = this.forgetRooms(roomId) ? REMOVED_NOTE : this.switchNote;
+    let note = this.forgetRooms(roomId) ? REMOVED_NOTE : this.switchNote;
     this.switchNote = '';
     this.viewerUrl = validViewerUrl(viewerUrl, roomId) ? viewerUrl : '';
     this.videoId = typeof videoId === 'string' && VIDEO_ID.test(videoId) ? videoId : null;
-    this.rememberVideo(this.videoId);
+    // 指定の返事を受け取る前に切れた場合は、戻った時の映像で前の映像のコメントを外す
+    if (this.videoId !== null && this.assignVideo(this.videoId)) {
+      note += PREVIOUS_VIDEO_NOTE;
+      this.switchedVideo = { roomId, videoId: this.videoId };
+    }
     // 公開 URL を使えない応答では、覚えている部屋を置き換えない
     if (this.viewerUrl) this.room = { endpoint: this.endpoint, roomId };
     // 保存してある設定を正として、中継サーバー側の値を合わせる
     if (reactionsEnabled !== this.reactionsEnabled) this.send({ type: 'setReactionsEnabled', enabled: this.reactionsEnabled });
-    this.update('connected', `${this.viewerUrl ? '中継サーバー 接続中' : '公開 URL を受け取れませんでした。中継サーバーの設定を確認してください。'}${note}`);
+    const connected = note ? `中継サーバー 接続中。${note}` : '中継サーバー 接続中';
+    this.update('connected', this.viewerUrl ? connected : `公開 URL を受け取れませんでした。中継サーバーの設定を確認してください。${note}`);
   }
 
   leaveRoom(message) {
@@ -541,12 +557,13 @@ class RelayClient {
    * 中継サーバーが確定した指定を返すまで、videoId は変えない。
    *
    * @param {string} videoId 動画 ID。空文字は指定の解除。
+   * @param {Function} [onRemoved] この指定で前の映像のコメントを外した場合に、結果を返す前に呼ぶ。
    * @return {Promise<boolean>} 反映を確認できたら true。送れない・切れた・部屋が無い場合は false。
    */
-  setVideo(videoId) {
+  setVideo(videoId, onRemoved = () => {}) {
     if (!this.inRoom || this.videoId === null || !VIDEO_ID.test(videoId)) return Promise.resolve(false);
     if (!this.send({ type: 'setVideo', videoId })) return Promise.resolve(false);
-    const result = new Promise(resolve => this.videoRequests.push({ videoId, ...this.videoWait(), resolve }));
+    const result = new Promise(resolve => this.videoRequests.push({ videoId, ...this.videoWait(), onRemoved, resolve }));
     this.expectVideo();
     return result;
   }
@@ -584,7 +601,9 @@ class RelayClient {
     this.clearTimer('video');
     if (this.videoRequests.length > 0) this.expectVideo();
     this.videoId = videoId;
-    this.rememberVideo(videoId);
+    const switched = this.switchedVideo?.roomId === this.enteredRoomId && this.switchedVideo.videoId === videoId;
+    this.switchedVideo = null;
+    if (this.assignVideo(videoId) || switched) request.onRemoved();
     this.onStatus(this.status);
     request.resolve(true);
   }

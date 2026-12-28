@@ -58,12 +58,12 @@ class CommentList {
   /**
    * 削除の通知を反映する。
    *
-   * @param {Object} change { videoId, ids, authors, all } か { scope: 'room', videoIds }。
-   *   all と scope は個別に消せないため、取得元を問わず、その動画のコメントを外す。
+   * @param {Object} change { videoId, ids, authors, all } か { videoIds }。
+   *   all と videoIds は個別に消さず、取得元を問わず、その動画のコメントを外す。
    * @return {boolean} コメントを外した場合は true。
    */
   apply(change) {
-    if (change.scope === 'room') return this.discard(c => change.videoIds.includes(c.videoId));
+    if (change.videoIds) return this.discard(c => change.videoIds.includes(c.videoId));
     if (change.all) return this.discard(c => c.videoId === change.videoId);
     return this.remove(change);
   }

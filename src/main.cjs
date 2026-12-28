@@ -296,7 +296,8 @@ handle('viewer-video', async value => {
     catch { return { ok: false, invalid: true }; }
   }
   // 中継サーバーが反映を返すまで待つ
-  return await relay.setVideo(videoId) ? { ok: true, videoId } : { ok: false };
+  let removed = false;
+  return await relay.setVideo(videoId, () => { removed = true; }) ? { ok: true, videoId, removed } : { ok: false };
 });
 // コピーする値はレンダラーから受け取らず、検証済みの公開 URL だけを使う
 handle('relay-copy-url', () => {

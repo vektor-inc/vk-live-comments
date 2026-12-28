@@ -1,7 +1,6 @@
-// 削除と追放を、動画ごとに重複なくまとめて持つ。同じ内容を何度足しても増えず、受け手は何度受け取っても同じ結果になる
+// 1つの動画の削除と追放を、重複なくまとめて持つ。同じ内容を何度足しても増えず、受け手は何度受け取っても同じ結果になる
 
-// 保持する上限。ID と投稿者は、全部の動画の合計
-const MAX_VIDEOS = 64;
+// 保持する上限
 const MAX_IDS = 2000;
 const MAX_AUTHORS = 200;
 
@@ -11,63 +10,38 @@ const size = (value) => Buffer.byteLength(JSON.stringify(value));
  * @return {Object} add / next / changes / clear / empty。
  */
 function createModeration() {
-  // 動画ごとの { all, ids, authors }。all は、その動画の個別の記録を持ちきれなかった状態
-  const videos = new Map();
-  // 動画の数が上限を超えて、どの動画の記録を失ったか分からない状態
-  let room = false;
-
-  const invalidate = (video) => {
-    video.all = true;
-    video.ids.clear();
-    video.authors.clear();
-  };
-  const total = (key) => [...videos.values()].reduce((sum, video) => sum + video[key].size, 0);
-
-  function entry(videoId) {
-    if (!videos.has(videoId)) {
-      if (videos.size >= MAX_VIDEOS) {
-        videos.clear();
-        room = true;
-      }
-      videos.set(videoId, { all: false, ids: new Set(), authors: new Map() });
-    }
-    return videos.get(videoId);
-  }
+  // 1つの動画の { videoId, all, ids, authors }。all は、個別の記録を持ちきれなかった状態。
+  // 映像を変えると受け手は前の動画のコメントを外すため、複数の動画は持たない
+  let video = null;
 
   return {
-    get empty() { return !room && videos.size === 0; },
+    get empty() { return video === null; },
 
     /**
      * @param {Object} change
-     * @param {string} [change.scope]   'room' は、ルームで受け取った全部を消す指示。
-     * @param {string} [change.videoId] どの動画の内容か。
+     * @param {string} [change.videoId] どの動画の内容か。持っている動画と違う場合は、入れ替える。
      * @param {boolean} [change.all]    その動画の全部を消す指示。
      * @param {string[]} [change.ids]   削除されたコメントの ID。
      * @param {Object[]} [change.authors] 追放された投稿者の { by, before }。
      */
-    add({ scope, videoId, all, ids = [], authors = [] }) {
-      if (scope === 'room') room = true;
+    add({ videoId, all, ids = [], authors = [] }) {
       if (!videoId || (!all && !ids.length && !authors.length)) return;
-      const video = entry(videoId);
-      if (all) invalidate(video);
-      if (video.all) return;
-      for (const id of ids) video.ids.add(id);
-      for (const { by, before } of authors) video.authors.set(by, Math.max(before, video.authors.get(by) ?? 0));
-      // 超えた分は、古い動画から個別の記録をやめる
-      for (const older of videos.values()) {
-        if (total('ids') <= MAX_IDS && total('authors') <= MAX_AUTHORS) break;
-        if (older.ids.size || older.authors.size) invalidate(older);
+      if (video?.videoId !== videoId) video = { videoId, all: false, ids: new Set(), authors: new Map() };
+      if (!all && !video.all) {
+        for (const id of ids) video.ids.add(id);
+        for (const { by, before } of authors) video.authors.set(by, Math.max(before, video.authors.get(by) ?? 0));
+        if (video.ids.size <= MAX_IDS && video.authors.size <= MAX_AUTHORS) return;
       }
+      video.all = true;
+      video.ids.clear();
+      video.authors.clear();
     },
 
     // 持っている内容を、add() に渡せる形で返す
     changes() {
-      return [
-        ...(room ? [{ scope: 'room' }] : []),
-        ...[...videos].map(([videoId, { all, ids, authors }]) => ({
-          videoId, all, ids: [...ids], authors: [...authors].map(([by, before]) => ({ by, before })),
-        })),
-      ];
+      if (!video) return [];
+      const { videoId, all, ids, authors } = video;
+      return [{ videoId, all, ids: [...ids], authors: [...authors].map(([by, before]) => ({ by, before })) }];
     },
 
     /**
@@ -77,12 +51,8 @@ function createModeration() {
      * @return {?Object} chatRemove。残りが無ければ null。
      */
     next(limit) {
-      if (room) {
-        room = false;
-        return { type: 'chatRemove', scope: 'room' };
-      }
-      const [videoId, video] = videos.entries().next().value ?? [];
       if (!video) return null;
+      const { videoId } = video;
       const frame = { type: 'chatRemove', videoId, ids: [], authors: [] };
       let bytes = size(frame);
       // 収まる分を移す。1通には、必ず1件は入れる
@@ -97,15 +67,15 @@ function createModeration() {
         frame.authors.push({ by, before });
         video.authors.delete(by);
       }
-      if (!video.ids.size && !video.authors.size) videos.delete(videoId);
-      return video.all ? { ...frame, all: true } : frame;
+      const { all } = video;
+      if (!video.ids.size && !video.authors.size) video = null;
+      return all ? { ...frame, all: true } : frame;
     },
 
     clear() {
-      videos.clear();
-      room = false;
+      video = null;
     },
   };
 }
 
-module.exports = { MAX_AUTHORS, MAX_IDS, MAX_VIDEOS, createModeration };
+module.exports = { MAX_AUTHORS, MAX_IDS, createModeration };
