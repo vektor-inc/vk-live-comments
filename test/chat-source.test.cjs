@@ -577,10 +577,10 @@ test('覚えておく指定が上限を超える場合は、配信に出さな�
     }
     list.apply({ videoId: VIDEO, all: true });
   }
-  assert.equal(list.kept.size, 2000);
-  assert.equal(list.kept.get(key('off')).blocked, true);
-  assert.equal(list.kept.has(key('r0-0')), false);
-  assert.equal(list.kept.has(key('r4-499')), true);
+  assert.equal(playback.records.size, 2000);
+  assert.equal(playback.records.get(key('off')).blocked, true);
+  assert.equal(playback.records.has(key('r0-0')), false);
+  assert.equal(playback.records.has(key('r4-499')), true);
 });
 
 test('コメントは動画と ID の組で区別し、別の動画の固定表示と待ち行列は変えない', () => {
@@ -611,8 +611,8 @@ test('割り当てた動画は、コメントが1件も届いていなくても�
   switched.socket.deliver({ type: 'video', videoId: OTHER_VIDEO });
   assert.equal(await applied, true);
   switched.client.disconnect();
-  // 前の映像は指定の確定で外し、切断では今の映像を外す
-  assert.deepEqual(switched.removed, [...lost([VIDEO]), ...lost([OTHER_VIDEO])]);
+  // 指定の確定で前の映像と切り替え先の映像を外し、切断では今の映像を外す
+  assert.deepEqual(switched.removed, [...lost([VIDEO, OTHER_VIDEO]), ...lost([OTHER_VIDEO])]);
 });
 
 test('コメントを外した場合だけ、状態の文で伝える', () => {
@@ -723,7 +723,7 @@ for (const [path_, [result, run]] of Object.entries(PATHS)) {
   });
 }
 
-test('一覧の上限で外れる指定も2000件までにし、届き直した分の指定は先に取り出す', () => {
+test('一覧にあるコメントの分を除いて2000件まで指定を覚え、届き直した分は忘れない', () => {
   const { list, playback } = createList();
   playback.setEnabled(false);
   list.add(comment('off'));
@@ -731,21 +731,17 @@ test('一覧の上限で外れる指定も2000件までにし、届き直した�
   // 手動で表示の指定だけのコメントが、1件ずつ押し出される
   for (let i = 0; i < 3000; i += 1) list.add(comment(`m${i}`, { seconds: 1 + i }));
   assert.equal(list.comments.length, 500);
-  assert.equal(list.kept.size, 2000);
-  assert.equal(list.kept.get(key('off')).blocked, true);
-  // 一覧にあるコメントの控えは持たない
-  assert.equal(list.comments.some(c => list.kept.has(c.key)), false);
+  assert.equal(playback.records.size, 2500);
+  assert.equal(playback.records.get(key('off')).blocked, true);
   // 上限より古いコメントが届き直しても一覧に入らない場合は、指定を残す
   list.add(comment('off'));
   assert.equal(list.comments.some(c => c.key === key('off')), false);
-  assert.equal(list.kept.get(key('off')).blocked, true);
-  // 控えが上限の状態で、最も古い控えのコメントが届き直すと、押し出される分を覚えても指定が残る
-  list.kept.clear();
-  list.kept.set(key('back'), { blocked: false, shown: true, manual: false });
-  for (let i = 0; i < 1999; i += 1) list.kept.set(key(`x${i}`), { blocked: false, shown: true, manual: false });
-  list.add(comment('back', { seconds: 100000 }));
-  assert.equal(list.comments.at(-1).displayStatus, 'displayed');
-  assert.equal(list.kept.size, 2000);
+  assert.equal(playback.records.get(key('off')).blocked, true);
+  // 覚えている中で最も古いコメントが届き直すと、別のコメントが押し出されても指定が残る
+  playback.setEnabled(true);
+  list.add(comment('m501', { seconds: 100000 }));
+  assert.equal(list.comments.at(-1).displayStatus, 'manual');
+  assert.equal(playback.records.size, 2500);
 });
 
 // 直接取得の1回の応答を、待ち時間 0 秒の一覧に反映する。shown は表示に出たもの、streamed はストリームに出たもの
@@ -877,4 +873,94 @@ test('指定の返事の前に切れた場合は、戻った時の映像で外�
     assert.equal(await next.result, true);
     assert.equal(next.removed, false);
   }
+});
+
+test('固定表示中に上限で外れて届き直したコメントの指定は、古い表示が残っていても最後の指定になる', () => {
+  const { playback, list } = createList();
+  playback.setEnabled(false);
+  list.add(comment('pinned'));
+  playback.select(key('pinned'));
+  for (let i = 0; i < 500; i += 1) list.add(comment(`a${i}`, { seconds: 1 + i }));
+  assert.equal(list.comments.some(c => c.key === key('pinned')), false);
+  // 届き直した分を「配信に出さない」にして、また上限で外れる
+  list.add(comment('pinned', { seconds: 600 }));
+  playback.setBlocked(key('pinned'), true);
+  assert.equal(playback.selected, null);
+  for (let i = 0; i < 500; i += 1) list.add(comment(`b${i}`, { seconds: 1000 + i }));
+  list.apply({ videoId: VIDEO, all: true });
+  list.add(comment('pinned'));
+  assert.deepEqual([list.comments[0].blocked, list.comments[0].displayStatus], [true, 'blocked']);
+});
+
+test('固定表示中に届き直したコメントは、表示中として扱う', () => {
+  const { playback, list } = createList();
+  playback.setEnabled(false);
+  list.add(comment('pinned'));
+  playback.select(key('pinned'));
+  for (let i = 0; i < 500; i += 1) list.add(comment(`a${i}`, { seconds: 1 + i }));
+  list.add(comment('pinned', { seconds: 600 }));
+  assert.equal(list.comments.at(-1).displayStatus, 'showing');
+});
+
+test('直接取得では、記録の上限を超える数の追放でも、同じ応答の本文に当てる', async () => {
+  const bans = Array.from({ length: 201 }, (_, i) => ({
+    id: `ban-${i}`,
+    snippet: { type: 'userBannedEvent', publishedAt: new Date(AT + 10000).toISOString(), userBannedDetails: { bannedUserDetails: { channelId: `UC-${i}` } } },
+  }));
+  const { list, shown, streamed } = await directResponses([[posted('first', 'UC-0'), posted('keep', 'UC-keep'), ...bans]]);
+  assert.deepEqual(ids(list), ['keep']);
+  assert.deepEqual([[...shown], [...streamed]], [['keep'], ['keep']]);
+});
+
+test('削除と追放の記録は、通知が重なった記録を後まで残す', () => {
+  const { list } = createList();
+  const ban = by => ({ by, before: AT + 10000 });
+  list.remove({ videoId: VIDEO, ids: ['old'], authors: [ban('old')] });
+  list.remove({ videoId: VIDEO, ids: Array.from({ length: 1999 }, (_, i) => `d${i}`), authors: Array.from({ length: 199 }, (_, i) => ban(`b${i}`)) });
+  list.remove({ videoId: VIDEO, ids: ['old'], authors: [ban('old')] });
+  list.remove({ videoId: VIDEO, ids: ['new'], authors: [ban('new')] });
+  list.add(comment('old'));
+  list.add(comment('other', { key: 'old' }));
+  assert.deepEqual(ids(list), []);
+});
+
+test('映像が変わった時は、チャットを受け取る接続だけが、前の映像と切り替え先の映像のコメントを一度に外す', async () => {
+  for (const chat of [true, false]) {
+    for (const [from, to, videoIds] of [[VIDEO, OTHER_VIDEO, [VIDEO, OTHER_VIDEO]], [VIDEO, '', [VIDEO]], ['', OTHER_VIDEO, [OTHER_VIDEO]]]) {
+      const t = createRelay();
+      t.socket.deliver({ type: 'authenticated', chat });
+      t.socket.deliver({ type: 'room', roomId: ROOM, viewerUrl: `https://relay.example.test/r/${ROOM}`, reactionsEnabled: true, videoId: from });
+      const applied = t.client.setVideo(to);
+      t.socket.deliver({ type: 'video', videoId: to });
+      assert.equal(await applied, true);
+      assert.deepEqual(t.removed, chat ? [{ videoIds }] : [], `${chat} ${from} ${to}`);
+    }
+  }
+});
+
+test('前の映像が無い指定では、切り替え先のコメントを外しても、前の映像を外したとは伝えない', async () => {
+  const t = createMacLike();
+  const cleared = changeVideo(t, '');
+  t.socket.deliver({ type: 'video', videoId: '' });
+  await cleared.result;
+  addDirect(t);
+  const change = changeVideo(t, VIDEO);
+  t.socket.deliver({ type: 'video', videoId: VIDEO });
+  await change.result;
+  assert.deepEqual([ids(t.list), change.removed], [[], false]);
+});
+
+test('戻った時に映像が変わっていた場合も、切り替え先の手元のコメントを一緒に外す', async () => {
+  const t = createMacLike();
+  sendOne(t.socket);
+  t.list.add(comment('destination', { videoId: OTHER_VIDEO }));
+  const lost = changeVideo(t, OTHER_VIDEO);
+  closeWith(t.socket, 1006);
+  assert.equal(await lost.result, false);
+
+  t.client.connect({ endpoint: 'wss://relay.example.test/ws/broadcaster', key: 'k'.repeat(32) });
+  const socket = t.sockets.at(-1);
+  socket.deliver({ type: 'authenticated', chat: true });
+  socket.deliver({ type: 'room', roomId: ROOM, viewerUrl: `https://relay.example.test/r/${ROOM}`, reactionsEnabled: true, videoId: OTHER_VIDEO });
+  assert.deepEqual(ids(t.list), []);
 });
