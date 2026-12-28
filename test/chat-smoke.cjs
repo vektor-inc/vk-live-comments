@@ -25,7 +25,16 @@ async function until(condition, label = '条件が満たされません。') {
 
 // 大きさの変化やスクロールの後の処理は描画の時に走るため、描画の更新が1回終わるのを待つ。
 // 「変わらないこと」を確かめる前に使う
-const painted = view => view.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const painted = async view => {
+  // 前の呼び出しの結果で成立しないように、呼び出しごとに記録を作る
+  const frames = await view.evaluateHandle(() => {
+    const state = { done: false };
+    requestAnimationFrame(() => requestAnimationFrame(() => { state.done = true; }));
+    return state;
+  });
+  // waitForFunction は Promise を返す関数の結果を待たないため、同期の関数で記録を読む
+  await view.waitForFunction(state => state.done, frames, { timeout: 15000 });
+};
 
 function freePort() {
   return new Promise(resolve => {
@@ -184,24 +193,22 @@ async function checkLink(view, place, label) {
     assert.equal(await button.textContent(), '新しいコメント 1 件');
 
     // ボタンで最下部へ移り、ボタンは消える
+    // 次のキー操作の前にスクロールが終わったことを待てるように、押す前に記録を始める
+    const scrolled = await scroller.evaluateHandle(el => {
+      const state = { el, ended: false };
+      el.addEventListener('scrollend', () => { state.ended = true; }, { once: true });
+      return state;
+    });
     await button.click();
-    await until(atBottom);
+    await page.waitForFunction(({ el, ended }) => ended && el.scrollHeight - el.scrollTop - el.clientHeight <= 2, scrolled, { timeout: 15000 });
     await until(() => button.isHidden());
 
     // 一覧はキーボードでスクロールできる
     await scroller.focus();
-    await painted(page);
+    assert.equal(await scroller.evaluate(el => document.activeElement === el), true);
     const before = await scroller.evaluate(el => el.scrollTop);
-    // 描画が遅いと直後のキーが無視されることがあるため、動くまで間隔を空けて押し直す
-    let pressedAt = 0;
-    await until(async () => {
-      if (await scroller.evaluate(el => el.scrollTop) < before) return true;
-      if (Date.now() - pressedAt >= 200) {
-        await page.keyboard.press('PageUp');
-        pressedAt = Date.now();
-      }
-      return false;
-    });
+    await page.keyboard.press('PageUp');
+    await until(async () => await scroller.evaluate(el => el.scrollTop) < before);
 
     for (const [name, size] of [['pc', { width: 1280, height: 720 }], ['landscape', { width: 844, height: 390 }], ['phone-320', { width: 320, height: 568 }]]) {
       await page.setViewportSize(size);
