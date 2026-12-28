@@ -257,6 +257,8 @@ function createRoomStore({ clock, logger, onDestroy }) {
       }
       // 捨てた分は、連打制限に数えない
       hit.count -= rest;
+      // 採用した件数が無ければ、予約に残さない
+      if (hit.count === 0) return;
       room.reservations.push(hit);
       if (room.flushTimer === null) {
         room.flushTimer = clock.setTimeout(() => flush(room), FLUSH_INTERVAL_MS);

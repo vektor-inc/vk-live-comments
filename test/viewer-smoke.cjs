@@ -1,4 +1,4 @@
-// 視聴者ページをブラウザ（非表示の Chromium）で操作して確かめる。事前に npm ci --prefix server が必要。
+// 視聴者ページをブラウザ（非表示の Chromium）で操作して確かめる。事前に npm ci --prefix server と、Chromium の準備（npx playwright install chromium）が必要。
 // YouTube の埋め込みは偽物に差し替え、ほかの外部への通信は止める。
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
@@ -250,7 +250,38 @@ async function createBroadcaster(port) {
     assert.ok((await box(page, '#buttons')).bottom <= 440.5, '5種類のボタンも画面に入る');
     assert.equal(await noHorizontalScroll(page), true);
     await shot(page, 'picker-phone-low');
+
+    // 重ねると高さが足りない1列（issue #7）: 開く、絵文字が見える、選ぶ、Esc で開くボタンへ戻る
+    const emojiVisible = () => page.evaluate(() => {
+      const cell = document.activeElement.getBoundingClientRect();
+      const list = document.getElementById('picker-scroll').getBoundingClientRect();
+      return Math.min(cell.bottom, list.bottom, innerHeight) - Math.max(cell.top, list.top, 0);
+    });
+    for (const { width, height, fontSize, offline } of [{ width: 390, height: 480, fontSize: '', offline: true }, { width: 320, height: 568, fontSize: '200%', offline: false }]) {
+      const label = `${width}x${height} ${fontSize}`;
+      await page.keyboard.press('Escape');
+      await page.setViewportSize({ width, height });
+      await page.evaluate(size => { document.documentElement.style.fontSize = size; window.scrollTo(0, 0); }, fontSize);
+      await opener.click();
+      assert.equal(await panel.evaluate(el => getComputedStyle(el).position), 'relative', label);
+      assert.ok(await emojiVisible() >= 44, label);
+      if (offline) {
+        await page.context().setOffline(true);
+        await until(async () => await page.locator('#picker-status').isVisible());
+        assert.ok(await emojiVisible() >= 44, `${label}: 再接続中`);
+        await page.context().setOffline(false);
+        await page.waitForFunction(() => document.getElementById('buttons').dataset.state === 'ready');
+      }
+      const sent = broadcaster.reactions().length;
+      await page.keyboard.press('Enter');
+      await until(() => broadcaster.reactions().length === sent + 1);
+      await page.keyboard.press('Escape');
+      assert.equal(await isOpen(), false, label);
+      assert.equal(await focused(), 'ほかの絵文字を選ぶ', label);
+    }
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
     await page.setViewportSize(PHONE);
+    await opener.click();
 
     // 再接続中は開いたまま、帯の文をパネル内にも出す
     await page.context().setOffline(true);

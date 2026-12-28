@@ -33,6 +33,25 @@
   }
 
   /**
+   * パネルを重ねずに、ボタンの上へ流し込むかを判定する。長さの単位は px。
+   *
+   * @param {Object}  layout
+   * @param {boolean} layout.twoColumns 2列の配置か。
+   * @param {boolean} layout.tall       画面の高さが30em以上か。
+   * @param {number}  layout.room       映像の下端から5種類のボタンの上端までの高さ。
+   * @param {number}  layout.head       パネルの見出しと上下の枠線の高さ。
+   * @param {number}  layout.status     パネル内の状態の文の高さ。出していなければ 0。
+   * @param {number}  layout.rem        1rem の大きさ。
+   * @return {boolean} 流し込む場合は true。
+   */
+  window.pickerInline = ({ twoColumns, tall, room, head, status, rem }) => {
+    if (twoColumns) return false;
+    if (!tall || room < 10 * rem) return true;
+    // 状態の文が出ていても、分類名と絵文字1行が入る一覧の高さを残す
+    return status > 0 && Math.min(20 * rem, room) - head - status < 4.5 * rem;
+  };
+
+  /**
    * @param {Object} options
    * @param {Function} options.onSelect 絵文字のボタンが押されたときに、そのボタンを渡して呼ぶ。
    * @return {{render: Function}} render は、画面の状態（viewerState の戻り値）を反映する。
@@ -42,6 +61,8 @@
     const opener = $('open-picker');
     const scroll = $('picker-scroll');
     const area = panel.parentElement;
+    const root = document.documentElement;
+    const tall = window.matchMedia('(min-height: 30em)');
     build(scroll, window.EMOJI_GROUPS);
     const cells = [...scroll.querySelectorAll('.emoji')];
     // Tab で止まる絵文字。次に開いたときもここから始める
@@ -49,6 +70,8 @@
     current.tabIndex = 0;
     let buttons = 'off';
     let dismissed = false;
+    // 流し込みに切り替えた時の画面の大きさ。開いている間、大きさが同じなら重ねる配置へ戻さない
+    let inlineSize = '';
 
     function setCurrent(cell) {
       current.tabIndex = -1;
@@ -61,10 +84,39 @@
       opener.setAttribute('aria-disabled', String(dismissed || buttons === 'off' && panel.hidden));
     }
 
-    // 重ねる場合に映像を覆わないよう、映像の下端からボタンの上端までの高さを渡す
+    // 今の画面を測って、流し込むかを判定する
+    function needsInline() {
+      const video = $('video').getBoundingClientRect();
+      // ボタンが画面の下端にある状態の残りの高さ。スクロール位置や、今どちらの配置かで値が変わらないように求める
+      const buttonsHeight = area.getBoundingClientRect().bottom - $('buttons').getBoundingClientRect().top;
+      return window.pickerInline({
+        twoColumns: getComputedStyle($('app')).display === 'grid',
+        tall: tall.matches,
+        room: root.clientHeight - buttonsHeight - (video.bottom + window.scrollY),
+        head: panel.querySelector('.picker-head').offsetHeight + panel.offsetHeight - panel.clientHeight,
+        status: $('picker-status').offsetHeight,
+        rem: parseFloat(getComputedStyle(root).fontSize),
+      });
+    }
+
+    // 配置を決める。配置が切り替わった場合は true
     function place() {
+      const size = `${root.clientWidth}x${root.clientHeight}`;
+      const inline = inlineSize === size || needsInline();
+      const changed = inline !== area.hasAttribute('data-inline');
+      inlineSize = inline ? size : '';
+      area.toggleAttribute('data-inline', inline);
+      // 重ねる場合に映像を覆わないよう、映像の下端からボタンの上端までの高さを渡す
       const room = area.getBoundingClientRect().top - $('video').getBoundingClientRect().bottom;
       panel.style.setProperty('--room', `${Math.max(0, room)}px`);
+      return changed;
+    }
+
+    // ボタンの上へ流し込む配置では画面の外に出ることがあるため、パネルとボタンをまとめて画面に入れる
+    function reveal() {
+      area.scrollIntoView({ block: 'nearest' });
+      // 下の1行まで入らない高さでは、パネルの上端に合わせる
+      if (area.hasAttribute('data-inline') && area.offsetHeight > root.clientHeight) panel.scrollIntoView({ block: 'start' });
     }
 
     // 下に続きがある間は、下端をぼかす
@@ -76,13 +128,15 @@
       panel.hidden = false;
       opener.setAttribute('aria-expanded', 'true');
       place();
-      // ボタンの上へ流し込む配置では画面の外に出ることがあるため、パネルとボタンをまとめて画面に入れる
-      area.scrollIntoView({ block: 'nearest' });
+      reveal();
       current.focus();
     }
 
     function close(returnFocus) {
       panel.hidden = true;
+      // 流し込みの指定が残ると、閉じた後もボタンが下端に固定されない
+      area.removeAttribute('data-inline');
+      inlineSize = '';
       opener.setAttribute('aria-expanded', 'false');
       updateOpener();
       if (returnFocus) opener.focus({ preventScroll: true });
@@ -153,7 +207,12 @@
 
     scroll.addEventListener('scroll', showMore);
     new ResizeObserver(showMore).observe(scroll);
-    const follow = () => { if (!panel.hidden) place(); };
+    const follow = () => {
+      if (panel.hidden || !place() || !area.hasAttribute('data-inline')) return;
+      // 開いている間に流し込みへ切り替わった場合も、パネルとフォーカスのある要素を画面に入れる
+      reveal();
+      if (panel.contains(document.activeElement)) document.activeElement.scrollIntoView({ block: 'nearest' });
+    };
     window.addEventListener('resize', follow);
     window.addEventListener('scroll', follow, { passive: true });
 

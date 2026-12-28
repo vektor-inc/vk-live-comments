@@ -3,6 +3,7 @@ const test = require('node:test');
 const { WebSocket } = require('ws');
 const { createFakeClock, flushed, startServer } = require('./helpers.cjs');
 const { createRateLimiter } = require('../src/rate-limiter.cjs');
+const { createRoomStore } = require('../src/room-store.cjs');
 const { EMOJIS } = require('../src/protocol.cjs');
 
 test('0.25秒ごとに種類別の回数へまとめ、0件なら送らない', async (t) => {
@@ -301,4 +302,20 @@ test('大きすぎるメッセージは切断し、サーバーは動き続け�
 
   await (await context.viewer(roomId)).react({ heart: 1 });
   assert.deepEqual((await flushed(context, client)).counts, { heart: 1 });
+});
+
+test('採用した件数が0の記録は、予約に残さない', () => {
+  const store = createRoomStore({ clock: createFakeClock(), logger: { info() {}, error() {} } });
+  // 絵文字の種類が上限まで埋まった、まとめ中のルーム
+  const [known, unknown] = [[...EMOJIS].slice(0, 24), [...EMOJIS][24]];
+  const room = { pending: Object.fromEntries(known.map((name) => [name, 1])), reservations: [], flushTimer: 1 };
+  const dropped = { count: 2 };
+  store.addReactions(room, { [unknown]: 2 }, dropped);
+  assert.equal(dropped.count, 0);
+  assert.deepEqual(room.reservations, []);
+  // 一部だけ採用した記録は残す
+  const partial = { count: 3 };
+  store.addReactions(room, { [unknown]: 2, heart: 1 }, partial);
+  assert.equal(partial.count, 1);
+  assert.deepEqual(room.reservations, [partial]);
 });

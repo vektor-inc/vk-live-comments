@@ -700,21 +700,31 @@ h2 {
   }
 }
 
-/* 低い画面の1列は、重ねずにボタンの上へ流し込む。2列の指定より前に置くこと */
-@media not all and (min-height: 30em) {
-  .reactions {
-    display: flex;
-    flex-direction: column;
-  }
+/* 高さが足りない1列は、重ねずにボタンの上へ流し込む（data-inline は picker.js が付ける）。
+   2列へ切り替わった直後に指定が残っても2列の指定が勝つように、:where() で詳細度を抑え、2列の指定より前に置くこと */
+.reactions[data-inline] {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
 
-  .picker {
-    position: relative;
-    bottom: auto;
-    order: -1;
-    height: max(10rem, min(20rem, 100dvh - 8rem));
-    border-top: 0;
-    border-radius: 0;
-  }
+:where(.reactions[data-inline]) .picker {
+  position: relative;
+  bottom: auto;
+  order: -1;
+  height: max(10rem, min(20rem, 100dvh - 8rem));
+  border-top: 0;
+  border-radius: 0;
+}
+
+/* 文字を大きくして一覧が低くなった場合も、下端のぼかしが絵文字を覆わないようにする */
+:where(.reactions[data-inline]) .picker-scroll[data-more] {
+  mask-image: linear-gradient(to top, transparent, #000 min(2.5rem, 30%));
+}
+
+/* 固定していないボタンには、固定用の余白の打ち消しを使わない */
+:where(.reactions[data-inline]) .reaction {
+  scroll-margin-bottom: 0;
 }
 
 /* 2列では、右のチャット列の下端に重ねる */

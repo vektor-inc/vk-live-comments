@@ -155,10 +155,11 @@ npm test
 npm run test:smoke
 ```
 
-中継サーバーとつないでリアクションの表示を確かめる操作テストは、次のコマンドで実行します。
+中継サーバーとつないでリアクションの表示を確かめる操作テストは、次のコマンドで実行します。一部のテストは非表示の Chromium を使うため、初回はブラウザの導入が必要です。
 
 ```sh
 npm ci --prefix server
+npx playwright install chromium
 node test/reaction-smoke.cjs
 node test/chat-smoke.cjs
 node test/source-smoke.cjs

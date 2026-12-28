@@ -1,5 +1,5 @@
 // 実際の中継サーバー（server/）とつないで、接続から配信画面の表示までを確かめる。
-// 事前に npm ci --prefix server が必要。
+// 事前に npm ci --prefix server と、Chromium の準備（npx playwright install chromium）が必要。
 const { _electron: electron, chromium } = require('playwright');
 const AppWebSocket = require('ws');
 const assert = require('node:assert/strict');
