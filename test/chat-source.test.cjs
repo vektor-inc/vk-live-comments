@@ -972,3 +972,34 @@ test('戻った時に映像が変わっていた場合も、切り替え先の�
     assert.deepEqual(ids(t.list), [], before);
   }
 });
+
+test('個別に消えたコメントの指定は忘れ、有効な指定を押し出さない', () => {
+  const removals = {
+    削除: { ids: ['target'], authors: [] },
+    投稿者の追放: { ids: [], authors: [{ by: 'by-target', before: Date.parse('2026-01-02T00:00:00Z') }] },
+  };
+  const videoId = 'abcdefghijk';
+  const comment = id => ({ id: `youtube:${id}`, videoId, authorKey: `by-${id}`, timestamp: '2026-01-01T00:00:00.000Z', text: id });
+  for (const [label, { ids, authors }] of Object.entries(removals)) {
+    // outside は、件数の上限などで一覧から外れた後に消す場合
+    for (const outside of [false, true]) {
+      const playback = new CommentPlayback({ onChange() {}, schedule: () => 1, cancel() {}, delaySeconds: 0 });
+      const list = new CommentList({ playback });
+      const block = id => {
+        list.add(comment(id));
+        playback.setBlocked(`${videoId}\nyoutube:${id}`, true);
+      };
+      // 一覧の外に、消すコメントの指定と合わせて上限を超えない数のオフの指定を覚える
+      for (let i = 0; i < (outside ? 1999 : 2000); i += 1) {
+        block(`off${i}`);
+        list.apply({ videoIds: [videoId] });
+      }
+      block('target');
+      if (outside) list.apply({ videoIds: [videoId] });
+      list.apply({ videoId, ids, authors });
+      assert.equal(playback.records.has(`${videoId}\nyoutube:target`), false, `${label} ${outside}`);
+      list.add(comment('off0'));
+      assert.equal(list.comments[0].blocked, true, `${label} ${outside}`);
+    }
+  }
+});

@@ -32,7 +32,12 @@ class CommentList {
   }
 
   isRemoved({ id, videoId, authorKey, timestamp }) {
-    return this.removed.has(inVideo(videoId, id)) || Date.parse(timestamp) <= this.banned.get(inVideo(videoId, authorKey));
+    return this.removed.has(inVideo(videoId, id)) || this.isBanned({ videoId, authorKey, timestamp });
+  }
+
+  // 追放の時刻以前の投稿か
+  isBanned({ videoId, authorKey, timestamp }) {
+    return Date.parse(timestamp) <= this.banned.get(inVideo(videoId, authorKey));
   }
 
   add(comment) {
@@ -88,6 +93,8 @@ class CommentList {
     const gone = this.matching(c => this.isRemoved(c));
     // 追放で消すコメントも、消した記録に入れる
     for (const comment of gone) record(comment.key);
+    // 記録の上限の掃除より先に、消した分の指定を忘れる。指定のキーは、削除の記録と同じ動画とコメント ID の組
+    this.playback.forget((key, value) => this.removed.has(key) || this.isBanned(value));
     while (this.removed.size > MAX_REMOVED) this.removed.delete(this.removed.values().next().value);
     while (this.banned.size > MAX_BANNED) this.banned.delete(this.banned.keys().next().value);
     return this.drop(gone);

@@ -35,6 +35,8 @@ class CommentPlayback {
     const record = this.records.get(comment.key) ?? { blocked: false, shown: false, manual: false };
     // 自動表示を止めている間に届いたコメントは、再開しても自動では出さない
     if (!this.enabled && !record.shown) record.manual = true;
+    // 削除と追放に当たる記録を、一覧から外れた後も選べるようにする
+    Object.assign(record, { videoId: comment.videoId, authorKey: comment.authorKey, timestamp: comment.timestamp });
     this.records.set(comment.key, record);
     const view = get => ({ get, enumerable: true, configurable: true });
     Object.defineProperties(comment, {
@@ -80,6 +82,11 @@ class CommentPlayback {
       blockedKey ??= key;
     }
     return blockedKey;
+  }
+
+  // 個別に削除・追放されたコメントの指定は忘れる。isDeleted は、キーと記録を受け取る
+  forget(isDeleted) {
+    for (const [key, record] of this.records) if (isDeleted(key, record)) this.records.delete(key);
   }
 
   // 削除されたコメントは、表示中でもすぐに消す
