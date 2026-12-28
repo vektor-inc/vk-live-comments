@@ -172,6 +172,19 @@ const SPEED = 20;
     };
     await viewerSection('before');
 
+    // 切断で消えることを確かめるため、先に1件を表示する。手動で選んだコメントは時間では消えない
+    await page.locator('.comment-item', { hasText: 'ふたつ目' }).click();
+    await overlay.waitForFunction(() => document.getElementById('message').textContent === 'ふたつ目', null, { timeout: 15000 });
+    await overlay.locator('#card').waitFor();
+    // この後にフェードを始めたかを記録する
+    await overlay.locator('#card').evaluate(card => {
+      window.faded = false;
+      card.animate = (...args) => {
+        window.faded = true;
+        return Element.prototype.animate.apply(card, args);
+      };
+    });
+
     // 中継を切断すると直接の接続を使えるが、自動では始めない
     await page.locator('#relay-disconnect').click();
     await text('#connection-status', '未接続');
@@ -179,7 +192,8 @@ const SPEED = 20;
     await count(0);
     assert.equal(await page.locator('#relay-disconnect-help').isHidden(), true);
     // 配信画面は、フェードを待たずに消す
-    assert.equal(await overlay.locator('#card').isHidden(), true);
+    await overlay.locator('#card').waitFor({ state: 'hidden' });
+    assert.equal(await overlay.evaluate(() => window.faded), false);
     await viewerSection('after');
     assert.equal(await page.locator('#source-lock').isHidden(), true);
     assert.equal(await page.locator('#connect').isDisabled(), false);
@@ -198,6 +212,8 @@ const SPEED = 20;
         // 欄に残っている配信は、新しい部屋へ自動で反映される
         await text('#connection-status', '取得停止');
         await text('#connection-message', 'YouTube API の利用枠を使い切りました。利用枠は日本時間の 17 時（夏時間は 16 時）に戻ります。それまでは YouTube でコメントを確認してください。取得は 15 分ごとに自動で試し直します。');
+        // 案内の文は非表示の間も入っているため、表示も確かめる
+        assert.equal(await page.locator('#source-lock .help').isVisible(), true);
         assert.equal(await page.locator('#source-lock .help').textContent(), '中継サーバーに接続している間は、YouTube への直接の接続は使えません。直接取得するには、「視聴者ページ」の「切断」を押してください。切断している間は、視聴者のリアクションを受け付けません。');
         assert.equal(await page.locator('#relay-no-chat').isHidden(), true);
       } else {
