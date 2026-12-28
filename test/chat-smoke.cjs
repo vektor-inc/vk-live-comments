@@ -23,6 +23,10 @@ async function until(condition, label = '条件が満たされません。') {
   throw new Error(label);
 }
 
+// 大きさの変化やスクロールの後の処理は描画の時に走るため、描画の更新が1回終わるのを待つ。
+// 「変わらないこと」を確かめる前に使う
+const painted = view => view.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
 function freePort() {
   return new Promise(resolve => {
     const server = net.createServer().listen(0, '127.0.0.1', () => {
@@ -236,7 +240,7 @@ async function checkLink(view, place, label) {
         const list = view.locator('#chat-scroll');
         await until(async () => await view.locator('.chat-item').count() === 50, label);
         await until(async () => await list.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight <= 2), `${label} 最下部`);
-        await wait(100);
+        await painted(view);
         assert.equal(await view.locator('#chat-new').isHidden(), true, label);
         assert.notEqual(await view.locator('#band-text').textContent(), '', label);
         const bottom = await view.locator('#buttons').evaluate(el => el.getBoundingClientRect().bottom);
@@ -327,6 +331,7 @@ async function checkLink(view, place, label) {
         }
       };
       const head = async label => {
+        await painted(view);
         assert.equal(await list.evaluate(el => el.scrollTop), 0, `${name} ${label}`);
         assert.ok(await view.locator('#chat-empty').evaluate(el => el.getBoundingClientRect().top >= document.getElementById('chat-scroll').getBoundingClientRect().top), `${name} ${label}`);
       };

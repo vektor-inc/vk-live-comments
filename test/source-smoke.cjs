@@ -173,6 +173,8 @@ const SPEED = 20;
     await viewerSection('before');
 
     // 切断で消えることを確かめるため、先に1件を表示する。手動で選んだコメントは時間では消えない
+    // 「動きを減らす」設定ではフェードしないため、テストを動かす環境の設定によらず、フェードする状態にそろえる
+    await overlay.emulateMedia({ reducedMotion: 'no-preference' });
     await page.locator('.comment-item', { hasText: 'ふたつ目' }).click();
     await overlay.waitForFunction(() => document.getElementById('message').textContent === 'ふたつ目', null, { timeout: 15000 });
     await overlay.locator('#card').waitFor();
@@ -212,6 +214,7 @@ const SPEED = 20;
         // 欄に残っている配信は、新しい部屋へ自動で反映される
         await text('#connection-status', '取得停止');
         await text('#connection-message', 'YouTube API の利用枠を使い切りました。利用枠は日本時間の 17 時（夏時間は 16 時）に戻ります。それまでは YouTube でコメントを確認してください。取得は 15 分ごとに自動で試し直します。');
+        await page.locator('#connection-message').waitFor({ state: 'visible', timeout: 15000 });
         // 案内の文は非表示の間も入っているため、表示も確かめる
         assert.equal(await page.locator('#source-lock .help').isVisible(), true);
         assert.equal(await page.locator('#source-lock .help').textContent(), '中継サーバーに接続している間は、YouTube への直接の接続は使えません。直接取得するには、「視聴者ページ」の「切断」を押してください。切断している間は、視聴者のリアクションを受け付けません。');

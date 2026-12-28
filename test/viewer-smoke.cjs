@@ -107,7 +107,21 @@ async function createBroadcaster(port) {
     const broadcaster = await createBroadcaster(port);
     const room = await broadcaster.room({ type: 'createRoom' });
     const url = `${origin}/r/${room.roomId}`;
-    const page = await open(url, { colorScheme: 'light', reducedMotion: 'no-preference' });
+    const page = await open(url, { colorScheme: 'light', reducedMotion: 'no-preference' }, async target => {
+      // チャット欄の大きさが変わった後の処理が終わったことを待てるように、終わった時の大きさを残す
+      await target.addInitScript(() => {
+        window.ResizeObserver = class extends window.ResizeObserver {
+          constructor(callback) {
+            super((entries, observer) => {
+              callback(entries, observer);
+              for (const { target: el } of entries) {
+                if (el.id === 'chat-scroll') window.chatResized = { width: innerWidth, height: innerHeight, clientWidth: el.clientWidth, clientHeight: el.clientHeight };
+              }
+            });
+          }
+        };
+      });
+    });
 
     // API キーの無いサーバーは、接続できると「接続中」になる。映像は未指定
     await pill(page, '接続中');
@@ -178,14 +192,24 @@ async function createBroadcaster(port) {
     await shot(page, 'phone-youtube-link');
 
     // 低い画面でも、最初の画面にリアクションボタンが収まる
-    for (const size of [{ width: 320, height: 568 }, { width: 375, height: 550 }]) {
+    // 375x550 は文が欄からあふれるかが字の形で変わるため、あふれていることは 320x568 で確かめる
+    for (const { overflows, ...size } of [{ width: 320, height: 568, overflows: true }, { width: 375, height: 550 }]) {
+      await page.evaluate(() => { window.chatResized = null; });
       await page.setViewportSize(size);
       await page.evaluate(() => window.scrollTo(0, 0));
-      // 指定した大きさと位置になってから確かめる
-      await page.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height && scrollY === 0, size);
+      // 指定した大きさと位置になり、その大きさでのチャット欄の処理が終わってから確かめる
+      await page.waitForFunction(({ width, height }) => {
+        const chat = document.getElementById('chat-scroll');
+        const done = window.chatResized;
+        return innerWidth === width && innerHeight === height && scrollY === 0 && done?.width === width && done.height === height
+          && done.clientWidth === chat.clientWidth && done.clientHeight === chat.clientHeight;
+      }, size, { timeout: 15000 });
       assert.ok((await box(page, '#buttons')).bottom <= size.height, `${size.width}x${size.height}: ${(await box(page, '#buttons')).bottom}`);
-      // 空の状態の文は、先頭が隠れない
-      await until(async () => (await box(page, '#chat-empty')).top >= (await box(page, '#chat-scroll')).top, `${size.width}x${size.height} の文`);
+      // 空の状態の文は、欄からあふれていても先頭が隠れない
+      const chat = await page.locator('#chat-scroll').evaluate(el => ({ top: el.scrollTop, over: el.scrollHeight > el.clientHeight }));
+      if (overflows) assert.equal(chat.over, true, `${size.width}x${size.height} の文があふれていません。`);
+      assert.equal(chat.top, 0, `${size.width}x${size.height} のスクロール位置`);
+      assert.ok((await box(page, '#chat-empty')).top >= (await box(page, '#chat-scroll')).top, `${size.width}x${size.height} の文`);
       await shot(page, `phone-first-view-${size.width}x${size.height}`);
     }
     await page.setViewportSize(PHONE);
