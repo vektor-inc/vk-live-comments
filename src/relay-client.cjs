@@ -133,12 +133,16 @@ class RelayClient {
     this.roomVideos.get(this.enteredRoomId).add(videoId);
   }
 
-  // 部屋の映像が確定した。前の映像は削除と追放が届かなくなるため、そのコメントを外してもらう。外した場合は true
-  assignVideo(videoId) {
-    const videoIds = [...this.roomVideos.get(this.enteredRoomId) ?? []].filter(id => id !== videoId);
+  // 部屋の映像が確定した。チャットを受け取る接続で映像が変わった場合は、前の映像と切り替え先の映像のコメントを
+  // まとめて外してもらう。前の映像は削除と追放が届かなくなり、切り替え先は届き直す直近の一覧から戻る。
+  // 前の映像があり、コメントを外した場合は true
+  assignVideo(videoId, changed = false) {
+    const previous = [...this.roomVideos.get(this.enteredRoomId) ?? []].filter(id => id !== videoId);
     this.roomVideos.delete(this.enteredRoomId);
     this.rememberVideo(videoId);
-    return videoIds.length > 0 && this.onChatRemove({ videoIds }) === true;
+    if (!this.chatSubscribed || !(changed || previous.length)) return false;
+    const videoIds = videoId ? [...previous, videoId] : previous;
+    return videoIds.length > 0 && this.onChatRemove({ videoIds }) === true && previous.length > 0;
   }
 
   // keep 以外の部屋は、残りの削除と追放を受け取れないため、その部屋の動画のコメントを外してもらう。外した場合は true
@@ -600,10 +604,11 @@ class RelayClient {
     this.videoRequests.shift();
     this.clearTimer('video');
     if (this.videoRequests.length > 0) this.expectVideo();
+    const changed = videoId !== this.videoId;
     this.videoId = videoId;
     const switched = this.switchedVideo?.roomId === this.enteredRoomId && this.switchedVideo.videoId === videoId;
     this.switchedVideo = null;
-    if (this.assignVideo(videoId) || switched) request.onRemoved();
+    if (this.assignVideo(videoId, changed) || switched) request.onRemoved();
     this.onStatus(this.status);
     request.resolve(true);
   }
