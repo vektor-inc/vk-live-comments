@@ -220,15 +220,15 @@ h2 {
   text-decoration: underline;
 }
 
-/* 見た目の高さを増やさず、押せる範囲だけを上下に広げる */
+/* 見た目の高さを増やさず、押せる範囲だけを上下に広げる。
+   上へは、直前の文との間隔の 8px までにして、残りは下へ広げる */
 .youtube-link::after {
   content: '';
   position: absolute;
-  top: 50%;
+  top: clamp(-8px, calc((100% - 44px) / 2), 0px);
   right: 0;
   left: 0;
   height: max(100%, 44px);
-  transform: translateY(-50%);
 }
 
 /* 帯の中は、帯の文字色に合わせる */
@@ -279,6 +279,17 @@ h2 {
   gap: 8px;
   margin: auto;
   padding: 8px 16px 12px;
+}
+
+/* リンクがある場合の余白。下は、下へ広げた押せる範囲（44px - 8px - 1行の高さ 1.4rem）を収める。
+   4px + .5rem は、文字を大きくしても、余白を文とリンクの間より狭くしないための値 */
+.band.filled:where(:has(> .youtube-link:not([hidden]))) {
+  padding-top: max(12px, calc(4px + .5rem));
+}
+
+.band.filled:where(:has(> .youtube-link:not([hidden]))),
+.chat-state.filled:where(:has(> .youtube-link:not([hidden]))) {
+  padding-bottom: max(12px, calc(36px - 1.4rem), calc(4px + .5rem));
 }
 
 /* コメントが少ない間は、下に寄せる */

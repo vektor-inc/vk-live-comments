@@ -39,6 +39,35 @@ const comment = (id, text, { name = `視聴者 ${id}`, channel = `UC-${id}`, ava
 });
 const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', messageDeletedDetails: { deletedMessageId: id } } });
 
+// YouTube へのリンクの、見た目の高さと押せる範囲
+async function checkLink(view, place, label) {
+  const result = await view.locator(`#${place}-link`).evaluate(el => {
+    el.scrollIntoView({ block: 'center' });
+    const box = el.getBoundingClientRect();
+    const area = getComputedStyle(el, '::after');
+    const x = box.x + box.width / 2;
+    const top = box.top + parseFloat(area.top);
+    const bottom = top + parseFloat(area.height);
+    const text = el.parentElement.querySelector('p').getBoundingClientRect();
+    // 当たりの判定は画素へ丸められるため、端から 1.5px 内側で確かめる
+    const hit = y => document.elementFromPoint(x, y)?.id;
+    return {
+      height: box.height,
+      line: parseFloat(getComputedStyle(el).lineHeight),
+      area: bottom - top,
+      edges: [hit(top + 1.5), hit(bottom - 1.5)],
+      above: hit(text.bottom - 1.5) === el.id,
+      inside: bottom <= el.parentElement.getBoundingClientRect().bottom + .1,
+    };
+  });
+  // 1行のリンクの高さは、行の高さのまま
+  assert.ok(Math.abs(result.height - result.line) < .1, `${label}: ${result.height} / ${result.line}`);
+  assert.ok(result.area >= 43.9, `${label}: ${result.area}`);
+  assert.deepEqual(result.edges, [`${place}-link`, `${place}-link`], label);
+  assert.equal(result.above, false, `${label} 直前の文`);
+  assert.equal(result.inside, true, `${label} 下の端`);
+}
+
 (async () => {
   const output = process.env.VK_LIVE_COMMENTS_SCREENSHOTS || path.join(__dirname, '..', 'artifacts');
   await fs.mkdir(output, { recursive: true });
@@ -214,13 +243,7 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
         await view.screenshot({ path: path.join(output, `chat-band-${status}-${size.width}x${size.height}.png`) });
         // 帯のリンクは、字の外側も押せる
         if (status !== 'error') {
-          assert.deepEqual(await view.locator('#band-link').evaluate(el => {
-            el.scrollIntoView({ block: 'center' });
-            const box = el.getBoundingClientRect();
-            const x = box.x + box.width / 2;
-            const y = box.y + box.height / 2;
-            return [-21, 21].map(offset => document.elementFromPoint(x, y + offset)?.id);
-          }), ['band-link', 'band-link'], label);
+          await checkLink(view, 'band', label);
           await view.evaluate(() => window.scrollTo(0, 0));
         }
 
@@ -294,8 +317,14 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
       await view.evaluate(value => { document.documentElement.style.fontSize = value; }, scale);
       const deliver = message => socket.send(JSON.stringify(message));
       const list = view.locator('#chat-scroll');
+      // 通知は順に処理されるため、後に送った通知が反映されれば、先の通知も処理されている
+      const processed = async () => {
+        for (const [enabled, state] of [[false, 'off'], [true, 'ready']]) {
+          deliver({ type: 'reactionsEnabled', enabled });
+          await until(async () => await view.locator('#buttons').getAttribute('data-state') === state, `${name} ${state}`);
+        }
+      };
       const head = async label => {
-        await wait(150);
         assert.equal(await list.evaluate(el => el.scrollTop), 0, `${name} ${label}`);
         assert.ok(await view.locator('#chat-empty').evaluate(el => el.getBoundingClientRect().top >= document.getElementById('chat-scroll').getBoundingClientRect().top), `${name} ${label}`);
       };
@@ -304,7 +333,8 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
       deliver({ type: 'video', videoId: VIDEO });
       deliver({ type: 'chatStatus', status: 'quota' });
       chat([]);
-      await until(async () => (await view.locator('#chat-empty').textContent()).startsWith('本日の'), name);
+      await processed();
+      assert.ok((await view.locator('#chat-empty').textContent()).startsWith('本日の'), name);
       // 欄からあふれていなければ、確かめたことにならない
       assert.ok(await list.evaluate(el => el.scrollHeight > el.clientHeight), name);
       await head('新しく開いた');
@@ -320,6 +350,7 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
       await until(async () => await view.locator('.chat-item').count() === 30, name);
       await bottom();
       chat([]);
+      await until(async () => await view.locator('.chat-item').count() === 0, name);
       await head('空の一覧への入れ替え');
       deliver({ type: 'chat', videoId: VIDEO, items: [post(100)] });
       await until(async () => await view.locator('.chat-item').count() === 1, name);
@@ -329,6 +360,36 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
       await head('最後の1件の削除');
       await view.screenshot({ path: path.join(output, `chat-empty-${name}.png`) });
       await none.close();
+    }
+
+    // 文字の大きさを変えても、リンクの見た目の高さは1行のままで、押せる範囲は隣の文にかからず、箱の中に収まる
+    for (const scale of ['12px', '16px', '32px']) {
+      const sized = await browser.newContext({ viewport: { width: 500, height: 900 } });
+      await sized.route(target => new URL(target).origin !== origin, route => route.abort());
+      const view = await sized.newPage();
+      view.on('pageerror', error => errors.push(error.message));
+      let socket;
+      await view.routeWebSocket(/\/ws\/rooms\//, mocked => { socket = mocked; });
+      await view.goto(`${origin}/r/${roomId}`);
+      await until(() => socket, scale);
+      await view.evaluate(value => { document.documentElement.style.fontSize = value; }, scale);
+      const deliver = message => socket.send(JSON.stringify(message));
+      deliver({ type: 'reactionsEnabled', enabled: true });
+      deliver({ type: 'video', videoId: VIDEO });
+      deliver({ type: 'chatStatus', status: 'quota' });
+      await view.locator('#empty-link').waitFor();
+      await checkLink(view, 'empty', `空の状態 ${scale}`);
+      assert.deepEqual(await view.locator('#chat-state').evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.rowGap, style.paddingTop, style.paddingLeft, parseFloat(style.paddingBottom).toFixed(1)];
+      }), ['8px', '8px', '16px', { '12px': '19.2', '16px': '13.6', '32px': '20.0' }[scale]], scale);
+      await view.screenshot({ path: path.join(output, `chat-link-empty-${scale}.png`) });
+      deliver({ type: 'chat', videoId: VIDEO, items: history.slice(0, 1) });
+      await view.locator('#band-link').waitFor();
+      await checkLink(view, 'band', `帯 ${scale}`);
+      assert.equal(await view.locator('#band').evaluate(el => getComputedStyle(el).paddingTop), scale === '32px' ? '20px' : '12px', scale);
+      await view.screenshot({ path: path.join(output, `chat-link-band-${scale}.png`) });
+      await sized.close();
     }
 
     // 同じ動画の一覧の入れ替えでは追放の記録を残し、別の動画では適用しない
@@ -353,8 +414,9 @@ const deleted = id => ({ id: `d-${id}`, snippet: { type: 'messageDeletedEvent', 
       await expectShown(['banned', `other-${VIDEO}`]);
       deliver({ type: 'chatRemove', videoId: VIDEO, ids: [], authors: [{ by: 'k', before: 1 }] });
       await expectShown([`other-${VIDEO}`]);
-      replace(VIDEO);
-      await expectShown([`other-${VIDEO}`]);
+      // 入れ替えの前と違うコメントにして、処理されたことが分かるようにする
+      deliver({ type: 'chat', videoId: VIDEO, reset: true, items: [post('banned', 'k'), post('second', 'j')] });
+      await expectShown(['second']);
       replace('abcdefghijk');
       await expectShown(['banned', 'other-abcdefghijk']);
       await kept.close();

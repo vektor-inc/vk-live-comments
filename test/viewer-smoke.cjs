@@ -160,13 +160,20 @@ async function createBroadcaster(port) {
     assert.equal(await link.getAttribute('target'), '_blank');
     assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
     // 字の外側も押せる
-    assert.deepEqual(await link.evaluate(el => {
+    const area = await link.evaluate(el => {
       el.scrollIntoView({ block: 'center' });
       const box = el.getBoundingClientRect();
       const x = box.x + box.width / 2;
-      const y = box.y + box.height / 2;
-      return [-21, 21].map(offset => document.elementFromPoint(x, y + offset)?.id);
-    }), ['empty-link', 'empty-link']);
+      const hit = y => document.elementFromPoint(x, y)?.id;
+      return { height: box.height, line: parseFloat(getComputedStyle(el).lineHeight), edges: [hit(box.top - 6.5), hit(box.top + 34.5)] };
+    });
+    // 1行のリンクの高さは行の高さのままで、見た目の余白は増やさない
+    assert.ok(Math.abs(area.height - area.line) < .1, `${area.height} / ${area.line}`);
+    assert.deepEqual(area.edges, ['empty-link', 'empty-link']);
+    assert.deepEqual(await page.locator('#chat-state').evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.rowGap, style.paddingTop, style.paddingLeft, parseFloat(style.paddingBottom).toFixed(1)];
+    }), ['8px', '8px', '16px', '13.6']);
     assert.equal(await page.locator('#band-link').isHidden(), true);
     await shot(page, 'phone-youtube-link');
 
