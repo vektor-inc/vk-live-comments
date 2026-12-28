@@ -21,15 +21,73 @@ async function until(condition) {
   throw new Error('条件が満たされません。');
 }
 
-// 一度でも描画された種類を記録する
+// リアクションの出現と消去を、画面の中で記録する。表示は画面の時計で消えるため、Node 側で待ってから
+// 数えると、負荷で往復が延びた時に結果が変わる。記録は、消えた後でも読める
 const recordReactions = overlay => overlay.evaluate(() => {
   globalThis.observer?.disconnect();
   globalThis.shown = [];
+  const log = globalThis.reactionLog = { added: [], removals: [], peak: 0, deliveries: 0, offAt: null };
+  const lane = document.getElementById('reactions');
+  const entries = new Map();
+  // アプリより後に登録するので、呼ばれた時点でアプリの処理は終わっている
+  if (!globalThis.subscribed) {
+    globalThis.subscribed = true;
+    window.liveComments.onReactions(() => { globalThis.reactionLog.deliveries++; });
+    window.liveComments.onOverlay(({ reactions }) => { if (!reactions.enabled) globalThis.reactionLog.offAt ??= performance.now(); });
+  }
   globalThis.observer = new MutationObserver(records => {
-    for (const record of records) for (const node of record.addedNodes) globalThis.shown.push(node.dataset.type);
+    const at = performance.now();
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        const entry = {
+          type: node.dataset.type, tag: node.tagName, text: node.textContent, childCount: node.childElementCount,
+          width: node.offsetWidth, height: node.offsetHeight, fontSize: parseFloat(getComputedStyle(node).fontSize),
+          animations: node.getAnimations().length, loaded: node.naturalWidth > 0, addedAt: at, removedAt: null,
+        };
+        node.addEventListener('load', () => { entry.loaded = node.naturalWidth > 0; }, { once: true });
+        entries.set(node, entry);
+        log.added.push(entry);
+        globalThis.shown.push(entry.type);
+      }
+      // まとめて消した場合は1件に複数が入り、表示時間で消えた場合は1つずつになる
+      if (record.removedNodes.length) log.removals.push(record.removedNodes.length);
+      for (const node of record.removedNodes) if (entries.has(node)) entries.get(node).removedAt = at;
+    }
+    log.peak = Math.max(log.peak, lane.childElementCount);
   });
-  globalThis.observer.observe(document.getElementById('reactions'), { childList: true });
+  globalThis.observer.observe(lane, { childList: true });
 });
+
+const readLog = overlay => overlay.evaluate(() => globalThis.reactionLog);
+
+// 記録を始めてから count 個以上が現れるまで待つ
+async function appeared(overlay, count) {
+  await overlay.waitForFunction(count => globalThis.reactionLog.added.length >= count, count, { timeout: 8000 });
+  return readLog(overlay);
+}
+
+// count 個以上が現れて、すべて消えるまで待つ。消えない場合はここで失敗する
+async function disappeared(overlay, count) {
+  await overlay.waitForFunction(count => {
+    const { added } = globalThis.reactionLog;
+    return added.length >= count && added.every(entry => entry.removedAt !== null);
+  }, count, { timeout: 8000 });
+  return readLog(overlay);
+}
+
+// 静止表示は約1.2秒で消える。下限は、記録がタイマーの登録より少し後になる分だけ引く。
+// 上限は、動かす場合の表示時間の最小値（2.4秒）より短くして、負荷でタイマーが遅れる分を残す
+function assertStillDuration(durations) {
+  for (const ms of durations) assert.ok(ms >= 1150 && ms <= 2000, `静止表示の時間: ${durations.map(Math.round).join(', ')}`);
+}
+
+// 表示をオフにした時は、表示中の count 個を、その場でまとめて消す
+function assertCleared(log, count) {
+  assert.equal(log.added.length, count);
+  assert.deepEqual(log.removals, [count]);
+  assert.notEqual(log.offAt, null);
+  assert.ok(log.added[0].removedAt - log.offAt < 500, `オフから消えるまで: ${log.added[0].removedAt - log.offAt}`);
+}
 
 // アプリと中継サーバーの間に挟み、通信を切れるようにする
 function createProxy(port) {
@@ -113,16 +171,17 @@ async function openViewerPage(browser, port, roomId) {
     let { page, overlay } = await launch();
     await overlay.emulateMedia({ reducedMotion: 'no-preference' });
     await overlay.setViewportSize({ width: 1280, height: 720 });
-    const items = overlay.locator('.reaction');
     const gone = () => overlay.waitForFunction(() => !document.querySelector('.reaction'), null, { timeout: 8000 });
     const status = text => page.waitForFunction(text => document.getElementById('relay-status').textContent === text, text, { timeout: 15000 });
 
     // 中継サーバーに接続していなくても、表示を試せる
     assert.equal(await page.locator('#relay-status').textContent(), '未接続');
+    await recordReactions(overlay);
     await page.locator('#test-reactions').click();
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
-    await overlay.waitForFunction(() => [...document.querySelectorAll('.reaction')].every(image => image.naturalWidth > 0));
-    assert.deepEqual(await overlay.evaluate(() => [...new Set([...document.querySelectorAll('.reaction')].map(el => el.dataset.type))].sort()), ['clap', 'cracker', 'heart', 'hundred', 'surprised']);
+    await overlay.waitForFunction(() => globalThis.reactionLog.added.length >= 10 && globalThis.reactionLog.added.every(entry => entry.loaded), null, { timeout: 8000 });
+    const tested = (await readLog(overlay)).added;
+    assert.equal(tested.length, 10);
+    assert.deepEqual([...new Set(tested.map(entry => entry.type))].sort(), ['clap', 'cracker', 'heart', 'hundred', 'surprised']);
     await gone();
 
     // 映像の欄が空で未編集なら、配信URL の欄の有効な値を写す（送信はしない）
@@ -208,8 +267,9 @@ async function openViewerPage(browser, port, roomId) {
     await page.locator('#viewer-video').press('Enter');
     await videoText('視聴者ページに反映しました。');
     await until(() => videos().at(-1) === 'abcdefghijk');
+    await recordReactions(overlay);
     viewer.react({ heart: 2, clap: 1 });
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 3);
+    assert.equal((await appeared(overlay, 3)).added.length, 3);
     await gone();
 
     // 実際の視聴者ページのパネルから送った絵文字が、配信画面に文字として出る
@@ -220,10 +280,10 @@ async function openViewerPage(browser, port, roomId) {
     await viewerPage.getByRole('button', { name: 'ほかの絵文字を選ぶ' }).click();
     await viewerPage.getByRole('button', { name: '炎を送る' }).click();
     await viewerPage.getByRole('button', { name: 'コーヒーを送る' }).click();
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 2);
-    assert.deepEqual(await items.evaluateAll(list => list.map(el => [el.tagName, el.dataset.type, el.textContent])), [['SPAN', '🔥', '🔥'], ['SPAN', '☕', '☕']]);
+    const emojis = (await appeared(overlay, 2)).added;
+    assert.deepEqual(emojis.map(entry => [entry.tag, entry.type, entry.text]), [['SPAN', '🔥', '🔥'], ['SPAN', '☕', '☕']]);
     // 画像と同じ大きさの箱で、字の大きさも箱に合わせる
-    for (const [width, height, fontSize] of await items.evaluateAll(list => list.map(el => [el.offsetWidth, el.offsetHeight, parseFloat(getComputedStyle(el).fontSize)]))) {
+    for (const { width, height, fontSize } of emojis) {
       assert.ok(Math.abs(width - height) <= 1 && Math.abs(width - fontSize) <= 1, `${width}x${height} ${fontSize}`);
     }
     await overlay.evaluate(() => {
@@ -244,29 +304,37 @@ async function openViewerPage(browser, port, roomId) {
     const deliver = counts => app.evaluate(({ BrowserWindow }, counts) => {
       BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', counts);
     }, counts);
+    await recordReactions(overlay);
     await deliver({ '🔥': 24, '☕': 24, heart: 24 });
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 24);
-    assert.deepEqual(await items.evaluateAll(list => ['heart', '🔥', '☕'].map(type => list.filter(el => el.dataset.type === type).length)), [8, 8, 8]);
+    const mixed = (await appeared(overlay, 24)).added;
+    assert.equal(mixed.length, 24);
+    assert.deepEqual(['heart', '🔥', '☕'].map(type => mixed.filter(entry => entry.type === type).length), [8, 8, 8]);
     await gone();
+    await recordReactions(overlay);
     await deliver({ '<b>x</b>': 1 });
-    await overlay.waitForFunction(() => document.querySelector('.reaction'));
-    assert.deepEqual(await items.evaluateAll(list => list.map(el => [el.textContent, el.childElementCount])), [['<b>x</b>', 0]]);
+    assert.deepEqual((await appeared(overlay, 1)).added.map(entry => [entry.text, entry.childCount]), [['<b>x</b>', 0]]);
     await gone();
 
     // 多くの視聴者が押しても、24個で頭打ちになる（中継サーバーは1接続あたり5秒で10回まで）
     const crowd = await Promise.all(Array.from({ length: 4 }, () => createViewer(port, roomId)));
+    await recordReactions(overlay);
     for (const [index, type] of ['heart', 'clap', 'surprised', 'cracker'].entries()) crowd[index].react({ [type]: 10 });
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 24);
+    await overlay.waitForFunction(() => globalThis.reactionLog.peak >= 24, null, { timeout: 8000 });
+    assert.equal((await readLog(overlay)).peak, 24);
     for (const member of crowd) member.socket.close();
-    await page.locator('#test-reactions').click();
-    await wait(200);
-    assert.equal(await items.count(), 24);
+    // 上限まで出ている間に届いた分は出さない。表示が消える前に届くように、画面の中で続けて押す
+    await gone();
+    await recordReactions(overlay);
+    await page.evaluate(() => { for (let i = 0; i < 4; i++) document.getElementById('test-reactions').click(); });
+    await overlay.waitForFunction(() => globalThis.reactionLog.deliveries === 4, null, { timeout: 8000 });
+    const full = await readLog(overlay);
+    assert.equal(full.added.length, 24);
+    assert.equal(full.peak, 24);
     // 桁違いの回数が渡っても、24個を超える要素は作らない
     await gone();
-    await app.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', { heart: 1e9, hundred: 1e9 });
-    });
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 24);
+    await recordReactions(overlay);
+    await deliver({ heart: 1e9, hundred: 1e9 });
+    assert.equal((await appeared(overlay, 24)).added.length, 24);
     const layout = await overlay.evaluate(() => ({
       width: innerWidth,
       lane: document.getElementById('reactions').getBoundingClientRect().toJSON(),
@@ -291,8 +359,9 @@ async function openViewerPage(browser, port, roomId) {
       }
     });
     await gone();
+    await recordReactions(overlay);
     await page.locator('#test-reactions').click();
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
+    await appeared(overlay, 10);
     await freeze();
     await overlay.screenshot({ path: path.join(output, 'reactions-right.png') });
 
@@ -301,8 +370,9 @@ async function openViewerPage(browser, port, roomId) {
     await overlay.waitForFunction(() => document.getElementById('reactions').dataset.side === 'left');
     assert.equal(await overlay.locator('#reactions').evaluate(el => el.getBoundingClientRect().left), 0);
     await gone();
+    await recordReactions(overlay);
     await page.locator('#test-reactions').click();
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
+    await appeared(overlay, 10);
     await freeze();
     await overlay.screenshot({ path: path.join(output, 'reactions-left.png') });
     await overlay.evaluate(() => { document.body.style.background = ''; });
@@ -325,11 +395,13 @@ async function openViewerPage(browser, port, roomId) {
 
     // オフにすると表示中のものがすぐ消え、視聴者ページへ伝わる
     await gone();
-    await page.locator('#test-reactions').click();
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
-    await page.locator('#reaction-enabled').uncheck();
-    // 自然に消えるのは2.4秒より後なので、それより先に確かめる
-    await overlay.waitForFunction(() => !document.querySelector('.reaction'), null, { timeout: 1000 });
+    await recordReactions(overlay);
+    // 自然に消える前にオフが届くように、画面の中で続けて操作する
+    await page.evaluate(() => {
+      document.getElementById('test-reactions').click();
+      document.getElementById('reaction-enabled').click();
+    });
+    assertCleared(await disappeared(overlay, 10), 10);
     await page.waitForFunction(() => document.getElementById('reaction-status').textContent === '非表示');
     assert.equal(await page.locator('#test-reactions').isDisabled(), true);
     await until(() => viewer.messages.at(-1).enabled === false);
@@ -348,7 +420,8 @@ async function openViewerPage(browser, port, roomId) {
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', { heart: 3 });
     });
-    await wait(300);
+    // 出力ウィンドウに届いた後で確かめる
+    await overlay.waitForFunction(() => globalThis.reactionLog.deliveries === 1, null, { timeout: 8000 });
     assert.deepEqual(await overlay.evaluate(() => globalThis.shown), []);
     await page.locator('#reaction-enabled').check();
     await until(() => viewer.messages.at(-1).enabled === true);
@@ -389,31 +462,57 @@ async function openViewerPage(browser, port, roomId) {
     assert.deepEqual(await overlay.evaluate(() => globalThis.shown), ['hundred']);
     await gone();
 
-    // 浮かんでいる途中で動きを減らす設定にすると、その場の位置・大きさ・濃さで止まり、約1.2秒で消える
-    const appearance = () => overlay.evaluate(() => [...document.querySelectorAll('.reaction')].map(image => {
-      const { x, y, width, height } = image.getBoundingClientRect();
-      return [x, y, width, height, Number(getComputedStyle(image).opacity)];
-    }));
+    // 浮かんでいる途中で動きを減らす設定にすると、その場の位置・大きさ・濃さで止まり、約1.2秒で消える。
+    // 止める操作と、切り替わった直後の見た目の記録は、表示が消える前に済むように画面の中で行う
     const floatThenReduce = async () => {
+      await recordReactions(overlay);
+      await overlay.evaluate(() => {
+        globalThis.frozen = null;
+        globalThis.reduced = null;
+        const lane = document.getElementById('reactions');
+        const appearance = () => [...lane.children].map(image => {
+          const { x, y, width, height } = image.getBoundingClientRect();
+          return [x, y, width, height, Number(getComputedStyle(image).opacity)];
+        });
+        new MutationObserver((_, observer) => {
+          if (lane.childElementCount !== 10) return;
+          observer.disconnect();
+          // 偶数番目は開始待ち、奇数番目は浮かんでいる途中にして止める
+          const waiting = [...lane.children].map((image, index) => {
+            const [animation] = image.getAnimations();
+            const { delay, duration } = animation.effect.getTiming();
+            animation.pause();
+            animation.currentTime = index % 2 ? delay + duration * (.15 + index * .06) : delay / 2;
+            return animation.effect.getComputedTiming().progress === 0;
+          });
+          globalThis.frozen = { waiting, before: appearance() };
+        }).observe(lane, { childList: true });
+        // アプリより後に登録するので、呼ばれた時点でアプリの切り替えは終わっている
+        const media = matchMedia('(prefers-reduced-motion: reduce)');
+        const changed = () => {
+          if (!media.matches) return;
+          media.removeEventListener('change', changed);
+          globalThis.reduced = {
+            at: performance.now(),
+            animations: [...lane.children].flatMap(image => image.getAnimations()).length,
+            after: appearance(),
+            height: innerHeight,
+          };
+          console.log('smoke:reduced');
+        };
+        media.addEventListener('change', changed);
+      });
       await page.locator('#test-reactions').click();
-      await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
-      // 偶数番目は開始待ち、奇数番目は浮かんでいる途中にして止める
-      const waiting = await overlay.evaluate(() => [...document.querySelectorAll('.reaction')].map((image, index) => {
-        const [animation] = image.getAnimations();
-        const { delay, duration } = animation.effect.getTiming();
-        animation.pause();
-        animation.currentTime = index % 2 ? delay + duration * (.15 + index * .06) : delay / 2;
-        return animation.effect.getComputedTiming().progress === 0;
-      }));
-      assert.deepEqual(waiting, waiting.map((_, index) => index % 2 === 0));
-      const before = await appearance();
+      await overlay.waitForFunction(() => globalThis.frozen, null, { timeout: 8000 });
       await overlay.emulateMedia({ reducedMotion: 'reduce' });
-      await overlay.waitForFunction(() => [...document.querySelectorAll('.reaction')].every(image => !image.getAnimations().length));
-      return before;
+      await overlay.waitForFunction(() => globalThis.reduced, null, { timeout: 8000 });
+      return overlay.evaluate(() => ({ ...globalThis.frozen, ...globalThis.reduced }));
     };
-    const before = await floatThenReduce();
-    const after = await appearance();
-    assert.equal(after.length, before.length);
+    const { waiting, before, after, height, animations, at: reducedAt } = await floatThenReduce();
+    await overlay.screenshot({ path: path.join(output, 'reactions-reduced.png') });
+    assert.deepEqual(waiting, waiting.map((_, index) => index % 2 === 0));
+    assert.equal(animations, 0);
+    assert.equal(after.length, 10);
     for (const [index, values] of after.entries()) {
       if (index % 2) {
         for (const [key, value] of values.entries()) assert.ok(Math.abs(value - before[index][key]) < .5 / (key === 4 ? 50 : 1), `${index}番目の${key}: ${before[index][key]} → ${value}`);
@@ -421,42 +520,54 @@ async function openViewerPage(browser, port, roomId) {
         // 開始待ちだったものは、見える状態で画面内に置く
         assert.equal(before[index][4], 0);
         assert.equal(values[4], 1, `${index}番目の濃さ`);
-        const [, y, , height] = values;
-        assert.ok(y >= 0 && y + height <= await overlay.evaluate(() => innerHeight), `${index}番目の高さの位置: ${y}`);
+        const [, y, , itemHeight] = values;
+        assert.ok(y >= 0 && y + itemHeight <= height, `${index}番目の高さの位置: ${y}`);
       }
     }
-    await overlay.screenshot({ path: path.join(output, 'reactions-reduced.png') });
-    await wait(700);
-    assert.equal(await items.count(), 10);
-    // 動いていた場合の残り時間（2.4秒以上）より先に消える
-    await overlay.waitForFunction(() => !document.querySelector('.reaction'), null, { timeout: 1100 });
+    // 切り替えた時点から数え直すので、動いていた場合の残り時間（2.4秒以上）より先に、そろって消える
+    const stopped = (await disappeared(overlay, 10)).added.map(entry => entry.removedAt);
+    assertStillDuration(stopped.map(at => at - reducedAt));
+    // 出た時からのタイマーのままだと、表示時間のばらつきの分だけ、消える時刻がずれる
+    const spread = Math.max(...stopped) - Math.min(...stopped);
+    assert.ok(spread < 300, `消えた時刻のずれ: ${spread}`);
 
-    // 止めたものも上限に数え、表示をオフにするとすぐ消える
+    // 止めたものも上限に数え、表示をオフにするとすぐ消える。
+    // 止めたものが消える前に届くように、切り替わりを合図にアプリの中で追加とオフを行う
     await overlay.emulateMedia({ reducedMotion: 'no-preference' });
-    await floatThenReduce();
     await app.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('overlay.html')).webContents.send('reactions', { heart: 1e9 });
+      const find = name => BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith(name)).webContents;
+      const output = find('overlay.html');
+      const manager = find('index.html');
+      const listener = ({ message }) => {
+        if (message !== 'smoke:reduced') return;
+        output.off('console-message', listener);
+        output.send('reactions', { heart: 1e9 });
+        manager.executeJavaScript("document.getElementById('reaction-enabled').click()");
+      };
+      output.on('console-message', listener);
     });
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 24);
-    await page.locator('#reaction-enabled').uncheck();
-    await overlay.waitForFunction(() => !document.querySelector('.reaction'), null, { timeout: 500 });
+    await floatThenReduce();
+    const cleared = await disappeared(overlay, 24);
+    assert.equal(cleared.peak, 24);
+    assertCleared(cleared, 24);
+    await page.waitForFunction(() => !document.getElementById('reaction-enabled').disabled);
     await page.locator('#reaction-enabled').check();
     await page.waitForFunction(() => !document.getElementById('test-reactions').disabled);
 
     // 動きを減らす設定では、動かさず約1.2秒で消す
+    await recordReactions(overlay);
     await page.locator('#test-reactions').click();
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 10);
-    assert.equal(await overlay.evaluate(() => document.getAnimations().filter(a => a.effect.target.classList.contains('reaction')).length), 0);
-    await wait(900);
-    assert.equal(await items.count(), 10);
-    await wait(700);
-    assert.equal(await items.count(), 0);
+    const still = (await disappeared(overlay, 10)).added;
+    assert.equal(still.length, 10);
+    assert.deepEqual(still.map(entry => entry.animations), still.map(() => 0));
+    assertStillDuration(still.map(entry => entry.removedAt - entry.addedAt));
 
     // OBS用の表示方法でも出る
     await page.locator('#output-mode').selectOption('obs');
     await page.waitForFunction(async () => (await window.liveComments.getState()).outputMode === 'obs');
+    await recordReactions(overlay);
     viewer.react({ hundred: 1 });
-    await overlay.waitForFunction(() => document.querySelectorAll('.reaction').length === 1);
+    assert.equal((await appeared(overlay, 1)).added.length, 1);
 
     // 接続キーは画面の状態・ファイルの平文・ログに出ない
     assert.equal(JSON.stringify(await page.evaluate(() => window.liveComments.getState())).includes(KEY), false);
